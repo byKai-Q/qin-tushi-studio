@@ -18,6 +18,7 @@ import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 
 import { createAuthManager, isLoopbackAddress, DEFAULT_LOCAL_USER_ID } from './server/auth.mjs';
+import { createHostAccess, isLoopbackHost } from './server/host-access.mjs';
 import { createStorageManager } from './server/storage.mjs';
 import { fetchLlmModels, streamLlmChat } from './server/llm-proxy.mjs';
 import { redactDiagnostic } from './public/js/core/error-diagnostics.js';
@@ -272,14 +273,14 @@ async function serveStaticFile(req, res, filePath, cacheControl = 'no-cache', mi
     return true;
 }
 
-function isLoopbackHost(host) {
-    const name = String(host || '').toLowerCase().replace(/^\[|\]$/g, '');
-    return name === 'localhost' || isLoopbackAddress(name);
-}
-
 export function createStudioServer(options = {}) {
     const publicDir = path.resolve(options.publicDir || path.join(__dirname, 'public'));
     const dataDir = path.resolve(options.dataDir || path.join(__dirname, 'data'));
+    const originValue = options.publicOrigin ?? process.env.STUDIO_PUBLIC_ORIGIN;
+    const publicOrigin = originValue ? new URL(originValue).origin : '';
+    if (originValue && !/^https?:\/\//.test(publicOrigin)) throw new Error('STUDIO_PUBLIC_ORIGIN 必须是 HTTP(S) 来源');
+    const requireMultiAccount = Boolean(options.requireMultiAccount || publicOrigin);
+    const hostAccess = createHostAccess({ publicOrigin, hostAdminCidrs: options.hostAdminCidrs ?? process.env.STUDIO_HOST_ADMIN_CIDRS });
 
     const auth = createAuthManager(dataDir);
     const storage = createStorageManager(dataDir);
@@ -294,23 +295,19 @@ export function createStudioServer(options = {}) {
     const withOutboundPolicy = createOutboundPolicy(options.upstreamOrigins);
     const workspace = createWorkspaceStore(storage);
     const agentGlobals = createAgentGlobals(dataDir, withOutboundPolicy);
+    const requireHostAdmin = action => req => {
+        if (req.user?.role !== 'admin' || !req.studioHostAdmin) {
+            throw Object.assign(new Error(`请通过工作室主机直连并使用管理员账号${action}`), { statusCode: 403 });
+        }
+    };
     const tela = createTelaWorkspace({
         dataDir, storage, readJsonBody, sendJson, serveStaticFile,
         frontendEnabled: Boolean(options.telaFrontendPort),
         frontendDefaultPort: options.telaFrontendPort,
-        authority(req) {
-            if (req.user?.role !== 'admin' || !isLoopbackAddress(req.socket.remoteAddress)) {
-                throw Object.assign(new Error('请在工作室主机上使用管理员账号配置 Tela 执行环境'), { statusCode: 403 });
-            }
-        },
+        authority: requireHostAdmin('配置 Tela 执行环境'),
     });
-    const adminOnLocalhost = req => {
-        if (req.user?.role !== 'admin' || !isLoopbackAddress(req.socket.remoteAddress)) {
-            throw Object.assign(new Error('请在工作室主机上使用管理员账号管理 ComfyUI 隐私实例'), { statusCode: 403 });
-        }
-    };
     const comfyPrivate = createComfyPrivate({
-        dataDir, readJsonBody, sendJson, authority: adminOnLocalhost, openSsh: options.openSsh,
+        dataDir, readJsonBody, sendJson, authority: requireHostAdmin('管理 ComfyUI 隐私实例'), openSsh: options.openSsh,
         // 隐私实例的本机转发地址只在运行期间加入出站白名单，停止后立即撤销。
         allowOrigin(origin) {
             if (withOutboundPolicy.allowed.has(origin)) return () => {};
@@ -318,10 +315,6 @@ export function createStudioServer(options = {}) {
             return () => withOutboundPolicy.allowed.delete(origin);
         },
     });
-    const originValue = options.publicOrigin ?? process.env.STUDIO_PUBLIC_ORIGIN;
-    const publicOrigin = originValue ? new URL(originValue).origin : '';
-    if (originValue && !/^https?:\/\//.test(publicOrigin)) throw new Error('STUDIO_PUBLIC_ORIGIN 必须是 HTTP(S) 来源');
-    const requireMultiAccount = Boolean(options.requireMultiAccount || publicOrigin);
     const bootReady = Promise.all([auth.init(), storage.init(), agentGlobals.init()]).then(async () => {
         if (requireMultiAccount && (await auth.getSystemState()).authMode !== 'multi_account') {
             // 容器/云服务器全新部署时无法先在本机开启多账号：允许用环境变量在首次启动时设置管理员密码。
@@ -330,7 +323,7 @@ export function createStudioServer(options = {}) {
                 throw new Error('对外监听前必须先在本机启用多账号认证；全新部署可设置环境变量 STUDIO_ADMIN_PASSWORD（至少 8 位）自动初始化');
             }
             if (bootstrapPassword.length < 8) throw new Error('STUDIO_ADMIN_PASSWORD 至少需要 8 位');
-            await auth.updateSystemMode({ authMode: 'multi_account', adminPassword: bootstrapPassword },
+            await auth.updateSystemMode({ authMode: 'multi_account', adminPassword: bootstrapPassword, allowRegistration: false },
                 { role: 'admin', userId: DEFAULT_LOCAL_USER_ID });
         }
     });
@@ -338,6 +331,10 @@ export function createStudioServer(options = {}) {
 
     const server = http.createServer((req, res) => withOutboundPolicy(() => withTelaHandoff(
         (base, operation) => tela.handoff(base, operation, req.user?.userId), async () => {
+        if (!req.telaFrontend) res.once('finish', () => {
+            // 排空期间，请求刚结束时连接才会从活跃变为空闲。
+            if (!server.listening) server.closeIdleConnections?.();
+        });
         try {
             await bootReady;
             const protocol = req.socket.encrypted ? 'https:' : 'http:';
@@ -358,9 +355,11 @@ export function createStudioServer(options = {}) {
             const method = (req.method || 'GET').toUpperCase();
             const lanEnabled = requireMultiAccount || !isLoopbackAddress(server.address()?.address);
             const sysMode = (await auth.getSystemState()).authMode;
-            if (sysMode === 'local_single' && (!isLoopbackAddress(req.socket.remoteAddress) || !isLoopbackHost(requestOrigin.hostname) || lanEnabled)) {
+            const access = hostAccess(req, requestOrigin.hostname);
+            if (sysMode === 'local_single' && (!access.local || lanEnabled)) {
                 return sendJson(res, 403, { error: '免密模式仅允许本机直连' });
             }
+            req.studioHostAdmin = access.local || (sysMode === 'multi_account' && access.trustedPeer);
             const browserOrigin = (req.telaFrontend ? '' : publicOrigin) || requestOrigin.origin;
             const secureCookies = browserOrigin.startsWith('https:');
             if (pathname.startsWith('/api/') || pathname.startsWith('/media/')) {
@@ -440,7 +439,7 @@ export function createStudioServer(options = {}) {
                 const actor = await auth.resolveRequestUser(req);
                 if (!actor) return sendJson(res, 401, { error: '请先登录' });
                 const body = await readJsonBody(req);
-                if (lanEnabled && body.authMode === 'local_single') {
+                if (body.authMode === 'local_single' && (lanEnabled || !access.local)) {
                     return sendJson(res, 403, { error: '对外监听期间不能切回免密模式' });
                 }
                 const sys = await auth.updateSystemMode(body, actor);
@@ -1364,7 +1363,20 @@ export function createStudioServer(options = {}) {
 
     server.studioReady = bootReady;
     server.startTelaFrontend = () => tela.startFrontend(server);
-    server.once('close', () => { tela.close(); comfyPrivate.close(); });
+    let resourcesClosing;
+    function closeResources() {
+        if (!resourcesClosing) {
+            resourcesClosing = tela.close();
+            comfyPrivate.close();
+        }
+        return resourcesClosing;
+    }
+    server.once('close', closeResources);
+    server.shutdown = callback => {
+        const closing = closeResources();
+        server.close(error => { void closing.then(() => callback(error)); });
+        server.closeIdleConnections?.();
+    };
     return server;
 }
 
@@ -1374,9 +1386,22 @@ if (isMain) {
     const HOST = process.env.HOST || '127.0.0.1';
     try {
         const requireMultiAccount = !isLoopbackHost(HOST);
-        const telaFrontendPort = Number(process.env.STUDIO_TELA_PORT) || 8289;
+        const telaPortValue = process.env.STUDIO_TELA_PORT?.trim().toLowerCase();
+        const telaFrontendPort = telaPortValue === '0' || telaPortValue === 'off' ? 0 : Number(telaPortValue) || 8289;
         const server = createStudioServer({ requireMultiAccount, telaFrontendPort });
         await server.studioReady;
+        let shutdownTimer;
+        function shutdown() {
+            if (shutdownTimer) return;
+            // 正常请求可以收尾；长时间保持的流式连接由超时兜底。
+            shutdownTimer = setTimeout(() => process.exit(0), 3000).unref();
+            server.shutdown(() => {
+                clearTimeout(shutdownTimer);
+                process.exit(0);
+            });
+        }
+        process.on('SIGTERM', shutdown);
+        process.on('SIGINT', shutdown);
         server.once('error', err => {
             console.error(`工作室启动失败：${err.message}`);
             process.exitCode = 1;
@@ -1396,9 +1421,9 @@ if (isMain) {
             console.log('');
             try {
                 const port = await server.startTelaFrontend();
-                console.log(`Tela 画布：http://127.0.0.1:${port}/tela`);
+                if (port) console.log(`Tela 画布：http://127.0.0.1:${port}/tela`);
             } catch (err) {
-                console.error(`Tela 独立入口启动失败：${err.message}。仍可从工作室导航打开 Tela。`);
+                if (!shutdownTimer) console.error(`Tela 独立入口启动失败：${err.message}。仍可从工作室导航打开 Tela。`);
             }
         });
     } catch (err) {

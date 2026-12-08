@@ -9,6 +9,7 @@ import crypto from 'node:crypto';
 import { isIP } from 'node:net';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { atomicWriteJson, mkdirPrivate, restrictExistingPermissions } from './private-files.mjs';
 
 export const DEFAULT_LOCAL_USER_ID = 'local_owner';
 const COOKIE_NAME = 'qin_studio_sid';
@@ -17,13 +18,6 @@ const SESSION_TTL_MS = 30 * 24 * 3600 * 1000; // 30 天有效期
 export function isLoopbackAddress(address) {
     const ip = String(address || '').toLowerCase().replace(/^::ffff:/, '');
     return ip === '::1' || (isIP(ip) === 4 && ip.startsWith('127.'));
-}
-
-async function atomicWriteJson(filePath, data) {
-    await fs.mkdir(path.dirname(filePath), { recursive: true });
-    const tmp = `${filePath}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 6)}.tmp`;
-    await fs.writeFile(tmp, JSON.stringify(data, null, 2), 'utf8');
-    await fs.rename(tmp, filePath);
 }
 
 async function readJsonSafe(filePath, fallback) {
@@ -81,6 +75,7 @@ export function createAuthManager(dataDir) {
     const accountsFile = path.join(dataDir, 'accounts.json');
     let systemCache = null;
     let accountsCache = null;
+    let initialization;
     let lock = Promise.resolve();
 
     const withLock = fn => {
@@ -89,8 +84,11 @@ export function createAuthManager(dataDir) {
         return next;
     };
 
-    const ensureReady = async () => {
+    const initialize = async () => {
         if (!systemCache) {
+            await mkdirPrivate(dataDir);
+            await restrictExistingPermissions(dataDir);
+            await restrictExistingPermissions(systemFile);
             const loaded = await readJsonSafe(systemFile, null);
             if (loaded !== null) {
                 if (!['local_single', 'multi_account'].includes(loaded.authMode) ||
@@ -104,21 +102,23 @@ export function createAuthManager(dataDir) {
                     createdAt: loaded.createdAt || Date.now(),
                 };
             } else {
-                systemCache = {
+                const initialSystem = {
                     authMode: 'local_single',
                     allowRegistration: true,
                     sessionSecret: crypto.randomBytes(32).toString('hex'),
                     createdAt: Date.now(),
                 };
-                await atomicWriteJson(systemFile, systemCache);
+                await atomicWriteJson(systemFile, initialSystem);
+                systemCache = initialSystem;
             }
         }
         if (!accountsCache) {
+            await restrictExistingPermissions(accountsFile);
             const list = await readJsonSafe(accountsFile, null);
             if (Array.isArray(list) && list.length > 0) {
                 accountsCache = list;
             } else {
-                accountsCache = [
+                const initialAccounts = [
                     {
                         userId: DEFAULT_LOCAL_USER_ID,
                         username: 'owner',
@@ -128,9 +128,18 @@ export function createAuthManager(dataDir) {
                         createdAt: Date.now(),
                     },
                 ];
-                await atomicWriteJson(accountsFile, accountsCache);
+                await atomicWriteJson(accountsFile, initialAccounts);
+                accountsCache = initialAccounts;
             }
         }
+    };
+
+    const ensureReady = () => {
+        initialization ??= initialize().catch(error => {
+            initialization = undefined;
+            throw error;
+        });
+        return initialization;
     };
 
     const saveSystem = async () => atomicWriteJson(systemFile, systemCache);

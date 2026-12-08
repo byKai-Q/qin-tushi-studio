@@ -13,6 +13,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { createBuiltinSkills } from './builtin-skills.mjs';
+import { atomicWriteFile, atomicWriteJson } from './private-files.mjs';
 
 const MAX_REVISIONS = 30;
 const MAX_RUNS = 400;
@@ -42,13 +43,6 @@ function assertInside(rootDir, targetPath) {
         throw Object.assign(new Error('非法路径访问'), { statusCode: 403 });
     }
     return target;
-}
-
-async function atomicWriteJson(filePath, data) {
-    await fs.mkdir(path.dirname(filePath), { recursive: true });
-    const tmp = `${filePath}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 6)}.tmp`;
-    await fs.writeFile(tmp, JSON.stringify(data, null, 2), 'utf8');
-    await fs.rename(tmp, filePath);
 }
 
 async function readJson(filePath, fallback) {
@@ -289,8 +283,7 @@ export function createWorkspaceStore(storage) {
             const safeExt = ['png', 'jpg', 'jpeg', 'webp'].includes(ext) ? ext : 'png';
             const file = `${attId}.${safeExt}`;
             const full = assertInside(d.sessions, path.join(d.sessions, sid, file));
-            await fs.mkdir(path.dirname(full), { recursive: true });
-            await fs.writeFile(full, buffer);
+            await atomicWriteFile(full, buffer);
             return {
                 id: attId,
                 file,

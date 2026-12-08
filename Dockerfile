@@ -15,6 +15,7 @@ COPY . .
 # 全新部署请通过 STUDIO_ADMIN_PASSWORD 在首次启动时设置管理员密码（至少 8 位）。
 ENV HOST=0.0.0.0 \
     PORT=3888 \
+    STUDIO_TELA_PORT=0 \
     NODE_ENV=production
 
 # 账号、素材、会话、API Key 全部在 data/，务必挂载为持久卷

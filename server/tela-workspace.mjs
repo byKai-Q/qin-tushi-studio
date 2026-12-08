@@ -73,6 +73,8 @@ export function createTelaWorkspace({ dataDir, storage, readJsonBody, sendJson, 
     let frontendPort = frontendEnabled ? frontendDefaultPort : null;
     let mainServer;
     let frontendPending = false;
+    let closing = false;
+    const frontendServers = new Set();
     const userRoot = uid => path.join(dataDir, 'users', uid, 'tela');
     const assetRoot = uid => path.join(userRoot(uid), 'assets');
     const configPath = uid => path.join(userRoot(uid), 'connection.json');
@@ -693,8 +695,12 @@ export function createTelaWorkspace({ dataDir, storage, readJsonBody, sendJson, 
     }
 
     function configureFrontendServer(port) {
+        if (closing) throw telaError('工作室正在关闭', 503);
         const handler = mainServer.listeners('request')[0];
         const candidate = http.createServer((req, res) => {
+            res.once('finish', () => {
+                if (!candidate.listening) candidate.closeIdleConnections?.();
+            });
             if (req.url === '/') {
                 res.writeHead(302, { Location: '/tela' });
                 res.end();
@@ -703,9 +709,17 @@ export function createTelaWorkspace({ dataDir, storage, readJsonBody, sendJson, 
                 handler(req, res);
             }
         });
+        candidate.once('close', () => frontendServers.delete(candidate));
         return new Promise((resolve, reject) => {
             candidate.once('error', reject);
-            candidate.listen(port, '127.0.0.1', () => resolve(candidate));
+            candidate.listen(port, '127.0.0.1', () => {
+                if (closing) {
+                    candidate.close();
+                    return reject(telaError('工作室正在关闭', 503));
+                }
+                frontendServers.add(candidate);
+                resolve(candidate);
+            });
         });
     }
 
@@ -858,11 +872,16 @@ export function createTelaWorkspace({ dataDir, storage, readJsonBody, sendJson, 
     return {
         handoff, routes, startFrontend,
         close() {
-            frontend?.close();
+            closing = true;
+            const listenersClosed = Array.from(frontendServers, server => new Promise(resolve => {
+                server.close(resolve);
+                server.closeIdleConnections?.();
+            }));
             for (const session of sessions.values()) {
                 session.runner?.close();
                 session.privateMedia.close();
             }
+            return Promise.all(listenersClosed);
         },
     };
 }

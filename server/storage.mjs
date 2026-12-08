@@ -14,8 +14,8 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { setTimeout as delay } from 'node:timers/promises';
 import { DEFAULT_LOCAL_USER_ID } from './auth.mjs';
+import { atomicWriteFile, atomicWriteJson, mkdirPrivate, restrictExistingPermissions } from './private-files.mjs';
 import { redactDiagnostic } from '../public/js/core/error-diagnostics.js';
 import { normalizeDurationSource, normalizeGenerationDurationMs } from '../public/js/core/generation-timing.js';
 import { MAX_RP_ENTRY_DEPTH, normalizeHistoryPromptLimit } from '../public/js/core/rp-engine.js';
@@ -50,26 +50,6 @@ function assertInside(rootDir, targetPath) {
         throw err;
     }
     return resolvedTarget;
-}
-
-async function atomicWriteJson(filePath, data) {
-    await fs.mkdir(path.dirname(filePath), { recursive: true });
-    const tmp = `${filePath}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 6)}.tmp`;
-    try {
-        await fs.writeFile(tmp, JSON.stringify(data, null, 2), 'utf8');
-        for (let attempt = 0; ; attempt++) {
-            try {
-                await fs.rename(tmp, filePath);
-                return;
-            } catch (error) {
-                if (process.platform !== 'win32' || !['EBUSY', 'EPERM', 'EACCES'].includes(error.code) || attempt >= 4) throw error;
-                await delay(10 * (2 ** attempt));
-            }
-        }
-    } catch (error) {
-        await fs.unlink(tmp).catch(() => {});
-        throw error;
-    }
 }
 
 async function readJsonSafe(filePath, fallback) {
@@ -245,15 +225,13 @@ export function createStorageManager(baseDataDir) {
      */
     const migrateLegacyIfNeeded = async () => {
         const p = userPaths(DEFAULT_LOCAL_USER_ID);
-        await fs.mkdir(p.mediaDir, { recursive: true });
-        await fs.mkdir(p.presetsDir, { recursive: true });
-        await fs.mkdir(p.charactersDir, { recursive: true });
-        await fs.mkdir(p.themesDir, { recursive: true });
+        await mkdirPrivate(p.mediaDir);
 
         const legacyConfig = path.join(dataRoot, 'config.json');
         const legacyGallery = path.join(dataRoot, 'gallery.json');
         const legacyMedia = path.join(dataRoot, 'media');
 
+        await restrictExistingPermissions(legacyConfig);
         try {
             await fs.access(legacyConfig);
             const hasNew = await fs.access(p.configFile).then(() => true).catch(() => false);
@@ -286,9 +264,11 @@ export function createStorageManager(baseDataDir) {
                 const src = path.join(legacyMedia, name);
                 const dst = path.join(p.mediaDir, name);
                 await fs.rename(src, dst).catch(async () => {
-                    await fs.copyFile(src, dst).catch(() => {});
+                    await fs.copyFile(src, dst);
+                    await restrictExistingPermissions(dst);
                     await fs.unlink(src).catch(() => {});
                 });
+                await restrictExistingPermissions(dst);
             }
             await fs.rmdir(legacyMedia).catch(() => {});
         } catch {
@@ -300,11 +280,11 @@ export function createStorageManager(baseDataDir) {
      * 确保某个账号拥有完整隔离目录结构；首次初始化时自动种入官方示例预设与示例角色（不覆盖已有文件）
      */
     const initializeUser = async p => {
-        await fs.mkdir(p.mediaDir, { recursive: true });
-        await fs.mkdir(p.presetsDir, { recursive: true });
-        await fs.mkdir(p.charactersDir, { recursive: true });
-        await fs.mkdir(p.themesDir, { recursive: true });
-        await fs.mkdir(p.worldBooksDir, { recursive: true });
+        await mkdirPrivate(p.mediaDir);
+        await mkdirPrivate(p.presetsDir);
+        await mkdirPrivate(p.charactersDir);
+        await mkdirPrivate(p.themesDir);
+        await mkdirPrivate(p.worldBooksDir);
 
         const presetFiles = await fs.readdir(p.presetsDir).catch(() => []);
         if (presetFiles.filter(f => f.endsWith('.json')).length === 0) {
@@ -317,7 +297,7 @@ export function createStorageManager(baseDataDir) {
         if (charDirs.length === 0) {
             for (const ch of createBuiltinCharacters()) {
                 const cDir = path.join(p.charactersDir, ch.id);
-                await fs.mkdir(path.join(cDir, 'chats'), { recursive: true });
+                await mkdirPrivate(path.join(cDir, 'chats'));
                 await atomicWriteJson(path.join(cDir, 'character.json'), ch);
                 // 自动创建一个带开场白的初始会话
                 const chatId = `chat_intro_${ch.id}`;
@@ -357,7 +337,17 @@ export function createStorageManager(baseDataDir) {
         userPaths,
 
         async init() {
-            await fs.mkdir(usersRoot, { recursive: true });
+            await mkdirPrivate(usersRoot);
+            await restrictExistingPermissions(dataRoot);
+            await restrictExistingPermissions(usersRoot);
+            if (process.platform !== 'win32') {
+                for (const entry of await fs.readdir(usersRoot, { withFileTypes: true })) {
+                    if (!entry.isDirectory()) continue;
+                    const root = path.join(usersRoot, entry.name);
+                    await restrictExistingPermissions(root);
+                    await restrictExistingPermissions(path.join(root, 'config.json'));
+                }
+            }
             await migrateLegacyIfNeeded();
             await ensureUserInitialized(DEFAULT_LOCAL_USER_ID);
         },
@@ -417,8 +407,14 @@ export function createStorageManager(baseDataDir) {
                 if (sourcePath) {
                     sizeBytes = (await fs.stat(sourcePath)).size;
                     await fs.copyFile(sourcePath, fullPath, fs.constants.COPYFILE_EXCL);
+                    try {
+                        await restrictExistingPermissions(fullPath);
+                    } catch (error) {
+                        await fs.unlink(fullPath).catch(() => {});
+                        throw error;
+                    }
                 } else {
-                    await fs.writeFile(fullPath, buffer);
+                    await atomicWriteFile(fullPath, buffer);
                     sizeBytes = buffer.length;
                 }
 
@@ -480,14 +476,7 @@ export function createStorageManager(baseDataDir) {
                 }
                 const posterFilename = `poster_${String(id).replace(/[^A-Za-z0-9_-]/g, '_')}.jpg`;
                 const fullPath = assertInside(p.mediaDir, path.join(p.mediaDir, posterFilename));
-                const tmp = `${fullPath}.${crypto.randomBytes(4).toString('hex')}.tmp`;
-                await fs.writeFile(tmp, buffer);
-                try {
-                    await fs.rename(tmp, fullPath);
-                } catch (err) {
-                    await fs.unlink(tmp).catch(() => {});
-                    throw err;
-                }
+                await atomicWriteFile(fullPath, buffer);
                 target.posterFilename = posterFilename;
                 target.posterUrl = `/media/${p.uid}/${posterFilename}`;
                 await atomicWriteJson(p.galleryFile, list);
@@ -676,7 +665,6 @@ export function createStorageManager(baseDataDir) {
                 const normalized = normalizeWorldBook(input || {}, '未命名世界书');
                 const now = Date.now();
                 const book = { ...normalized, id: wantedId, createdAt: previous?.createdAt || now, updatedAt: now };
-                await fs.mkdir(p.worldBooksDir, { recursive: true });
                 await atomicWriteJson(target, book);
                 return book;
             });
@@ -722,7 +710,7 @@ export function createStorageManager(baseDataDir) {
                 const p = await ensureUserInitialized(userId);
                 const id = safeId(character.id || '', 'char');
                 const cDir = assertInside(p.charactersDir, path.join(p.charactersDir, id));
-                await fs.mkdir(path.join(cDir, 'chats'), { recursive: true });
+                await mkdirPrivate(path.join(cDir, 'chats'));
                 const now = Date.now();
                 const normalized = {
                     id,
@@ -806,7 +794,6 @@ export function createStorageManager(baseDataDir) {
                 const cid = safeId(charId, 'char');
                 const chid = safeId(chat.id || '', 'chat');
                 const chatsDir = assertInside(p.charactersDir, path.join(p.charactersDir, cid, 'chats'));
-                await fs.mkdir(chatsDir, { recursive: true });
                 const target = assertInside(chatsDir, path.join(chatsDir, `${chid}.json`));
                 const existing = await readJsonSafe(target, null);
                 const now = Date.now();

@@ -1667,6 +1667,7 @@ code {
     flex-direction: column;
     gap: 4px;
 }
+.qin-dir-asset-info .qin-badge { flex-shrink: 0; }
 
 .qin-ann-card {
     padding: 9px 10px;
@@ -4580,6 +4581,8 @@ select.qin-wk-in { padding: 0 2px; }
 .qin-wb-row-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .qin-wb-row-main strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .qin-wb-row-toggles { display: flex; gap: 12px; font-size: 12px; color: var(--text-secondary); }
+.qin-wb-match-options { flex-wrap: wrap; gap: 6px 14px; }
+.qin-wb-match-options > label { flex-shrink: 0; white-space: nowrap; }
 .qin-wb-entries { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
 .qin-wb-entry { border: 1px solid var(--border-subtle, var(--border)); border-radius: var(--radius-md, 8px); background: var(--bg-surface, transparent); }
 .qin-wb-entry > summary { display: flex; flex-direction: column; gap: 2px; padding: 8px 10px; cursor: pointer; list-style: none; }

@@ -2,12 +2,15 @@ services:
   studio:
     build: .
     image: qin-tushi-studio:latest
+    init: true
     restart: unless-stopped
     environment:
       # 仅首次初始化多账号时需要在 .env 中设置管理员密码（至少 8 位）。
       STUDIO_ADMIN_PASSWORD: ${STUDIO_ADMIN_PASSWORD:-}
-      # 走 HTTPS 反向代理时取消注释并改成你的域名：
-      # STUDIO_PUBLIC_ORIGIN: https://studio.example.com
+      # 走 HTTPS 反向代理时在 .env 中填浏览器访问的完整来源。
+      STUDIO_PUBLIC_ORIGIN: ${STUDIO_PUBLIC_ORIGIN:-}
+      # 仅供无反向代理且发布端口绑定 127.0.0.1 的部署，在 .env 中填实际网桥对端的单个地址。
+      STUDIO_HOST_ADMIN_CIDRS: ${STUDIO_HOST_ADMIN_CIDRS:-}
       # 需要连接自定义 ComfyUI / 模型服务时，填完整来源（英文逗号分隔）：
       # STUDIO_UPSTREAM_ORIGINS: http://comfyui.example.com:8188
     ports:

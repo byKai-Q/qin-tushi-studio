@@ -144,7 +144,7 @@ async function refresh(host, { probe = false } = {}) {
         view = await studioApi.comfyPrivateState(probe);
         denied = '';
     } catch (error) {
-        if (error.status === 403) denied = '仅限在工作室所在的电脑上、用管理员账号使用此功能（它等同于授予远端命令执行权限）。';
+        if (error.status === 403) denied = '此功能需要从工作室主机直连并使用管理员账号。容器桥接部署需要配置主机地址授权。';
         else if (error.status !== 401) showToast(`读取隐私实例状态失败：${error.message}`, 'error');
     }
     if (host.isConnected) paint(host);

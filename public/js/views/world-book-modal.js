@@ -27,11 +27,19 @@ const blankEntry = book => {
 };
 const splitList = value => String(value || '').replace(/，/g, ',').split(',').map(item => item.trim()).filter(Boolean);
 const options = (items, current) => items.map(([value, label]) => `<option value="${escapeHtml(value)}" ${String(value) === String(current) ? 'selected' : ''}>${escapeHtml(label)}</option>`).join('');
+const controlValue = input => input.type === 'checkbox' ? input.checked : input.value;
+
+function readEntryKeys(value, current) {
+    const keys = splitList(value);
+    return keys.length === current.length && keys.every((key, index) => key === current[index]) ? current : keys;
+}
 
 export function openWorldBookManager({ character } = {}) {
     document.getElementById('qin_wb_modal')?.remove();
     const characterId = character?.id || '';
     const state = { selectedId: null, draft: null, original: '', openEntries: new Set(), testText: '', busy: false };
+    let renderedBook;
+    let renderedValues;
 
     const modal = document.createElement('div');
     modal.id = 'qin_wb_modal';
@@ -51,33 +59,40 @@ export function openWorldBookManager({ character } = {}) {
     function syncDraft() {
         const draft = state.draft;
         if (!draft) return;
-        const read = selector => modal.querySelector(selector);
-        const value = selector => read(selector)?.value ?? '';
-        draft.name = value('#wb_name').trim() || draft.name;
-        draft.description = value('#wb_desc');
-        draft.scanDepth = Math.max(0, Math.min(100, Math.trunc(Number(value('#wb_scan')) || 0)));
-        draft.budgetChars = Math.max(0, Math.trunc(Number(value('#wb_budget')) || 0));
-        draft.caseSensitive = Boolean(read('#wb_case')?.checked);
-        draft.matchWholeWords = Boolean(read('#wb_whole')?.checked);
+        const read = (input, original, parse = value => value) => {
+            const value = controlValue(input);
+            return value === renderedValues.get(input) ? original : parse(value);
+        };
+        const bookField = (selector, key, parse) => read(modal.querySelector(selector), renderedBook[key], parse);
+        draft.name = bookField('#wb_name', 'name', value => value.trim() || renderedBook.name);
+        draft.description = bookField('#wb_desc', 'description');
+        draft.scanDepth = bookField('#wb_scan', 'scanDepth', value => Math.max(0, Math.min(100, Math.trunc(Number(value) || 0))));
+        draft.budgetChars = bookField('#wb_budget', 'budgetChars', value => Math.max(0, Math.trunc(Number(value) || 0)));
+        draft.caseSensitive = bookField('#wb_case', 'caseSensitive');
+        draft.matchWholeWords = bookField('#wb_whole', 'matchWholeWords');
         modal.querySelectorAll('[data-wb-entry]').forEach(box => {
-            const entry = draft.entries[Number(box.dataset.wbEntry)];
+            const index = Number(box.dataset.wbEntry);
+            const entry = draft.entries[index];
             if (!entry) return;
-            const field = name => box.querySelector(`[data-f="${name}"]`);
-            entry.name = field('name').value;
-            entry.keys = splitList(field('keys').value);
-            entry.secondaryKeys = splitList(field('secondaryKeys').value);
-            entry.content = field('content').value;
-            entry.enabled = field('enabled').checked;
-            entry.constant = field('constant').checked;
-            entry.selective = entry.secondaryKeys.length > 0;
-            entry.selectiveLogic = Number(field('selectiveLogic').value) || 0;
-            entry.order = Math.trunc(Number(field('order').value)) || 0;
-            entry.position = field('position').value;
-            entry.depth = Math.max(0, Math.trunc(Number(field('depth').value) || 0));
-            entry.role = field('role').value;
-            entry.probability = Math.max(0, Math.min(100, Math.trunc(Number(field('probability').value))));
-            if (Number.isNaN(entry.probability)) entry.probability = 100;
-            entry.useProbability = true;
+            const original = renderedBook.entries[index];
+            const field = (key, parse) => read(box.querySelector(`[data-f="${key}"]`), original[key], parse);
+            entry.name = field('name');
+            entry.keys = field('keys', value => readEntryKeys(value, original.keys));
+            entry.secondaryKeys = field('secondaryKeys', value => readEntryKeys(value, original.secondaryKeys));
+            entry.selective = entry.secondaryKeys === original.secondaryKeys ? original.selective : entry.secondaryKeys.length > 0;
+            entry.content = field('content');
+            entry.enabled = field('enabled');
+            entry.constant = field('constant');
+            entry.selectiveLogic = field('selectiveLogic', value => Number(value) || 0);
+            entry.order = field('order', value => Math.trunc(Number(value)) || 0);
+            entry.position = field('position');
+            entry.depth = field('depth', value => Math.max(0, Math.trunc(Number(value) || 0)));
+            entry.role = field('role');
+            entry.probability = field('probability', value => {
+                const number = Math.trunc(Number(value));
+                return Number.isNaN(number) ? 100 : Math.max(0, Math.min(100, number));
+            });
+            entry.useProbability = entry.probability === original.probability ? original.useProbability : true;
         });
         state.testText = modal.querySelector('#wb_test_text')?.value ?? state.testText;
     }
@@ -171,7 +186,7 @@ export function openWorldBookManager({ character } = {}) {
             <div class="qin-two-col">
                 <label class="qin-field"><span>注入字符预算（0 = 不限，超出后舍弃低优先级条目）</span><input class="qin-input" type="number" min="0" id="wb_budget" value="${draft.budgetChars}" /></label>
                 <div class="qin-field"><span>匹配方式</span>
-                    <div class="qin-inline-row" style="gap:14px;">
+                    <div class="qin-inline-row qin-wb-match-options">
                         <label class="qin-inline-row"><input type="checkbox" id="wb_case" ${draft.caseSensitive ? 'checked' : ''} /> 区分大小写</label>
                         <label class="qin-inline-row"><input type="checkbox" id="wb_whole" ${draft.matchWholeWords ? 'checked' : ''} /> 整词匹配（英文）</label>
                     </div></div>
@@ -213,6 +228,10 @@ export function openWorldBookManager({ character } = {}) {
             </div>
         </div>`;
         modal.querySelector('.qin-dialog-card').scrollTop = scroll;
+        // 浏览器可能规范表单中的换行和数字。用首次渲染值判断是否编辑，保留原始导入内容。
+        renderedBook = state.draft && { ...state.draft, entries: state.draft.entries.map(entry => ({ ...entry })) };
+        renderedValues = new WeakMap(Array.from(modal.querySelectorAll('.qin-wb-editor :is(input, textarea, select)'),
+            input => [input, controlValue(input)]));
     }
 
     async function guarded(task, failure) {

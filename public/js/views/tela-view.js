@@ -177,7 +177,7 @@ function viewMarkup() {
                         ${action('free', '释放 Tela 显存', 'cpu')}
                     </div>
                 </form>
-                <form class="qin-tela-actions" data-el="port-form">
+                <form class="qin-tela-actions" data-el="port-form" hidden>
                     ${field('独立页面端口', numberInput('port', DEFAULT_FRONTEND_PORT, 'min="1" max="65535" required'))}
                     ${action('frontend', '应用端口', 'save')}
                     <span class="qin-tela-status" data-el="frontend-status" role="status"></span>
@@ -385,7 +385,7 @@ export function createTelaView({ workspaceId = '', comfyUrl = '', renderPresets 
 
     let mode = 'fl2va';
     let frontendPort = DEFAULT_FRONTEND_PORT;
-    let frontendEnabled = true;
+    let frontendEnabled = false;
     let connected = false;
     let loading = true;
     let savedShareGpu = true;
@@ -459,6 +459,7 @@ export function createTelaView({ workspaceId = '', comfyUrl = '', renderPresets 
         const field = portForm.elements.namedItem('port');
         field.value = frontendPort;
         field.disabled = !enabled;
+        portForm.hidden = !enabled;
         const loopback = ['127.0.0.1', 'localhost', '[::1]'].includes(location.hostname);
         const link = el('frontend-link');
         link.hidden = !enabled || !loopback || location.port === String(frontendPort);
