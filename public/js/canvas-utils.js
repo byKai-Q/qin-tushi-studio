@@ -3,6 +3,7 @@
  */
 
 import { extractComfyMetadataFromPng, detectWorkflowFormat } from './core/workflow-converter.js';
+import { studioApi } from './api.js';
 
 /**
  * 读取图片 Blob / URL 的自然分辨率，并按目标尺寸通过浏览器 Canvas 重采样（用于 I2V 首帧缩放）
@@ -313,9 +314,13 @@ function studioMediaUrl(value) {
 
 export function renderVideoThumbnail(item, fallbackHtml) {
     const url = studioMediaUrl(item?.url);
-    const fallback = studioMediaUrl(item?.thumbnailUrl || item?.posterUrl || item?.sourceImageUrl);
+    const poster = studioMediaUrl(item?.thumbnailUrl || item?.posterUrl);
+    const fallback = poster || studioMediaUrl(item?.sourceImageUrl);
     const ephemeral = item?.ephemeral || /\/api\/studio\/tela\/private-media\//.test(url);
-    return `<span class="qin-video-thumbnail" data-video-thumbnail="${escapeHtml(url)}" ${ephemeral ? 'data-private-thumbnail' : ''}>
+    // 已有封面（服务器存过的取帧图）就不再解码视频；只有图库里的普通视频才把取到的帧回存，隐私成片只留在内存
+    const uploadId = !ephemeral && !poster && item?.mediaType === 'video' && typeof item?.id === 'string'
+        && /^\/media\//.test(new URL(url || '/', location.href).pathname) ? item.id : '';
+    return `<span class="qin-video-thumbnail" data-video-thumbnail="${escapeHtml(url)}" ${ephemeral ? 'data-private-thumbnail' : ''}${poster ? ' data-stored-poster' : ''}${uploadId ? ` data-poster-upload="${escapeHtml(uploadId)}"` : ''}>
         <img data-video-thumbnail-image ${fallback ? `src="${escapeHtml(fallback)}"` : 'hidden'} alt="视频预览" decoding="async" loading="lazy" />
         <span class="qin-vid-thumb-fallback" ${fallback ? 'hidden' : ''}>${fallbackHtml}</span>
     </span>`;
@@ -334,47 +339,136 @@ function setVideoThumbnail(target, src) {
     placeholder.hidden = true;
 }
 
-function captureVideoThumbnail(url) {
+// 判断画出来的帧能不能用。安卓上视频「已跳转」时画面常常还没真正解码出来，canvas 是全透明的，
+// 转成 JPEG 就成了一块纯黑，再把原来的占位图顶掉——手机上「视频预览自动变黑」就是这么来的。
+// 透明像素超过 2%，或 98% 的像素都接近纯黑，都算废帧，换个时间点再取。
+export function isBlankVideoFrame(pixels) {
+    const total = Math.floor(pixels.length / 4);
+    if (!total) return true;
+    let transparent = 0;
+    let dark = 0;
+    for (let i = 0; i < pixels.length; i += 4) {
+        if (pixels[i + 3] < 250) transparent += 1;
+        else if (0.299 * pixels[i] + 0.587 * pixels[i + 1] + 0.114 * pixels[i + 2] < 20) dark += 1;
+    }
+    return transparent > total * 0.02 || transparent + dark >= total * 0.98;
+}
+
+function waitForVideo(video, eventName, ms, isReady = () => false) {
+    if (isReady()) return Promise.resolve(true);
     return new Promise(resolve => {
-        const video = document.createElement('video');
-        video.preload = 'metadata';
-        video.muted = true;
-        video.playsInline = true;
+        const done = ok => {
+            clearTimeout(timer);
+            video.removeEventListener(eventName, onEvent);
+            video.removeEventListener('error', onError);
+            resolve(ok);
+        };
+        const onEvent = () => done(true);
+        const onError = () => done(false);
+        const timer = setTimeout(() => done(isReady()), ms);
+        video.addEventListener(eventName, onEvent, { once: true });
+        video.addEventListener('error', onError, { once: true });
+    });
+}
+
+// 等这一帧真的交给合成器（requestVideoFrameCallback）；不支持的浏览器退回两次 rAF
+function waitForPresentedFrame(video, ms) {
+    return new Promise(resolve => {
         let settled = false;
-        const finish = result => {
+        const done = ok => {
             if (settled) return;
             settled = true;
-            clearTimeout(timeout);
-            video.onloadeddata = video.onloadedmetadata = video.onseeked = video.onerror = null;
-            video.removeAttribute('src');
-            video.load();
-            resolve(result);
+            clearTimeout(timer);
+            resolve(ok);
         };
-        const capture = () => {
-            if (settled || video.readyState < 2 || !video.videoWidth || !video.videoHeight) return;
-            try {
-                const scale = Math.min(1, 768 / Math.max(video.videoWidth, video.videoHeight));
-                const canvas = document.createElement('canvas');
-                canvas.width = Math.max(1, Math.round(video.videoWidth * scale));
-                canvas.height = Math.max(1, Math.round(video.videoHeight * scale));
-                canvas.getContext('2d').drawImage(video, 0, 0, canvas.width, canvas.height);
-                const frame = canvas.toDataURL('image/jpeg', 0.82);
-                finish(frame);
-            } catch {
-                finish('');
-            }
-        };
-        const timeout = setTimeout(() => finish(''), 8000);
-        video.onloadedmetadata = () => {
-            try { video.currentTime = Math.min(0.1, Number.isFinite(video.duration) ? video.duration / 2 : 0.1); }
-            catch { capture(); }
-        };
-        video.onloadeddata = () => { if (!video.seeking) capture(); };
-        video.onseeked = capture;
-        video.onerror = () => finish('');
+        const timer = setTimeout(() => done(false), ms);
+        if (typeof video.requestVideoFrameCallback === 'function') video.requestVideoFrameCallback(() => done(true));
+        else requestAnimationFrame(() => requestAnimationFrame(() => done(true)));
+    });
+}
+
+function drawVideoFrame(video) {
+    if (video.readyState < 2 || !video.videoWidth || !video.videoHeight) return '';
+    try {
+        const scale = Math.min(1, 768 / Math.max(video.videoWidth, video.videoHeight));
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.round(video.videoWidth * scale));
+        canvas.height = Math.max(1, Math.round(video.videoHeight * scale));
+        canvas.getContext('2d').drawImage(video, 0, 0, canvas.width, canvas.height);
+        const probe = document.createElement('canvas');
+        probe.width = probe.height = 24;
+        const probeContext = probe.getContext('2d', { willReadFrequently: true });
+        probeContext.drawImage(canvas, 0, 0, 24, 24);
+        if (isBlankVideoFrame(probeContext.getImageData(0, 0, 24, 24).data)) return '';
+        return canvas.toDataURL('image/jpeg', 0.82);
+    } catch {
+        return '';
+    }
+}
+
+async function captureVideoThumbnail(url) {
+    const video = document.createElement('video');
+    video.muted = true;
+    video.defaultMuted = true;
+    video.playsInline = true;
+    video.setAttribute('playsinline', '');
+    video.preload = 'auto';
+    video.tabIndex = -1;
+    video.setAttribute('aria-hidden', 'true');
+    // 挂进页面但几乎看不见：脱离文档的 video 在部分安卓浏览器上不会把帧送去绘制，画到 canvas 上就是空的
+    video.style.cssText = 'position:fixed;left:0;top:0;width:2px;height:2px;opacity:0.01;pointer-events:none;z-index:-1;';
+    document.body.appendChild(video);
+    const deadline = Date.now() + 12000;
+    // 用户点开了某个视频就立刻让出解码器（手机硬件解码器很少，两个同时开会互相抢）
+    const stop = () => Date.now() > deadline || Boolean(activeInlineVideoCleanup);
+    try {
         video.src = url;
         video.load();
-    });
+        if (!await waitForVideo(video, 'loadeddata', 8000, () => video.readyState >= 2)) return '';
+        const duration = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 0;
+        const times = duration ? [Math.min(0.1, duration / 2), duration * 0.25, duration * 0.5] : [0];
+        for (const time of times) {
+            if (stop()) return '';
+            if (Math.abs(video.currentTime - time) > 0.01) {
+                video.currentTime = time;
+                await waitForVideo(video, 'seeked', 3000, () => !video.seeking && Math.abs(video.currentTime - time) <= 0.05);
+            }
+            await waitForPresentedFrame(video, 800);
+            const frame = drawVideoFrame(video);
+            if (frame) return frame;
+        }
+        // 跳转取帧都失败（有的解码器暂停状态下不出画面；或者录屏类 webm 不带时长、开头又是黑场）：
+        // 静音播放，边播边取，最多 3 秒，拿到第一张有内容的画面就停
+        if (stop()) return '';
+        await video.play();
+        const playUntil = Math.min(deadline, Date.now() + 3000);
+        while (Date.now() < playUntil && !stop()) {
+            await waitForPresentedFrame(video, 500);
+            const frame = drawVideoFrame(video);
+            if (frame) return frame;
+            if (video.ended) break;
+            await new Promise(resolve => setTimeout(resolve, 120));
+        }
+        return '';
+    } catch {
+        return '';
+    } finally {
+        video.pause();
+        video.removeAttribute('src');
+        video.load();
+        video.remove();
+    }
+}
+
+const uploadedPosterIds = new Set();
+
+function persistVideoPoster(target, frame) {
+    const id = target.dataset.posterUpload;
+    if (!id || uploadedPosterIds.has(id)) return;
+    uploadedPosterIds.add(id);
+    delete target.dataset.posterUpload;
+    // 回存失败不影响显示，这一帧已经在内存缓存里了；同一会话里不重复尝试
+    studioApi.saveMediaPoster(id, frame).catch(() => {});
 }
 
 async function processVideoThumbnails() {
@@ -388,11 +482,16 @@ async function processVideoThumbnails() {
             const ephemeral = target.hasAttribute('data-private-thumbnail');
             const cached = ephemeral ? null : videoThumbnailCache.get(url);
             const frame = cached || await captureVideoThumbnail(url);
-            if (!frame) continue;
+            if (!frame) {
+                // 被播放打断的取帧，等视频关掉后再排一次
+                if (activeInlineVideoCleanup && target.isConnected) videoThumbnailQueue.push(target);
+                continue;
+            }
             if (!ephemeral) {
                 videoThumbnailCache.delete(url);
                 videoThumbnailCache.set(url, frame);
                 if (videoThumbnailCache.size > 40) videoThumbnailCache.delete(videoThumbnailCache.keys().next().value);
+                if (!cached) persistVideoPoster(target, frame);
             }
             setVideoThumbnail(target, frame);
         }
@@ -420,12 +519,18 @@ export function mountVideoThumbnails(root) {
         }, { rootMargin: '100px' }) : null;
     for (const target of targets) {
         const image = target.querySelector('[data-video-thumbnail-image]');
+        const storedPoster = target.hasAttribute('data-stored-poster');
         image.onerror = () => {
             image.hidden = true;
             target.querySelector('.qin-vid-thumb-fallback').hidden = false;
+            // 存过的封面加载失败（文件被清理等），退回现场取帧
+            if (storedPoster && target.dataset.videoThumbnail && target.hasAttribute('data-stored-poster')) {
+                target.removeAttribute('data-stored-poster');
+                enqueue(target);
+            }
         };
         if (image.hasAttribute('src') && image.complete && !image.naturalWidth) image.onerror();
-        if (!target.dataset.videoThumbnail) continue;
+        if (!target.dataset.videoThumbnail || target.hasAttribute('data-stored-poster')) continue;
         const cached = target.hasAttribute('data-private-thumbnail') ? null : videoThumbnailCache.get(target.dataset.videoThumbnail);
         if (cached) setVideoThumbnail(target, cached);
         else if (videoThumbnailObserver) videoThumbnailObserver.observe(target);

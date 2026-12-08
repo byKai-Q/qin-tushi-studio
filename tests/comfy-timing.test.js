@@ -15,11 +15,15 @@ function mockBrowserMedia(t) {
             this.onloadend();
         }
     };
+    // Node 20 没有全局 WebSocket，t.mock.method 对不存在的属性会直接报错；这里直接换掉再还原，两个版本都能跑
+    const originalWebSocket = globalThis.WebSocket;
+    globalThis.WebSocket = function () { throw new Error('测试使用 history 轮询'); };
     t.after(() => {
         if (originalFileReader === undefined) delete globalThis.FileReader;
         else globalThis.FileReader = originalFileReader;
+        if (originalWebSocket === undefined) delete globalThis.WebSocket;
+        else globalThis.WebSocket = originalWebSocket;
     });
-    t.mock.method(globalThis, 'WebSocket', function () { throw new Error('测试使用 history 轮询'); });
 }
 
 function mockComfy(t, client, { promptId, historyDurationMs, mediaKind }) {

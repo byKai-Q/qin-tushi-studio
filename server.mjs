@@ -772,6 +772,23 @@ export function createStudioServer(options = {}) {
                 return sendJson(res, 200, { ok: true, ...result });
             }
 
+            const posterRoute = /^\/api\/studio\/media\/([^/]+)\/poster$/.exec(pathname);
+            if (posterRoute && method === 'PUT') {
+                const body = await readJsonBody(req);
+                const match = /^data:image\/jpeg;base64,([A-Za-z0-9+/=]+)$/.exec(String(body?.dataUrl || ''));
+                const buf = match ? Buffer.from(match[1], 'base64') : null;
+                if (!buf || buf.length < 100 || !buf.subarray(0, 3).equals(Buffer.from('ffd8ff', 'hex'))) {
+                    return sendJson(res, 415, { error: '封面只接受 JPEG 图片' });
+                }
+                // 封面最多 768px 的 JPEG，几十到一两百 KB；卡 2MB，免得被当成任意大文件的上传口
+                if (buf.length > 2 * 1024 * 1024) return sendJson(res, 413, { error: '封面图太大' });
+                let posterId = '';
+                try { posterId = decodeURIComponent(posterRoute[1]); } catch { /* 非法编码当作找不到 */ }
+                const updated = posterId ? await storage.saveMediaPoster(uid, posterId, buf) : null;
+                if (!updated) return sendJson(res, 404, { error: '未找到指定作品' });
+                return sendJson(res, 200, { ok: true, item: updated });
+            }
+
             if (pathname.startsWith('/api/studio/media/') && method === 'PATCH') {
                 const id = pathname.slice('/api/studio/media/'.length);
                 const updated = await storage.patchMedia(uid, id, await readJsonBody(req));

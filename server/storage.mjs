@@ -464,6 +464,36 @@ export function createStorageManager(baseDataDir) {
             });
         },
 
+        // 视频封面：浏览器取到的一帧 JPEG，存成 poster_<id>.jpg 挂在作品上，手机打开图库直接读小图。
+        // 只收图库里的普通视频；隐私（ephemeral）成片不落盘
+        async saveMediaPoster(userId, id, buffer) {
+            return withUserLock(userId, async () => {
+                const p = await ensureUserInitialized(userId);
+                const list = await this.getGallery(userId);
+                const target = list.find(x => x.id === id);
+                if (!target) return null;
+                if (target.mediaType !== 'video' || target.ephemeral === true || !target.filename) {
+                    const error = new Error('只有图库里的视频可以保存封面');
+                    error.statusCode = 409;
+                    throw error;
+                }
+                const posterFilename = `poster_${String(id).replace(/[^A-Za-z0-9_-]/g, '_')}.jpg`;
+                const fullPath = assertInside(p.mediaDir, path.join(p.mediaDir, posterFilename));
+                const tmp = `${fullPath}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+                await fs.writeFile(tmp, buffer);
+                try {
+                    await fs.rename(tmp, fullPath);
+                } catch (err) {
+                    await fs.unlink(tmp).catch(() => {});
+                    throw err;
+                }
+                target.posterFilename = posterFilename;
+                target.posterUrl = `/media/${p.uid}/${posterFilename}`;
+                await atomicWriteJson(p.galleryFile, list);
+                return target;
+            });
+        },
+
         async deleteMedia(userId, id) {
             return withUserLock(userId, async () => {
                 const p = await ensureUserInitialized(userId);
@@ -472,8 +502,8 @@ export function createStorageManager(baseDataDir) {
                 if (idx < 0) return null;
                 const [removed] = list.splice(idx, 1);
                 await atomicWriteJson(p.galleryFile, list);
-                if (removed.filename) {
-                    await fs.unlink(assertInside(p.mediaDir, path.join(p.mediaDir, path.basename(removed.filename)))).catch(() => {});
+                for (const name of [removed.filename, removed.posterFilename]) {
+                    if (name) await fs.unlink(assertInside(p.mediaDir, path.join(p.mediaDir, path.basename(name)))).catch(() => {});
                 }
                 return removed;
             });
@@ -497,8 +527,8 @@ export function createStorageManager(baseDataDir) {
                 }
                 await atomicWriteJson(p.galleryFile, kept);
                 for (const item of removed) {
-                    if (item.filename) {
-                        await fs.unlink(assertInside(p.mediaDir, path.join(p.mediaDir, path.basename(item.filename)))).catch(() => {});
+                    for (const name of [item.filename, item.posterFilename]) {
+                        if (name) await fs.unlink(assertInside(p.mediaDir, path.join(p.mediaDir, path.basename(name)))).catch(() => {});
                     }
                 }
                 return removed.length;
@@ -512,7 +542,7 @@ export function createStorageManager(baseDataDir) {
                 const chars = await this.listCharacters(userId);
                 const cfg = await this.getConfig(userId);
                 const themes = await this.listThemes(userId);
-                const valid = new Set(list.map(x => path.basename(String(x.filename || ''))));
+                const valid = new Set(list.flatMap(x => [x.filename, x.posterFilename].filter(Boolean).map(name => path.basename(String(name)))));
                 const protectUrl = u => {
                     if (typeof u === 'string' && u.includes('/media/')) {
                         valid.add(path.basename(u.split('?')[0]));

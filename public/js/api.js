@@ -94,6 +94,10 @@ export const studioApi = {
     patchMedia(id, patch) {
         return requestJson(`/api/studio/media/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(patch) });
     },
+    // 视频封面：浏览器取到的第一帧 JPEG 存到服务器，下次（尤其手机）直接加载小图，不用再解码视频
+    saveMediaPoster(id, dataUrl) {
+        return requestJson(`/api/studio/media/${encodeURIComponent(id)}/poster`, { method: 'PUT', body: JSON.stringify({ dataUrl }) });
+    },
     deleteMedia(id) {
         return requestJson(`/api/studio/media/${encodeURIComponent(id)}`, { method: 'DELETE' });
     },
