@@ -1,0 +1,14 @@
+node_modules
+data
+.git
+.github
+.claude
+.vscode
+.backup-ui-*
+.env
+.env.*
+!.env.example
+*.log
+PROGRESS.md
+tests
+HANDOFF.md

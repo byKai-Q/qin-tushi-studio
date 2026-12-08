@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content" />
+    <title>Qin 图视工作室</title>
+    <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='4' fill='%23161616'/%3E%3Cpath d='M8 12V8h4M20 8h4v4M24 20v4h-4M12 24H8v-4' fill='none' stroke='%23dcdcdc' stroke-width='2'/%3E%3Ccircle cx='16' cy='16' r='2.5' fill='%23d99a3c'/%3E%3C/svg%3E" />
+    <link rel="stylesheet" href="/css/studio.css" />
+    <link rel="stylesheet" href="/css/onboarding.css" />
+    <link rel="stylesheet" href="/css/experience.css" />
+</head>
+<body>
+    <div class="qin-app-shell">
+        <aside class="qin-sidebar">
+            <div class="qin-brand">
+                <div class="qin-brand-logo" aria-hidden="true">
+                    <!-- 取景框四角 + 对焦点 -->
+                    <svg viewBox="0 0 20 20" width="18" height="18">
+                        <path d="M2 6.5V2h4.5M13.5 2H18v4.5M18 13.5V18h-4.5M6.5 18H2v-4.5" fill="none" stroke="var(--text-primary)" stroke-width="1.6" />
+                        <circle cx="10" cy="10" r="2" fill="var(--accent)" />
+                    </svg>
+                </div>
+                <div class="qin-brand-text">
+                    <div class="qin-brand-title">Qin 图视工作室</div>
+                </div>
+            </div>
+
+            <nav class="qin-sidebar-nav" id="qin_sidebar_nav" aria-label="主导航"></nav>
+
+            <div class="qin-sidebar-footer">
+                <button type="button" class="qin-sidebar-toggle" id="qin_sidebar_toggle" aria-pressed="false" title="收起侧栏"></button>
+                <div class="qin-brand-sub" id="qin_app_version"></div>
+            </div>
+        </aside>
+
+        <div class="qin-main-column">
+            <header class="qin-topbar">
+                <div class="qin-topbar-left">
+                    <span class="qin-topbar-logo" aria-hidden="true">
+                        <svg viewBox="0 0 20 20" width="20" height="20">
+                            <path d="M2 6.5V2h4.5M13.5 2H18v4.5M18 13.5V18h-4.5M6.5 18H2v-4.5" fill="none" stroke="var(--text-primary)" stroke-width="1.6" />
+                            <circle cx="10" cy="10" r="2" fill="var(--accent)" />
+                        </svg>
+                    </span>
+                    <span class="qin-topbar-breadcrumb" id="qin_topbar_breadcrumb">生成</span>
+                </div>
+                <div class="qin-topbar-right" id="qin_topbar_right"></div>
+                <button type="button" class="qin-mobile-tools" id="qin_mobile_tools" aria-expanded="false" aria-controls="qin_topbar_actions" title="工具"></button>
+            </header>
+
+            <main class="qin-content" id="qin_view_root">
+                <div class="qin-loading-boot">加载中…</div>
+            </main>
+
+            <nav class="qin-tabbar" id="qin_tabbar" aria-label="底部导航"></nav>
+        </div>
+
+        <aside class="qin-queue-drawer" id="qin_queue_drawer" aria-label="任务队列"></aside>
+    </div>
+
+    <script type="module" src="/js/app.js"></script>
+</body>
+</html>

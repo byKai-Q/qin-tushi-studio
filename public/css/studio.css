@@ -1,0 +1,4764 @@
+/* ==========================================================================
+   Qin图视工作室 (Qin Vision Studio) —— 设计变量
+   方向：专业创作工具（参考调色 / 剪辑软件），画面是唯一的主角
+   - 中性炭灰为底（不带蓝调），单一暖琥珀强调色只用于"当前状态"和主要操作
+   - 去硬边：卡片与分隔线用半透明细描边（暗色白 8%，亮色黑 6%），
+     层级靠柔和的多层弥散阴影表达，而不是加粗的实线
+   - 圆角按比例阶梯推导；内外嵌套处遵守「外圆角 = 内圆角 + 间距」
+   - 动效统一 cubic-bezier(0.16, 1, 0.3, 1)，时长 180~240ms
+   ========================================================================== */
+
+:root,
+[data-theme="light"] {
+    color-scheme: light;
+    --bg-app: #e4e4e2;
+    --bg-sidebar: #ececea;
+    --bg-topbar: #ececea;
+    --bg-surface: #f4f4f2;
+    --bg-surface-2: #eaeae8;
+    --bg-hover: rgba(0, 0, 0, 0.045);
+    --bg-input: #fbfbfa;
+    --bg-stage: #d6d6d3;
+    --bg-code: #e8e8e5;
+
+    /* 半透明细描边叠在任何主题底色上都自然；主题「分割线色」只覆盖 --border-default（输入框等控件） */
+    --hairline: rgba(0, 0, 0, 0.06);
+    --hairline-strong: rgba(0, 0, 0, 0.1);
+    --hairline-hover: rgba(0, 0, 0, 0.17);
+    --border-subtle: var(--hairline);
+    --border-default: #c9c9c4;
+    --border-strong: #a9a9a3;
+
+    --control-bg: color-mix(in srgb, var(--bg-surface) 45%, #ffffff);
+    --control-bg-hover: #ffffff;
+    --fill-soft: rgba(0, 0, 0, 0.035);
+    --skeleton-base: rgba(0, 0, 0, 0.055);
+    --shimmer-glint: rgba(255, 255, 255, 0.7);
+
+    --text-primary: #1c1c1a;
+    --text-secondary: #4e4e4a;
+    --text-muted: #85857f;
+    --text-quote: #8a5a12;
+    --text-italic: #6a6a64;
+
+    --accent: #b3761b;
+    --accent-hover: #98630f;
+    --accent-fg: #ffffff;
+    --accent-soft: rgba(179, 118, 27, 0.12);
+    --accent-border: rgba(179, 118, 27, 0.4);
+
+    --btn-primary-bg: #2a2a28;
+    --btn-primary-hover: #1c1c1a;
+    --btn-primary-fg: #f4f4f2;
+
+    --brand-mark-bg: #2a2a28;
+    --brand-mark-fg: #f4f4f2;
+
+    --ok: #3f7d4e;
+    --ok-soft: rgba(63, 125, 78, 0.1);
+    --ok-border: rgba(63, 125, 78, 0.32);
+
+    --warn: #9a6a12;
+    --warn-soft: rgba(154, 106, 18, 0.1);
+    --warn-border: rgba(154, 106, 18, 0.32);
+
+    --danger: #b23a2e;
+    --danger-soft: rgba(178, 58, 46, 0.09);
+    --danger-border: rgba(178, 58, 46, 0.32);
+
+    /* 多层弥散阴影：一层贴边的接触阴影 + 一到两层大半径环境阴影 */
+    --shadow-xs: 0 1px 1px rgba(0, 0, 0, 0.03), 0 1px 2px rgba(0, 0, 0, 0.04);
+    --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.04), 0 2px 8px rgba(0, 0, 0, 0.04);
+    --shadow-md: 0 1px 2px rgba(0, 0, 0, 0.05), 0 4px 12px rgba(0, 0, 0, 0.06), 0 12px 32px rgba(0, 0, 0, 0.07);
+    --shadow-lg: 0 2px 4px rgba(0, 0, 0, 0.04), 0 12px 28px rgba(0, 0, 0, 0.1), 0 32px 72px rgba(0, 0, 0, 0.14);
+    --edge-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.55);
+
+    --checker-a: #d0d0cc;
+    --checker-b: #dcdcd8;
+}
+
+[data-theme="dark"] {
+    color-scheme: dark;
+    --bg-app: #161616;
+    --bg-sidebar: #1c1c1c;
+    --bg-topbar: #1c1c1c;
+    --bg-surface: #1f1f1f;
+    --bg-surface-2: #262626;
+    --bg-hover: rgba(255, 255, 255, 0.06);
+    --bg-input: #141414;
+    --bg-stage: #0e0e0e;
+    --bg-code: #141414;
+
+    --hairline: rgba(255, 255, 255, 0.08);
+    --hairline-strong: rgba(255, 255, 255, 0.12);
+    --hairline-hover: rgba(255, 255, 255, 0.2);
+    --border-subtle: var(--hairline);
+    --border-default: #363636;
+    --border-strong: #4a4a4a;
+
+    --control-bg: rgba(255, 255, 255, 0.045);
+    --control-bg-hover: rgba(255, 255, 255, 0.085);
+    --fill-soft: rgba(255, 255, 255, 0.04);
+    --skeleton-base: rgba(255, 255, 255, 0.05);
+    --shimmer-glint: rgba(255, 255, 255, 0.085);
+
+    --text-primary: #dcdcdc;
+    --text-secondary: #a0a0a0;
+    --text-muted: #6e6e6e;
+    --text-quote: #e0b36a;
+    --text-italic: #9a9a9a;
+
+    --accent: #d99a3c;
+    --accent-hover: #e8ad55;
+    --accent-fg: #161616;
+    --accent-soft: rgba(217, 154, 60, 0.13);
+    --accent-border: rgba(217, 154, 60, 0.42);
+
+    --btn-primary-bg: #d0d0d0;
+    --btn-primary-hover: #e6e6e6;
+    --btn-primary-fg: #161616;
+
+    --brand-mark-bg: #d0d0d0;
+    --brand-mark-fg: #161616;
+
+    --ok: #7fb48a;
+    --ok-soft: rgba(127, 180, 138, 0.12);
+    --ok-border: rgba(127, 180, 138, 0.34);
+
+    --warn: #d9b35a;
+    --warn-soft: rgba(217, 179, 90, 0.12);
+    --warn-border: rgba(217, 179, 90, 0.34);
+
+    --danger: #e0715f;
+    --danger-soft: rgba(224, 113, 95, 0.12);
+    --danger-border: rgba(224, 113, 95, 0.36);
+
+    /* 暗色下阴影不易察觉：加深环境层，并给浮起的表面一条极淡的顶部高光 */
+    --shadow-xs: 0 1px 1px rgba(0, 0, 0, 0.24);
+    --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.3), 0 2px 8px rgba(0, 0, 0, 0.16);
+    --shadow-md: 0 1px 2px rgba(0, 0, 0, 0.32), 0 6px 16px rgba(0, 0, 0, 0.28), 0 16px 40px rgba(0, 0, 0, 0.24);
+    --shadow-lg: 0 2px 6px rgba(0, 0, 0, 0.34), 0 16px 40px rgba(0, 0, 0, 0.42), 0 40px 96px rgba(0, 0, 0, 0.46);
+    --edge-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.045);
+
+    --checker-a: #1a1a1a;
+    --checker-b: #121212;
+}
+
+:root {
+    /* 圆角阶梯：主题「组件圆角」滑杆只写 --radius-md，其余按比例推导，滑到 0 时全部归零 */
+    --radius-md: 8px;
+    --radius-xs: calc(var(--radius-md) * 0.5);
+    --radius-sm: calc(var(--radius-md) * 0.75);
+    --radius-lg: calc(var(--radius-md) * 1.5);
+    --radius-xl: calc(var(--radius-md) * 2);
+
+    /* 动效：先快后慢、带轻刹车的缓出曲线 */
+    --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+    --ease-breathe: cubic-bezier(0.45, 0, 0.55, 1);
+    --dur-fast: 180ms;
+    --dur-base: 210ms;
+    --dur-slow: 240ms;
+    --press-scale: 0.97;
+
+    --font-sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei UI', sans-serif;
+    --font-mono: 'JetBrains Mono', 'Cascadia Mono', 'Cascadia Code', ui-monospace, Consolas, monospace;
+    --rp-font-family: var(--font-sans);
+    --rp-chat-width: 840px;
+    --rp-font-size: 15px;
+    --rp-line-height: 1.8;
+}
+
+/* 全局自定义背景壁纸与毛玻璃层 */
+.qin-theme-bg-layer {
+    position: fixed;
+    inset: -24px;
+    z-index: 0;
+    background-size: cover;
+    background-position: center;
+    background-repeat: no-repeat;
+    pointer-events: none;
+    transition: filter 0.2s ease;
+}
+.qin-theme-bg-layer::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background: rgba(0, 0, 0, var(--bg-dim, 0));
+}
+html.qin-has-wallpaper body,
+html.qin-has-wallpaper .qin-app-shell,
+html.qin-has-wallpaper .qin-rp-shell,
+html.qin-has-wallpaper .qin-rp-shell.is-immersive {
+    background: transparent;
+}
+.qin-app-shell {
+    position: relative;
+    z-index: 1;
+}
+
+*, *::before, *::after {
+    box-sizing: border-box;
+}
+
+html, body {
+    margin: 0;
+    padding: 0;
+    height: 100%;
+    background: var(--bg-app);
+    color: var(--text-primary);
+    font-family: var(--font-sans);
+    font-size: 13.5px;
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+    /* 界面数字一律等宽：种子、步数、分辨率、显存、进度百分比跳动时不左右晃（长文阅读区在下方单独恢复比例数字） */
+    font-variant-numeric: tabular-nums;
+    transition: background-color var(--dur-slow) var(--ease-out), color var(--dur-slow) var(--ease-out);
+}
+
+/* 数字槽：百分比从 9% 变到 100% 时位数变化也不挤动旁边的文字 */
+.qin-num-slot {
+    display: inline-block;
+    min-width: 4ch;
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+}
+
+::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+}
+::-webkit-scrollbar-track {
+    background: transparent;
+}
+/* 透明边框 + padding-box 裁切：滚动条变成悬浮在内容上的细圆条 */
+::-webkit-scrollbar-thumb {
+    background: var(--hairline-hover);
+    border: 3px solid transparent;
+    border-radius: 999px;
+    background-clip: padding-box;
+}
+::-webkit-scrollbar-thumb:hover {
+    background-color: var(--border-strong);
+}
+::-webkit-scrollbar-corner {
+    background: transparent;
+}
+
+.mono, code {
+    font-family: var(--font-mono);
+}
+
+code {
+    background: var(--bg-code);
+    border: 1px solid var(--border-subtle);
+    padding: 1px 5px;
+    border-radius: var(--radius-xs);
+    font-size: 11.5px;
+}
+
+.qin-svg-ico {
+    display: inline-block;
+    vertical-align: middle;
+    flex-shrink: 0;
+}
+
+/* ==========================================================================
+   App Shell
+   ========================================================================== */
+/* 宽度用 100% 不用 100vw：100vw 把竖向滚动条也算进去，一旦根节点出现经典滚动条，整页就多出十几像素横向溢出，
+   平板浏览器还会因此把布局视口撑宽、整页缩小一点；高度用 dvh 跟随地址栏伸缩，平板上底部不会被浏览器工具栏盖住 */
+.qin-app-shell {
+    display: flex;
+    height: 100vh;
+    height: 100dvh;
+    width: 100%;
+    overflow: hidden;
+}
+
+.qin-sidebar {
+    width: 196px;
+    flex-shrink: 0;
+    background: var(--bg-sidebar);
+    border-right: 1px solid var(--border-subtle);
+    display: flex;
+    flex-direction: column;
+    padding: 0 0 10px;
+}
+
+.qin-brand {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    height: 44px;
+    padding: 0 14px;
+    border-bottom: 1px solid var(--border-subtle);
+    margin-bottom: 8px;
+}
+
+.qin-brand-title {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--text-primary);
+}
+
+.qin-brand-sub {
+    font-size: 11px;
+    color: var(--text-muted);
+    font-family: var(--font-mono);
+}
+
+.qin-sidebar-nav {
+    flex: 1;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 0;
+}
+
+.qin-nav-group-label {
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--text-muted);
+    padding: 10px 18px 4px;
+}
+
+/* 导航行内缩成圆角胶囊，选中态是柔和底色 + 左侧琥珀短条 */
+.qin-nav-item {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    width: calc(100% - 16px);
+    height: 32px;
+    margin: 1px 8px;
+    padding: 0 10px;
+    border: none;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--text-secondary);
+    font-size: 13px;
+    font-weight: 400;
+    cursor: pointer;
+    text-align: left;
+    transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
+}
+
+.qin-nav-item:hover {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+}
+
+.qin-nav-item.is-active {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+    font-weight: 500;
+}
+.qin-nav-item.is-active::before {
+    content: '';
+    position: absolute;
+    left: 0;
+    top: 8px;
+    bottom: 8px;
+    width: 3px;
+    border-radius: 999px;
+    background: var(--accent);
+}
+.qin-nav-item.is-active .qin-svg-ico {
+    color: var(--accent);
+}
+
+.qin-nav-badge {
+    margin-left: auto;
+    font-size: 11px;
+    font-weight: 400;
+    color: var(--text-muted);
+    font-family: var(--font-mono);
+}
+
+.qin-sidebar-footer {
+    padding: 8px 14px 0;
+    border-top: 1px solid var(--border-subtle);
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+.qin-main-column {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+}
+
+.qin-topbar {
+    height: 44px;
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 14px;
+    background: var(--bg-topbar);
+    border-bottom: 1px solid var(--border-subtle);
+    gap: 12px;
+}
+
+.qin-topbar-left {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+}
+.qin-mobile-nav, .qin-mobile-tools, .qin-mobile-action-label {
+    display: none;
+}
+.qin-topbar-breadcrumb {
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--text-primary);
+}
+
+.qin-topbar-right {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+.qin-topbar-actions { display: contents; }
+/* 桌面按引擎、队列、其余操作排列；手机把引擎与其余操作收入同一菜单。 */
+.qin-topbar-actions > #top_gpu_pill { order: -2; }
+.qin-topbar-right > .qin-queue-pill { order: -1; }
+
+.qin-content {
+    flex: 1;
+    overflow-y: auto;
+    padding: 14px 16px 24px;
+}
+.qin-content.is-fullbleed {
+    padding: 12px 14px;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+}
+
+.qin-loading-boot {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    height: 60vh;
+    color: var(--text-muted);
+}
+
+/* ==========================================================================
+   Topbar Controls
+   ========================================================================== */
+.qin-status-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    height: 28px;
+    padding: 0 12px;
+    border-radius: 999px;
+    background: var(--control-bg);
+    border: 1px solid var(--hairline-strong);
+    box-shadow: var(--shadow-xs);
+    color: var(--text-secondary);
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: background-color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out),
+        color var(--dur-fast) var(--ease-out), scale var(--dur-base) var(--ease-out);
+}
+.qin-status-pill:hover {
+    background: var(--control-bg-hover);
+    border-color: var(--hairline-hover);
+    color: var(--text-primary);
+}
+
+.qin-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    flex-shrink: 0;
+}
+.qin-dot.is-on { background: var(--ok); }
+.qin-dot.is-accent { background: var(--accent); }
+.qin-dot.is-off { background: var(--text-muted); opacity: 0.65; }
+
+.qin-queue-pill {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    height: 28px;
+    border-radius: 999px;
+    background: var(--control-bg);
+    border: 1px solid var(--hairline-strong);
+    box-shadow: var(--shadow-xs);
+    overflow: hidden;
+    transition: background-color var(--dur-slow) var(--ease-out), border-color var(--dur-slow) var(--ease-out);
+}
+.qin-queue-pill.is-busy {
+    border-color: var(--accent-border);
+    background: var(--accent-soft);
+}
+/* 有任务在跑：胶囊内圈一层呼吸微光（只动画伪元素透明度） */
+.qin-queue-pill.is-busy::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    box-shadow: inset 0 0 0 1px var(--accent-border), inset 0 0 12px var(--accent-soft);
+    pointer-events: none;
+    animation: qinBreathe 2.4s var(--ease-breathe) infinite;
+}
+
+.qin-queue-main {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 100%;
+    padding: 0 11px;
+    background: transparent;
+    border: none;
+    color: var(--text-primary);
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+}
+.qin-queue-mini-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 30px;
+    height: 100%;
+    background: transparent;
+    border: none;
+    border-left: 1px solid var(--border-subtle);
+    color: var(--text-secondary);
+    cursor: pointer;
+}
+.qin-queue-mini-btn:hover {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+}
+.qin-queue-mini-btn.is-danger:hover {
+    background: var(--danger-soft);
+    color: var(--danger);
+}
+
+/* ==========================================================================
+   Panels, Typography & Layout Primitives
+   ========================================================================== */
+.qin-studio-grid {
+    display: grid;
+    grid-template-columns: minmax(400px, 44%) minmax(440px, 1fr);
+    gap: 12px;
+    align-items: start;
+    max-width: 1520px;
+    margin: 0 auto;
+}
+
+.qin-stack-layout {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    max-width: 1180px;
+    margin: 0 auto;
+}
+
+/* 浮起的面板：细描边 + 顶部高光 + 贴边接触阴影；面板里的 .qin-box 是凹进去的次级区，不加阴影 */
+.qin-panel {
+    background: var(--bg-surface);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-lg);
+    padding: 14px 16px;
+    box-shadow: var(--edge-highlight), var(--shadow-sm);
+}
+
+.qin-panel-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 14px;
+    flex-wrap: wrap;
+}
+.qin-panel-head.is-nowrap {
+    flex-wrap: nowrap;
+    align-items: center;
+}
+.qin-panel-head h2 {
+    margin: 0 0 2px;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--text-primary);
+    display: flex;
+    align-items: center;
+    gap: 7px;
+}
+
+.qin-meta-dim {
+    font-size: 12px;
+    color: var(--text-muted);
+}
+
+.qin-generation-time {
+    font-size: 12px;
+    color: var(--accent);
+    font-weight: 600;
+    line-height: 1.4;
+}
+
+.qin-box {
+    background: var(--bg-surface-2);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-md);
+    padding: 12px 14px;
+    margin-top: 12px;
+}
+
+.qin-divider {
+    height: 1px;
+    background: var(--border-subtle);
+    margin: 14px 0;
+}
+
+.qin-inline-row {
+    display: flex;
+    gap: 10px;
+    align-items: center;
+}
+.qin-two-col {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+    align-items: start;
+}
+.qin-three-col {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 12px;
+}
+.qin-four-col {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 12px;
+}
+
+.qin-field {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    min-width: 0;
+}
+.qin-field > span {
+    font-size: 12px;
+    color: var(--text-secondary);
+    font-weight: 500;
+}
+.qin-field-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--text-secondary);
+}
+
+/* ==========================================================================
+   Form Controls (Uniform 34px rhythm)
+   ========================================================================== */
+.qin-input, .qin-select, .qin-textarea {
+    width: 100%;
+    background: var(--bg-input);
+    border: 1px solid var(--border-default);
+    border-radius: var(--radius-sm);
+    color: var(--text-primary);
+    padding: 0 10px;
+    height: 30px;
+    font-family: inherit;
+    font-size: 13px;
+    outline: none;
+    transition: border-color var(--dur-fast) var(--ease-out), box-shadow var(--dur-base) var(--ease-out);
+}
+.qin-input:hover:not(:focus):not(:disabled),
+.qin-select:hover:not(:focus):not(:disabled),
+.qin-textarea:hover:not(:focus):not(:disabled) {
+    border-color: var(--border-strong);
+}
+.qin-textarea {
+    height: auto;
+    padding: 9px 11px;
+    resize: vertical;
+    line-height: 1.55;
+}
+/* 聚焦：琥珀描边 + 一圈柔光晕，过渡展开而不是瞬间出现 */
+.qin-input:focus, .qin-select:focus, .qin-textarea:focus {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 3px var(--accent-soft);
+}
+.qin-prompt-box {
+    min-height: 100px;
+    font-size: 13.5px;
+}
+.qin-prompt-box.is-expanded {
+    min-height: 44vh;
+}
+.qin-select {
+    min-width: 0;
+    max-width: 100%;
+    text-overflow: ellipsis;
+    overflow: hidden;
+    white-space: nowrap;
+    padding-right: 26px;
+}
+.qin-select option {
+    background: var(--bg-surface);
+    color: var(--text-primary);
+}
+
+/* ==========================================================================
+   Buttons (Monochrome-First + Single Accent)
+   ========================================================================== */
+.qin-btn-group {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+}
+
+.qin-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    height: 30px;
+    padding: 0 13px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--hairline-strong);
+    background: var(--control-bg);
+    box-shadow: var(--shadow-xs);
+    color: var(--text-primary);
+    font-size: 12.5px;
+    font-weight: 500;
+    cursor: pointer;
+    text-decoration: none;
+    white-space: nowrap;
+    flex-shrink: 0;
+}
+.qin-btn:hover:not(:disabled) {
+    background: var(--control-bg-hover);
+    border-color: var(--hairline-hover);
+}
+.qin-btn:disabled {
+    opacity: 0.42;
+    cursor: not-allowed;
+}
+
+/* High-craft monochrome primary action */
+.qin-btn-primary {
+    background: var(--btn-primary-bg);
+    border-color: var(--btn-primary-bg);
+    color: var(--btn-primary-fg);
+    box-shadow: var(--shadow-sm);
+}
+.qin-btn-primary:hover:not(:disabled) {
+    background: var(--btn-primary-hover);
+    border-color: var(--btn-primary-hover);
+}
+.qin-btn-primary kbd {
+    font-size: 10.5px;
+    padding: 1px 5px;
+    border-radius: 4px;
+    background: rgba(128, 128, 128, 0.25);
+    font-family: var(--font-mono);
+}
+
+/* Subtle accent button */
+.qin-btn-accent, .qin-btn-amber, .qin-btn-cyan {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: var(--accent-fg);
+}
+.qin-btn-accent:hover:not(:disabled),
+.qin-btn-amber:hover:not(:disabled),
+.qin-btn-cyan:hover:not(:disabled) {
+    background: var(--accent-hover);
+    border-color: var(--accent-hover);
+}
+
+.qin-btn-soft {
+    background: var(--accent-soft);
+    border-color: var(--accent-border);
+    color: var(--accent);
+}
+.qin-btn-soft:hover:not(:disabled) {
+    background: var(--accent);
+    color: var(--accent-fg);
+}
+
+.qin-btn-ghost {
+    background: var(--fill-soft);
+    border-color: var(--hairline);
+    box-shadow: none;
+    color: var(--text-secondary);
+}
+.qin-btn-ghost:hover:not(:disabled) {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+}
+
+.qin-btn-lg {
+    height: 36px;
+    padding: 0 18px;
+    font-size: 13.5px;
+    border-radius: var(--radius-sm);
+}
+.qin-btn-sm {
+    height: 32px;
+    padding: 0 11px;
+    font-size: 12px;
+}
+
+.qin-btn-xs {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    height: 26px;
+    padding: 0 8px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--hairline-strong);
+    background: var(--control-bg);
+    color: var(--text-secondary);
+    font-size: 11.5px;
+    font-weight: 500;
+    cursor: pointer;
+    text-decoration: none;
+    white-space: nowrap;
+    flex-shrink: 0;
+}
+.qin-btn-xs:hover:not(:disabled) {
+    background: var(--control-bg-hover);
+    color: var(--text-primary);
+    border-color: var(--hairline-hover);
+}
+.qin-btn-xs.qin-btn-accent,
+.qin-btn-xs.qin-btn-amber,
+.qin-btn-xs.qin-btn-cyan {
+    background: var(--accent-soft);
+    border-color: var(--accent-border);
+    color: var(--accent);
+}
+.qin-btn-xs.qin-btn-accent:hover,
+.qin-btn-xs.qin-btn-amber:hover,
+.qin-btn-xs.qin-btn-cyan:hover {
+    background: var(--accent);
+    color: var(--accent-fg);
+}
+
+.qin-btn-xs.is-danger, .qin-btn.is-danger {
+    background: var(--danger-soft);
+    border-color: var(--danger-border);
+    color: var(--danger);
+}
+.qin-btn-xs.is-danger:hover, .qin-btn.is-danger:hover {
+    background: var(--danger);
+    border-color: var(--danger);
+    color: #ffffff;
+}
+
+.qin-icon-btn {
+    width: 28px;
+    height: 28px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--hairline-strong);
+    background: var(--control-bg);
+    color: var(--text-secondary);
+    cursor: pointer;
+    flex-shrink: 0;
+}
+.qin-icon-btn:hover:not(:disabled) {
+    background: var(--control-bg-hover);
+    color: var(--text-primary);
+    border-color: var(--hairline-hover);
+}
+
+/* Segmented Controls & Pills
+   嵌套圆角：轨道外圆角 = 按钮圆角 + 内边距 + 1px 描边，内外弧线同心 */
+.qin-seg-ctrl {
+    --seg-pad: 2px;
+    display: inline-flex;
+    background: var(--fill-soft);
+    border: 1px solid var(--hairline);
+    border-radius: calc(var(--radius-sm) + var(--seg-pad) + 1px);
+    padding: var(--seg-pad);
+    gap: 2px;
+}
+.qin-seg-ctrl button {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 28px;
+    padding: 0 11px;
+    border: none;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--text-secondary);
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+    white-space: nowrap;
+}
+.qin-seg-ctrl button:hover {
+    color: var(--text-primary);
+}
+/* 选中块像一枚浮起的滑块：浅色下是白色，暗色下是更亮一档的半透明面 */
+.qin-seg-ctrl button.is-active {
+    background: var(--control-bg-hover);
+    color: var(--text-primary);
+    font-weight: 600;
+    box-shadow: 0 0 0 1px var(--hairline-strong), var(--shadow-xs);
+}
+.qin-seg-ctrl.is-sm button {
+    height: 24px;
+    padding: 0 9px;
+    font-size: 11.5px;
+}
+
+.qin-pill-btn {
+    height: 26px;
+    padding: 0 11px;
+    border-radius: 999px;
+    border: 1px solid var(--hairline-strong);
+    background: var(--control-bg);
+    color: var(--text-secondary);
+    font-size: 11.5px;
+    font-weight: 500;
+    cursor: pointer;
+    white-space: nowrap;
+}
+.qin-pill-btn:hover {
+    border-color: var(--hairline-hover);
+    color: var(--text-primary);
+}
+.qin-pill-btn.is-active {
+    background: var(--accent-soft);
+    border-color: var(--accent-border);
+    color: var(--accent);
+    font-weight: 600;
+}
+
+.qin-chip-wrap {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-top: 8px;
+}
+.qin-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    height: 26px;
+    padding: 0 11px;
+    border-radius: 999px;
+    border: 1px solid var(--hairline-strong);
+    background: var(--control-bg);
+    color: var(--text-secondary);
+    font-size: 11.5px;
+    cursor: pointer;
+}
+.qin-chip:hover:not(.is-selected) {
+    border-color: var(--hairline-hover);
+    color: var(--text-primary);
+}
+.qin-chip.is-selected {
+    background: var(--accent-soft);
+    border-color: var(--accent-border);
+    color: var(--accent);
+    font-weight: 600;
+}
+
+/* Badges & Banners */
+.qin-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    height: 20px;
+    padding: 0 8px;
+    border-radius: var(--radius-sm);
+    font-size: 11px;
+    font-weight: 500;
+    background: var(--bg-surface-2);
+    border: 1px solid var(--border-subtle);
+    color: var(--text-secondary);
+    white-space: nowrap;
+}
+.qin-badge.is-accent, .qin-badge.is-amber, .qin-badge.is-cyan {
+    background: var(--accent-soft);
+    border-color: var(--accent-border);
+    color: var(--accent);
+}
+.qin-badge.is-ok {
+    background: var(--ok-soft);
+    border-color: var(--ok-border);
+    color: var(--ok);
+}
+.qin-badge.is-danger {
+    background: var(--danger-soft);
+    border-color: var(--danger-border);
+    color: var(--danger);
+}
+
+.qin-banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 9px 12px;
+    border-radius: var(--radius-sm);
+    font-size: 12.5px;
+    margin: 10px 0;
+}
+.qin-banner.is-warn {
+    background: var(--warn-soft);
+    border: 1px solid var(--warn-border);
+    color: var(--warn);
+}
+.qin-banner.is-ok {
+    background: var(--ok-soft);
+    border: 1px solid var(--ok-border);
+    color: var(--ok);
+}
+.qin-banner.is-info {
+    background: var(--accent-soft);
+    border: 1px solid var(--accent-border);
+    color: var(--accent);
+}
+
+.qin-check-mini {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    color: var(--text-secondary);
+    cursor: pointer;
+    user-select: none;
+    white-space: nowrap;
+}
+.qin-check-mini input {
+    accent-color: var(--accent);
+    width: 14px;
+    height: 14px;
+}
+.qin-check-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 14px;
+    align-items: center;
+}
+
+/* ==========================================================================
+   Studio Specific: Preview, Stage, Filmstrip
+   ========================================================================== */
+.qin-preview-collapse {
+    margin-top: 10px;
+    background: var(--bg-surface-2);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-sm);
+    padding: 7px 10px;
+}
+.qin-preview-collapse > summary {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    cursor: pointer;
+    font-size: 12px;
+    color: var(--text-secondary);
+    list-style: none;
+}
+.qin-preview-copy-btns {
+    display: inline-flex;
+    gap: 5px;
+}
+.qin-preview-body {
+    margin-top: 10px;
+    padding-top: 10px;
+    border-top: 1px solid var(--border-subtle);
+}
+.qin-preview-label {
+    font-size: 11.5px;
+    color: var(--text-muted);
+    margin-bottom: 4px;
+}
+
+.qin-prompt-pre {
+    margin: 0;
+    padding: 9px 11px;
+    border-radius: var(--radius-sm);
+    background: var(--bg-code);
+    border: 1px solid var(--border-subtle);
+    color: var(--text-primary);
+    font-family: var(--font-mono);
+    font-size: 12px;
+    line-height: 1.5;
+    white-space: pre-wrap;
+    word-break: break-word;
+    max-height: 150px;
+    overflow-y: auto;
+}
+.qin-prompt-pre.is-neg {
+    color: var(--danger);
+    border-color: var(--danger-border);
+}
+
+.qin-size-row {
+    display: flex;
+    gap: 8px;
+    margin-top: 8px;
+    flex-wrap: wrap;
+}
+.qin-size-row .qin-select {
+    flex: 1;
+    min-width: 170px;
+}
+.qin-dim-inputs {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+}
+.qin-dim-inputs .qin-input {
+    width: 82px;
+    text-align: center;
+}
+
+.qin-gen-footer {
+    margin-top: 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+.qin-gen-opts {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+.qin-batch-group, .qin-seed-ctrl {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+}
+.qin-seed-input {
+    width: 106px;
+    height: 28px;
+}
+.qin-gen-actions {
+    display: flex;
+    gap: 8px;
+}
+.qin-gen-actions .qin-btn-primary {
+    flex: 1;
+}
+
+/* Stage */
+.qin-stage-title-wrap {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+/* 运行中任务条：外圈一层呼吸微光，进度条上一道流光扫过，等待时也能看出「还在干活」 */
+.qin-live-progress {
+    position: relative;
+    background: var(--accent-soft);
+    border: 1px solid var(--accent-border);
+    border-radius: var(--radius-md);
+    padding: 9px 12px;
+    margin-bottom: 12px;
+}
+.qin-live-progress::before {
+    content: '';
+    position: absolute;
+    inset: -1px;
+    border-radius: inherit;
+    box-shadow: 0 0 0 1px var(--accent-border), 0 0 18px -2px var(--accent-soft), 0 0 0 4px var(--accent-soft);
+    pointer-events: none;
+    animation: qinBreathe 2.4s var(--ease-breathe) infinite;
+}
+.qin-live-progress.is-compact {
+    padding: 7px 10px;
+    margin: 6px 0;
+}
+.qin-live-progress-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 12px;
+    margin-bottom: 6px;
+}
+
+.qin-progress-track {
+    position: relative;
+    width: 100%;
+    height: 4px;
+    background: var(--skeleton-base);
+    border-radius: 999px;
+    overflow: hidden;
+}
+.qin-progress-fill {
+    height: 100%;
+    background: var(--accent);
+    border-radius: 999px;
+    transition: width var(--dur-slow) var(--ease-out);
+}
+/* 只有「运行中」的进度条有流光；显存条等静态计量条保持安静 */
+.qin-live-progress .qin-progress-track::after,
+.qin-q-card.is-running .qin-progress-track::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    width: 40%;
+    --shimmer-to: 250%;
+    background: linear-gradient(90deg, transparent, var(--shimmer-glint), transparent);
+    animation: qinShimmer 1.8s var(--ease-breathe) infinite;
+}
+.qin-progress-fill.is-danger {
+    background: var(--danger);
+}
+
+.qin-stage-canvas {
+    position: relative;
+    min-height: 430px;
+    max-height: 60vh;
+    background: var(--bg-stage);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-md);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+}
+/* 出图 / 出视频中：舞台内圈呼吸微光，一道斜向柔光缓慢扫过，上一张成品仍清晰可见 */
+.qin-stage-canvas.is-rendering::before,
+.qin-tela-stage.is-rendering::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    z-index: 2;
+    border-radius: inherit;
+    box-shadow: inset 0 0 0 1px var(--accent-border), inset 0 0 48px -10px var(--accent-soft);
+    pointer-events: none;
+    animation: qinBreathe 2.4s var(--ease-breathe) infinite;
+}
+/* 正在播放的视频上不扫光，只保留呼吸边框，免得干扰观看 */
+.qin-stage-canvas.is-rendering:has(video)::after,
+.qin-tela-stage.is-rendering:has(video)::after { display: none; }
+.qin-stage-canvas.is-rendering::after,
+.qin-tela-stage.is-rendering::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+    background: linear-gradient(105deg, transparent 30%, var(--shimmer-glint) 50%, transparent 70%);
+    opacity: 0.45;
+    pointer-events: none;
+    animation: qinShimmer 2.4s var(--ease-breathe) infinite;
+}
+
+/* 还没有成品时的骨架屏：按请求画幅占位，进度文字带流光 */
+.qin-stage-skeleton {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 12px;
+    width: 100%;
+    padding: 20px;
+}
+.qin-stage-skeleton-frame {
+    max-width: 100%;
+    border-radius: var(--radius-md);
+}
+.qin-stage-skeleton-caption {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    max-width: 100%;
+    font-size: 12.5px;
+}
+.qin-stage-skeleton-caption [data-live-stage] {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.qin-stage-img, .qin-inline-video {
+    max-width: 100%;
+    max-height: 58vh;
+    object-fit: contain;
+    display: block;
+    cursor: zoom-in;
+}
+.qin-inline-video {
+    cursor: default;
+    width: 100%;
+    background: #000;
+}
+
+.qin-stage-empty {
+    text-align: center;
+    padding: 36px 24px;
+    max-width: 440px;
+}
+.qin-panel.qin-stage-empty {
+    max-width: none;
+    width: 100%;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+}
+.qin-panel.qin-stage-empty p {
+    max-width: 520px;
+}
+.qin-stage-empty-orb {
+    width: 48px;
+    height: 48px;
+    margin: 0 auto 12px;
+    border-radius: var(--radius-lg);
+    background: var(--bg-surface);
+    border: 1px solid var(--hairline-strong);
+    box-shadow: var(--edge-highlight), var(--shadow-sm);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--text-secondary);
+}
+.qin-stage-empty h3 {
+    margin: 0 0 6px;
+    font-size: 15px;
+    font-weight: 600;
+}
+.qin-stage-empty p {
+    margin: 0;
+    color: var(--text-muted);
+    font-size: 12.5px;
+}
+
+.qin-stage-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 12px;
+}
+
+.qin-filmstrip-wrap {
+    margin-top: 14px;
+    padding-top: 12px;
+    border-top: 1px solid var(--border-subtle);
+}
+.qin-filmstrip-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 12px;
+    color: var(--text-secondary);
+    margin-bottom: 8px;
+}
+.qin-filmstrip, .qin-mini-strip {
+    display: flex;
+    gap: 8px;
+    overflow-x: auto;
+    padding-bottom: 4px;
+}
+.qin-mini-strip { margin-top: 8px; }
+
+.qin-film-item {
+    position: relative;
+    width: 64px;
+    height: 64px;
+    flex-shrink: 0;
+    padding: 0;
+    border: 2px solid transparent;
+    border-radius: var(--radius-sm);
+    overflow: hidden;
+    background: var(--bg-stage);
+    cursor: pointer;
+}
+.qin-film-item:hover:not(.is-active) { border-color: var(--hairline-hover); }
+.qin-film-item.is-sm { width: 50px; height: 50px; }
+.qin-film-item.is-active {
+    border-color: var(--accent);
+}
+.qin-film-item img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+}
+.qin-film-star {
+    position: absolute;
+    top: 3px;
+    right: 4px;
+    color: var(--accent);
+    font-size: 11px;
+}
+.qin-film-badge {
+    position: absolute;
+    bottom: 2px;
+    right: 2px;
+    background: rgba(0, 0, 0, 0.85);
+    color: #fff;
+    font-size: 9px;
+    font-weight: 700;
+    padding: 1px 4px;
+    border-radius: var(--radius-xs);
+}
+
+/* ==========================================================================
+   DIRECTOR CANVAS WORKSPACE (Qin视觉导演台 — 专业三栏精修工作室)
+   ========================================================================== */
+.qin-director-shell {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.qin-dir-toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 8px 14px;
+    background: var(--bg-surface);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-lg);
+    box-shadow: var(--edge-highlight), var(--shadow-sm);
+    flex-wrap: wrap;
+}
+
+.qin-dir-workspace {
+    flex: 1;
+    min-height: 0;
+    display: grid;
+    grid-template-columns: 220px 1fr 308px;
+    gap: 10px;
+}
+
+.qin-dir-col {
+    background: var(--bg-surface);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-lg);
+    box-shadow: var(--edge-highlight), var(--shadow-sm);
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    overflow: hidden;
+}
+
+.qin-dir-col-head {
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--border-subtle);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    font-size: 12.5px;
+    font-weight: 600;
+}
+
+.qin-dir-col-body {
+    flex: 1;
+    overflow-y: auto;
+    padding: 10px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+/* Center Canvas Stage */
+.qin-dir-stage-col {
+    background: var(--bg-surface);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-lg);
+    box-shadow: var(--edge-highlight), var(--shadow-sm);
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    overflow: hidden;
+}
+
+.qin-dir-canvas-wrap {
+    flex: 1;
+    min-height: 0;
+    position: relative;
+    overflow: hidden;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background-image:
+        linear-gradient(45deg, var(--checker-a) 25%, transparent 25%),
+        linear-gradient(-45deg, var(--checker-a) 25%, transparent 25%),
+        linear-gradient(45deg, transparent 75%, var(--checker-a) 75%),
+        linear-gradient(-45deg, transparent 75%, var(--checker-a) 75%);
+    background-size: 18px 18px;
+    background-position: 0 0, 0 9px, 9px -9px, -9px 0;
+    background-color: var(--checker-b);
+}
+
+.qin-dir-canvas-inner {
+    position: relative;
+    max-width: calc(100% - 28px);
+    max-height: calc(100% - 28px);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    box-shadow: var(--shadow-md);
+    border-radius: var(--radius-xs);
+    overflow: hidden;
+    user-select: none;
+}
+
+.qin-dir-base-img {
+    display: block;
+    max-width: 100%;
+    max-height: calc(100vh - 255px);
+    width: auto;
+    height: auto;
+    pointer-events: none;
+}
+
+.qin-dir-draw-canvas {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    touch-action: none;
+}
+
+/* Floating Tool Dock */
+.qin-dir-dock {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 8px 12px;
+    border-top: 1px solid var(--border-subtle);
+    background: var(--bg-surface);
+    flex-wrap: wrap;
+}
+
+/* 嵌套圆角：工具组外圆角 = 工具钮圆角 + 3px 内边距 + 1px 描边 */
+.qin-tool-group {
+    --tg-pad: 3px;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    background: var(--fill-soft);
+    border: 1px solid var(--hairline);
+    padding: var(--tg-pad);
+    border-radius: calc(var(--radius-sm) + var(--tg-pad) + 1px);
+}
+
+.qin-tool-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    height: 28px;
+    padding: 0 8px;
+    border: none;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--text-secondary);
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+    white-space: nowrap;
+}
+.qin-tool-btn:hover {
+    color: var(--text-primary);
+    background: var(--bg-hover);
+}
+.qin-tool-btn.is-active {
+    background: var(--btn-primary-bg);
+    color: var(--btn-primary-fg);
+}
+
+/* Version Strip */
+.qin-dir-versions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 12px;
+    border-top: 1px solid var(--border-subtle);
+    background: var(--bg-surface-2);
+    overflow-x: auto;
+}
+
+/* 嵌套圆角：卡片外圆角 = 缩略图圆角 + 4px 内边距 + 1px 描边 */
+.qin-ver-card {
+    --ver-pad: 4px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: var(--ver-pad) 9px var(--ver-pad) var(--ver-pad);
+    border-radius: calc(var(--radius-xs) + var(--ver-pad) + 1px);
+    border: 1px solid var(--hairline-strong);
+    background: var(--control-bg);
+    cursor: pointer;
+    flex-shrink: 0;
+}
+.qin-ver-card:hover:not(.is-active) { border-color: var(--hairline-hover); }
+.qin-ver-card.is-active {
+    border-color: var(--accent);
+    background: var(--accent-soft);
+}
+.qin-ver-card img {
+    width: 36px;
+    height: 36px;
+    object-fit: cover;
+    border-radius: var(--radius-xs);
+}
+.qin-ver-meta {
+    display: flex;
+    flex-direction: column;
+    font-size: 11px;
+    line-height: 1.25;
+}
+.qin-ver-meta strong {
+    font-size: 11.5px;
+    color: var(--text-primary);
+}
+.qin-ver-meta span {
+    color: var(--text-muted);
+}
+
+/* Ref Asset Cards & Annotation Cards */
+/* 嵌套圆角：卡片外圆角 = 缩略图圆角 + 8px 内边距 + 1px 描边 */
+.qin-dir-asset-card {
+    --asset-pad: 8px;
+    display: flex;
+    gap: 8px;
+    padding: var(--asset-pad);
+    border: 1px solid var(--border-subtle);
+    border-radius: calc(var(--radius-xs) + var(--asset-pad) + 1px);
+    background: var(--bg-surface-2);
+    align-items: flex-start;
+}
+.qin-dir-asset-card img {
+    width: 52px;
+    height: 52px;
+    object-fit: cover;
+    border-radius: var(--radius-xs);
+    flex-shrink: 0;
+}
+.qin-dir-asset-info {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.qin-ann-card {
+    padding: 9px 10px;
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-sm);
+    background: var(--bg-surface-2);
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+.qin-ann-card.is-selected {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 2px var(--accent-soft);
+}
+.qin-ann-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    font-size: 12px;
+}
+.qin-ann-dot {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 20px;
+    height: 20px;
+    border-radius: 50%;
+    color: #fff;
+    font-size: 10.5px;
+    font-weight: 700;
+    flex-shrink: 0;
+}
+
+/* 嵌套圆角：对话框外圆角 = 气泡圆角 + 8px 内边距 + 1px 描边 */
+.qin-dir-chat-log {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    max-height: 145px;
+    overflow-y: auto;
+    padding: 8px;
+    border-radius: calc(var(--radius-sm) + 9px);
+    background: var(--bg-surface-2);
+    border: 1px solid var(--border-subtle);
+}
+.qin-chat-bubble {
+    font-size: 12px;
+    padding: 6px 9px;
+    border-radius: var(--radius-sm);
+    line-height: 1.45;
+}
+.qin-chat-bubble.is-user {
+    background: var(--accent-soft);
+    color: var(--text-primary);
+    align-self: flex-end;
+    max-width: 92%;
+}
+.qin-chat-bubble.is-ai {
+    background: var(--bg-surface);
+    border: 1px solid var(--border-subtle);
+    color: var(--text-secondary);
+    align-self: flex-start;
+    max-width: 96%;
+}
+
+/* ==========================================================================
+   Video I2V, Dropzones, Storyboard, Gallery, Params, Settings Tabs
+   ========================================================================== */
+.qin-i2v-frame-box {
+    margin-top: 8px;
+    min-height: 92px;
+    border: 1.5px dashed var(--border-strong);
+    border-radius: var(--radius-md);
+    padding: 10px;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    background: var(--bg-surface);
+    transition: border-color var(--dur-fast) var(--ease-out), background-color var(--dur-fast) var(--ease-out);
+}
+.qin-i2v-frame-box.is-dragover, .qin-dropzone.is-dragover {
+    border-color: var(--accent);
+    background: var(--accent-soft);
+}
+.qin-i2v-frame-thumb {
+    width: 72px;
+    height: 92px;
+    object-fit: cover;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-default);
+    flex-shrink: 0;
+}
+.qin-i2v-frame-empty {
+    width: 100%;
+    text-align: center;
+    color: var(--text-muted);
+    font-size: 12.5px;
+    padding: 14px 8px;
+}
+.qin-i2v-frame-name {
+    font-weight: 600;
+    font-size: 13px;
+    margin-bottom: 3px;
+}
+.qin-mini-kv {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.qin-video-poster-card {
+    position: relative;
+    width: 100%;
+    height: 100%;
+    min-height: 360px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+.qin-video-thumbnail {
+    display: flex;
+    width: 100%;
+    height: 100%;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+}
+.qin-video-thumbnail [hidden] { display: none !important; }
+.qin-video-poster-card .qin-video-thumbnail {
+    min-height: 360px;
+}
+.qin-video-poster-card .qin-video-thumbnail img {
+    display: block;
+    max-width: 100%;
+    max-height: 58vh;
+    object-fit: contain;
+}
+.qin-video-poster-card .qin-vid-thumb-fallback {
+    min-height: 360px;
+}
+.qin-play-overlay-btn {
+    position: absolute;
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    height: 42px;
+    padding: 0 20px;
+    border-radius: var(--radius-sm);
+    border: 1px solid rgba(255, 255, 255, 0.25);
+    background: rgba(0, 0, 0, 0.86);
+    color: #ffffff;
+    font-size: 13.5px;
+    font-weight: 600;
+    cursor: pointer;
+    backdrop-filter: blur(8px);
+    box-shadow: var(--shadow-md);
+}
+.qin-play-overlay-btn:hover {
+    background: var(--accent);
+}
+
+.qin-dropzone {
+    border: 1.5px dashed var(--border-strong);
+    border-radius: var(--radius-lg);
+    padding: 26px 18px;
+    text-align: center;
+    cursor: pointer;
+    background: var(--bg-surface-2);
+    transition: border-color var(--dur-fast) var(--ease-out), background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
+}
+.qin-dropzone:hover {
+    border-color: var(--accent);
+    background: var(--accent-soft);
+}
+.qin-dropzone.is-compact {
+    padding: 14px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    font-size: 12.5px;
+    color: var(--text-secondary);
+}
+.qin-dropzone-icon {
+    margin-bottom: 8px;
+    color: var(--text-muted);
+}
+.qin-dropzone-title {
+    font-size: 14px;
+    font-weight: 600;
+}
+.qin-dropzone-sub {
+    font-size: 12px;
+    color: var(--text-muted);
+    margin-top: 4px;
+}
+
+/* Storyboard */
+.qin-storyboard-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(380px, 1fr));
+    gap: 16px;
+}
+.qin-sb-card {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+.qin-sb-card-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+.qin-sb-prompt { font-size: 12.5px; }
+.qin-sb-media {
+    position: relative;
+    min-height: 200px;
+    background: var(--bg-stage);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-sm);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+}
+.qin-sb-img {
+    width: 100%;
+    max-height: 360px;
+    object-fit: contain;
+    cursor: zoom-in;
+}
+.qin-sb-placeholder {
+    color: var(--text-muted);
+    font-size: 12.5px;
+    padding: 24px;
+    text-align: center;
+}
+.qin-sb-pager {
+    position: absolute;
+    bottom: 8px;
+    right: 8px;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 3px 8px;
+    border-radius: var(--radius-sm);
+    background: rgba(0, 0, 0, 0.78);
+    color: #fff;
+    font-size: 11px;
+}
+.qin-sb-video-zone {
+    padding-top: 10px;
+    border-top: 1px dashed var(--border-default);
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+}
+.qin-sb-vid-box { margin-top: 4px; }
+
+/* Gallery */
+.qin-gallery-toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+}
+.qin-search-input { max-width: 280px; }
+
+.qin-gallery-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+    gap: 14px;
+}
+.qin-gal-card {
+    background: var(--bg-surface);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-md);
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    box-shadow: var(--edge-highlight), var(--shadow-sm);
+    transition: translate var(--dur-base) var(--ease-out), border-color var(--dur-fast) var(--ease-out), box-shadow var(--dur-slow) var(--ease-out);
+}
+.qin-gal-card:hover {
+    translate: 0 -2px;
+    border-color: var(--hairline-hover);
+    box-shadow: var(--edge-highlight), var(--shadow-md);
+}
+.qin-gal-card.is-selected {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 2px var(--accent-soft);
+}
+.qin-gal-thumb {
+    position: relative;
+    aspect-ratio: 4 / 5;
+    background: var(--bg-stage);
+    cursor: pointer;
+    overflow: hidden;
+}
+.qin-gal-thumb img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+}
+.qin-vid-thumb-fallback {
+    width: 100%;
+    height: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--text-muted);
+    background: var(--bg-surface-2);
+}
+.qin-gal-video-pill {
+    position: absolute;
+    left: 8px;
+    bottom: 8px;
+    background: rgba(0, 0, 0, 0.85);
+    color: #fff;
+    font-size: 10.5px;
+    font-weight: 600;
+    padding: 2px 8px;
+    border-radius: var(--radius-sm);
+}
+.qin-gal-check {
+    position: absolute;
+    top: 8px;
+    left: 8px;
+    background: rgba(0, 0, 0, 0.6);
+    padding: 4px 6px;
+    border-radius: var(--radius-sm);
+    cursor: pointer;
+}
+.qin-gal-fav {
+    position: absolute;
+    top: 8px;
+    right: 8px;
+    width: 28px;
+    height: 28px;
+    border-radius: 50%;
+    border: none;
+    background: rgba(0, 0, 0, 0.62);
+    color: rgba(255, 255, 255, 0.72);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+}
+.qin-gal-fav.is-fav { color: var(--accent); }
+.qin-gal-meta {
+    padding: 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+.qin-gal-prompt {
+    font-size: 12px;
+    color: var(--text-secondary);
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    min-height: 34px;
+}
+.qin-gal-sub {
+    display: flex;
+    justify-content: space-between;
+    font-size: 11px;
+    color: var(--text-muted);
+}
+.qin-gal-acts {
+    display: flex;
+    gap: 5px;
+    flex-wrap: wrap;
+}
+
+/* Pipeline, Params, Rules, Stats */
+.qin-pipeline-track {
+    display: flex;
+    align-items: stretch;
+    gap: 8px;
+    overflow-x: auto;
+    padding-bottom: 4px;
+}
+.qin-pipe-stage {
+    min-width: 155px;
+    flex: 1;
+    background: var(--bg-surface-2);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-sm);
+    padding: 10px;
+}
+.qin-pipe-stage-title {
+    font-size: 11.5px;
+    font-weight: 650;
+    color: var(--text-primary);
+    margin-bottom: 8px;
+}
+.qin-pipe-nodes {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+.qin-pipe-node {
+    background: var(--bg-surface);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-sm);
+    padding: 6px 8px;
+}
+.qin-pipe-node-head {
+    display: flex;
+    gap: 5px;
+    align-items: center;
+    font-size: 11.5px;
+}
+.qin-pipe-nid {
+    font-family: var(--font-mono);
+    color: var(--accent);
+    font-size: 11px;
+    font-weight: 600;
+}
+.qin-pipe-tags {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    margin-top: 4px;
+}
+.qin-pipe-tag {
+    font-size: 10.5px;
+    background: var(--bg-surface-2);
+    border: 1px solid var(--border-subtle);
+    padding: 1px 5px;
+    border-radius: 4px;
+    color: var(--text-secondary);
+    word-break: break-all;
+}
+.qin-pipe-arrow {
+    display: flex;
+    align-items: center;
+    color: var(--text-muted);
+}
+
+.qin-param-group {
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-md);
+    padding: 10px 12px;
+    margin-bottom: 10px;
+    background: var(--bg-surface-2);
+}
+.qin-param-group-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    cursor: pointer;
+    font-weight: 600;
+    font-size: 13px;
+    list-style: none;
+}
+.qin-param-group-head > span:first-child {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+}
+.qin-param-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(255px, 1fr));
+    gap: 10px;
+    margin-top: 10px;
+}
+.qin-param-card {
+    background: var(--bg-surface);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-sm);
+    padding: 9px 10px;
+}
+.qin-param-card.is-modified {
+    border-color: var(--accent-border);
+    background: var(--accent-soft);
+}
+.qin-param-card-top {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 6px;
+    margin-bottom: 7px;
+}
+.qin-param-label { font-size: 12.5px; font-weight: 600; }
+.qin-param-sub { font-size: 11px; color: var(--text-muted); }
+.qin-switch-inline {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12.5px;
+    cursor: pointer;
+}
+
+.qin-rules-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+.qin-rule-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 10px;
+    background: var(--bg-surface-2);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-sm);
+    flex-wrap: wrap;
+}
+.qin-rule-row .qin-input { flex: 1; min-width: 140px; }
+
+.qin-stat-box {
+    padding: 12px 14px;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--border-subtle);
+    background: var(--bg-surface-2);
+}
+.qin-stat-box.is-online { border-color: var(--ok-border); }
+.qin-stat-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+.qin-vram-bar {
+    margin-top: 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.qin-endpoints-list {
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+    margin-top: 8px;
+}
+.qin-ep-chip {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    padding: 7px 10px;
+    border-radius: var(--radius-sm);
+    background: var(--bg-surface);
+    border: 1px solid var(--border-subtle);
+}
+.qin-ep-name { font-weight: 600; font-size: 12.5px; }
+.qin-ep-actions { margin-left: auto; display: inline-flex; gap: 6px; }
+
+.qin-lan-box { display: flex; flex-direction: column; gap: 8px; }
+.qin-lan-item { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.qin-empty-mini {
+    padding: 18px;
+    text-align: center;
+    color: var(--text-muted);
+    font-size: 12.5px;
+    background: var(--bg-surface-2);
+    border: 1px dashed var(--border-default);
+    border-radius: var(--radius-sm);
+}
+.qin-mismatch-list { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
+
+/* Settings sub-tabs */
+.qin-subtabs {
+    display: flex;
+    gap: 4px;
+    border-bottom: 1px solid var(--border-subtle);
+    margin-bottom: 16px;
+    overflow-x: auto;
+}
+.qin-subtab {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 9px 13px;
+    border: none;
+    border-bottom: 2px solid transparent;
+    background: transparent;
+    color: var(--text-secondary);
+    font-size: 13px;
+    font-weight: 500;
+    cursor: pointer;
+    margin-bottom: -1px;
+    white-space: nowrap;
+    flex-shrink: 0;
+}
+.qin-subtab:hover { color: var(--text-primary); }
+.qin-subtab.is-active {
+    color: var(--accent);
+    border-bottom-color: var(--accent);
+    font-weight: 600;
+}
+
+/* ==========================================================================
+   Queue Drawer
+   ========================================================================== */
+/* 浮起的侧边卡片：四周留 8px，不再贴边。关闭时 visibility 等滑出结束才切到 hidden，
+   收起后键盘 Tab 也进不去；阴影随之不再绘制，不会在屏幕右缘漏一条黑边 */
+.qin-queue-drawer {
+    position: fixed;
+    top: 52px;
+    right: 8px;
+    bottom: 8px;
+    width: min(400px, calc(100vw - 16px));
+    background: var(--bg-surface);
+    border: 1px solid var(--hairline-strong);
+    border-radius: var(--radius-xl);
+    overflow: hidden;
+    transform: translateX(calc(100% + 24px));
+    visibility: hidden;
+    transition: transform var(--dur-slow) var(--ease-out), visibility 0s linear var(--dur-slow);
+    z-index: 60;
+    display: flex;
+    flex-direction: column;
+    box-shadow: var(--edge-highlight), var(--shadow-lg);
+}
+.qin-queue-drawer.is-open {
+    transform: translateX(0);
+    visibility: visible;
+    transition: transform var(--dur-slow) var(--ease-out), visibility 0s;
+}
+.qin-drawer-head {
+    padding: 12px 14px;
+    border-bottom: 1px solid var(--border-subtle);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+}
+.qin-drawer-head h3 {
+    margin: 0 0 1px;
+    font-size: 14px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+.qin-drawer-body {
+    flex: 1;
+    overflow-y: auto;
+    padding: 12px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+.qin-q-card {
+    position: relative;
+    background: var(--bg-surface-2);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-md);
+    padding: 10px 12px;
+}
+.qin-q-card.is-running { border-color: var(--accent-border); }
+.qin-q-card.is-running::before {
+    content: '';
+    position: absolute;
+    inset: -1px;
+    border-radius: inherit;
+    box-shadow: 0 0 0 3px var(--accent-soft), 0 0 14px -4px var(--accent-soft);
+    pointer-events: none;
+    animation: qinBreathe 2.4s var(--ease-breathe) infinite;
+}
+.qin-q-card.is-error { border-color: var(--danger-border); }
+.qin-q-card-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 5px;
+}
+.qin-q-prompt {
+    font-size: 12px;
+    color: var(--text-secondary);
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+}
+.qin-q-stage {
+    font-size: 11.5px;
+    color: var(--accent);
+    margin-top: 4px;
+}
+.qin-q-acts { display: flex; gap: 6px; margin-top: 8px; }
+.qin-error-details {
+    margin: 6px 0;
+    min-width: 0;
+    color: var(--danger);
+    font-size: 13px;
+}
+.qin-error-details > summary {
+    display: list-item;
+    cursor: pointer;
+    padding: 5px 2px;
+    overflow-wrap: anywhere;
+    text-decoration: underline;
+    text-underline-offset: 3px;
+}
+.qin-error-details > summary:focus-visible { outline: 2px solid var(--accent); }
+.qin-error-details pre {
+    max-height: 18rem;
+    overflow: auto;
+    background: var(--bg-code);
+    padding: 10px;
+    border-radius: var(--radius-sm);
+    color: var(--text-primary);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    user-select: text;
+}
+
+/* ==========================================================================
+   Modals: Lightbox, A/B Compare, Inspector, Toasts
+   ========================================================================== */
+/* 入场：@starting-style 让遮罩从透明淡入、卡片从下方 10px 微缩放浮起；
+   遮罩淡入结束后 motion.js 打上 .is-settled，之后弹窗内容整块重绘不会再重播入场。
+   退场：motion.js 的 dismissElement() 用 element.animate() 播完再移除。 */
+.qin-modal-backdrop {
+    position: fixed;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.62);
+    backdrop-filter: blur(8px) saturate(1.1);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 18px;
+    z-index: 100;
+    transition: opacity var(--dur-base) var(--ease-out);
+}
+.qin-modal-backdrop > * {
+    transition: translate var(--dur-slow) var(--ease-out), scale var(--dur-slow) var(--ease-out);
+}
+@starting-style {
+    .qin-modal-backdrop { opacity: 0; }
+    .qin-modal-backdrop:not(.is-settled) > * { translate: 0 10px; scale: 0.97; }
+}
+.qin-modal-backdrop.is-leaving { pointer-events: none; }
+
+.qin-lightbox-shell {
+    width: min(1200px, 96vw);
+    height: min(86dvh, 840px);
+    background: var(--bg-surface);
+    border: 1px solid var(--hairline-strong);
+    border-radius: var(--radius-xl);
+    overflow: hidden;
+    display: grid;
+    grid-template-columns: 1fr 360px;
+    box-shadow: var(--edge-highlight), var(--shadow-lg);
+}
+.qin-lightbox-stage {
+    background: #0b0c0f;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+    padding: 12px;
+}
+.qin-lightbox-media {
+    max-width: 100%;
+    max-height: 100%;
+    object-fit: contain;
+}
+.qin-lightbox-info {
+    padding: 16px;
+    border-left: 1px solid var(--border-subtle);
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    overflow-y: auto;
+}
+.qin-lightbox-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+}
+.qin-kv-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+}
+.qin-kv {
+    background: var(--bg-surface-2);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-sm);
+    padding: 7px 9px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+.qin-kv span { font-size: 11px; color: var(--text-muted); }
+.qin-kv strong { font-size: 12px; overflow: hidden; text-overflow: ellipsis; }
+.qin-lightbox-sec-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font-size: 12px;
+    color: var(--text-secondary);
+    margin-bottom: 5px;
+}
+.qin-lightbox-actions {
+    margin-top: auto;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+/* Compare & Dialog */
+.qin-compare-shell, .qin-dialog-card {
+    width: min(960px, 95vw);
+    background: var(--bg-surface);
+    border: 1px solid var(--hairline-strong);
+    border-radius: var(--radius-xl);
+    padding: 18px 20px;
+    box-shadow: var(--edge-highlight), var(--shadow-lg);
+}
+.qin-dialog-card.is-wide { width: min(700px, 94vw); }
+.qin-modal-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    margin-bottom: 14px;
+}
+.qin-modal-header h3 {
+    margin: 0 0 3px;
+    font-size: 15px;
+    display: flex;
+    align-items: center;
+    gap: 7px;
+}
+
+.qin-cloud-protocol-dialog {
+    width: min(620px, calc(100% - 28px));
+    max-height: calc(100dvh - 28px);
+    padding: 16px;
+    color: var(--text-primary);
+    background: var(--bg-surface);
+    border: 1px solid var(--hairline-strong);
+    border-radius: var(--radius-xl);
+    box-shadow: var(--edge-highlight), var(--shadow-lg);
+}
+.qin-cloud-protocol-dialog::backdrop { background: rgba(0, 0, 0, 0.55); backdrop-filter: blur(8px) saturate(1.1); }
+.qin-cloud-protocol-dialog [hidden] { display: none; }
+.qin-cloud-protocol-form { display: grid; gap: 9px; }
+.qin-cloud-protocol-form p { margin: 0; overflow-wrap: anywhere; }
+.qin-cloud-protocol-form textarea { resize: vertical; }
+.qin-cloud-protocol-form [data-protocol-preview] { margin: 0; }
+.qin-cloud-protocol-form .qin-textarea[readonly] { background: var(--bg-surface-2); }
+
+.qin-compare-stage {
+    position: relative;
+    width: 100%;
+    height: min(72vh, 640px);
+    background: #0b0c0f;
+    border-radius: var(--radius-md);
+    overflow: hidden;
+    user-select: none;
+}
+.qin-compare-img {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    pointer-events: none;
+}
+.qin-compare-overlay { position: absolute; inset: 0; pointer-events: none; }
+.qin-compare-divider {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    width: 2px;
+    background: #ffffff;
+    box-shadow: 0 0 10px rgba(0, 0, 0, 0.65);
+    pointer-events: none;
+}
+.qin-compare-handle {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+    width: 34px;
+    height: 34px;
+    border-radius: 50%;
+    background: #ffffff;
+    color: #111827;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    box-shadow: 0 3px 12px rgba(0, 0, 0, 0.45);
+}
+.qin-compare-range {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    opacity: 0;
+    cursor: ew-resize;
+    margin: 0;
+}
+.qin-compare-tag {
+    position: absolute;
+    top: 12px;
+    padding: 4px 10px;
+    border-radius: var(--radius-sm);
+    background: rgba(0, 0, 0, 0.78);
+    color: #fff;
+    font-size: 11.5px;
+    pointer-events: none;
+}
+.qin-compare-tag.is-left { left: 12px; }
+.qin-compare-tag.is-right { right: 12px; }
+
+/* Inspector */
+.qin-insp-result {
+    margin-top: 14px;
+    padding-top: 14px;
+    border-top: 1px solid var(--border-subtle);
+}
+.qin-insp-summary { display: flex; gap: 14px; align-items: flex-start; }
+.qin-insp-thumb {
+    width: 88px;
+    height: 114px;
+    object-fit: cover;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-default);
+}
+.qin-insp-title { font-weight: 600; margin-bottom: 6px; }
+.qin-insp-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+
+/* Toasts */
+.qin-toast-stack {
+    position: fixed;
+    bottom: 20px;
+    right: 20px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    /* 高于登录页（300）：登录前后的提示都看得见 */
+    z-index: 400;
+    max-width: 380px;
+}
+/* 毛玻璃通知：@starting-style 负责入场；退场与「其它通知让位」的滑动由 ui-kit.js 用 element.animate() 完成
+   （让位用 transform，入场用独立的 translate / scale 属性，两者叠加互不打架） */
+.qin-toast {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    padding: 10px 14px;
+    border-radius: var(--radius-lg);
+    background: color-mix(in srgb, var(--bg-surface) 88%, transparent);
+    backdrop-filter: blur(14px) saturate(1.2);
+    border: 1px solid var(--hairline-strong);
+    color: var(--text-primary);
+    font-size: 12.5px;
+    box-shadow: var(--edge-highlight), var(--shadow-md);
+    transition: opacity var(--dur-base) var(--ease-out), translate var(--dur-slow) var(--ease-out), scale var(--dur-slow) var(--ease-out);
+    cursor: pointer;
+}
+@starting-style {
+    .qin-toast { opacity: 0; translate: 0 10px; scale: 0.96; }
+}
+.qin-toast.is-leaving { pointer-events: none; }
+.qin-toast-success { border-color: var(--ok-border); }
+.qin-toast-success .qin-toast-icon { color: var(--ok); }
+.qin-toast-error { border-color: var(--danger-border); }
+.qin-toast-error .qin-toast-icon { color: var(--danger); }
+.qin-toast-warn { border-color: var(--warn-border); }
+.qin-toast-warn .qin-toast-icon { color: var(--warn); }
+.qin-toast-info .qin-toast-icon { color: var(--accent); }
+
+/* ==========================================================================
+   RP THEATER & AUTH GATE (剧本分镜 RP 剧场 + 全屏沉浸 + 多账号登录门禁)
+   ========================================================================== */
+.qin-auth-gate {
+    position: fixed;
+    inset: 0;
+    z-index: 300;
+    background: var(--bg-app);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 20px;
+}
+.qin-auth-card {
+    width: min(400px, 94vw);
+    background: var(--bg-surface);
+    border: 1px solid var(--border-default);
+    border-radius: var(--radius-lg);
+    padding: 28px 26px;
+    box-shadow: var(--shadow-lg);
+}
+.qin-auth-brand {
+    text-align: center;
+    margin-bottom: 20px;
+}
+.qin-auth-logo {
+    width: 44px;
+    height: 44px;
+    margin: 0 auto 10px;
+    border-radius: var(--radius-md);
+    background: var(--btn-primary-bg);
+    color: var(--btn-primary-fg);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+.qin-auth-brand h2 {
+    margin: 0 0 4px;
+    font-size: 18px;
+}
+.qin-auth-form {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}
+
+/* ==========================================================================
+   RP THEATER V2.1 —— ST 级宽敞沉浸剧场 + 居中悬浮栏 + 浮层抽屉 + 主题工坊
+   ========================================================================== */
+.qin-rp-shell {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    position: relative;
+    background: var(--bg-app);
+    overflow: hidden;
+}
+.qin-rp-shell.is-immersive {
+    position: fixed;
+    inset: 0;
+    z-index: 80;
+    background: var(--bg-app);
+    padding: 0;
+}
+
+/* 居中悬浮纤薄图标栏（类 SillyTavern 顶部托盘） */
+.qin-rp-dock-wrap {
+    display: flex;
+    justify-content: center;
+    padding: 0 12px;
+    flex-shrink: 0;
+    z-index: 25;
+    pointer-events: none;
+}
+/* 嵌套圆角：托盘外圆角 = 按钮圆角 + 4px 内边距 + 1px 描边（四周等距，悬停底色与外框同心） */
+.qin-rp-dock {
+    --dock-pad: 4px;
+    pointer-events: auto;
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    padding: var(--dock-pad);
+    margin-top: 6px;
+    background: var(--bg-surface);
+    border: 1px solid var(--hairline-strong);
+    border-radius: calc(var(--radius-sm) + var(--dock-pad) + 1px);
+    box-shadow: var(--edge-highlight), var(--shadow-md);
+    max-width: 96vw;
+    overflow-x: auto;
+}
+.qin-rp-shell.is-immersive .qin-rp-dock {
+    --dock-pad: 5px;
+    margin-top: 0;
+    border-top: none;
+    border-radius: 0 0 calc(var(--radius-sm) + var(--dock-pad) + 1px) calc(var(--radius-sm) + var(--dock-pad) + 1px);
+    padding: var(--dock-pad) 12px;
+}
+.qin-rp-dock-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 30px;
+    padding: 0 10px;
+    border: 1px solid transparent;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--text-secondary);
+    font-size: 12.5px;
+    font-weight: 500;
+    cursor: pointer;
+    white-space: nowrap;
+    flex-shrink: 0;
+}
+.qin-rp-dock-btn.is-icon-only {
+    width: 32px;
+    padding: 0;
+    justify-content: center;
+}
+.qin-rp-dock-btn:hover {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+}
+.qin-rp-dock-btn.is-active {
+    background: var(--accent-soft);
+    color: var(--accent);
+    border-color: var(--accent-border);
+}
+.qin-rp-dock-btn.is-primary {
+    background: var(--btn-primary-bg);
+    color: var(--btn-primary-fg);
+}
+.qin-rp-dock-btn.is-primary:hover {
+    opacity: 0.9;
+}
+.qin-rp-dock-sep {
+    width: 1px;
+    height: 16px;
+    background: var(--hairline-strong);
+    margin: 0 4px;
+    flex-shrink: 0;
+}
+
+/* 100% 满宽清爽主剧场舞台 */
+.qin-rp-canvas {
+    flex: 1;
+    min-height: 0;
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+}
+
+/* 轻盈无框剧场信息带 */
+.qin-rp-context-strip {
+    width: 100%;
+    max-width: var(--rp-chat-width, 840px);
+    margin: 0 auto 4px;
+    padding: 2px 4px 10px;
+    border-bottom: 1px solid var(--border-subtle);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    font-size: 12px;
+    color: var(--text-muted);
+}
+.qin-rp-context-left {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
+.qin-rp-context-left strong {
+    color: var(--text-primary);
+    font-weight: 650;
+}
+.qin-rp-context-right {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    flex-shrink: 0;
+}
+.qin-rp-ghost-link {
+    background: none;
+    border: none;
+    padding: 2px 4px;
+    color: var(--text-muted);
+    font-size: 11.5px;
+    cursor: pointer;
+    border-radius: 4px;
+    transition: color 0.14s, background-color 0.14s;
+}
+.qin-rp-ghost-link:hover {
+    color: var(--text-primary);
+    background: var(--bg-hover);
+}
+
+/* 中心自由呼吸对话流 */
+.qin-rp-messages {
+    flex: 1;
+    overflow-y: auto;
+    padding: 14px 24px 22px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    background: transparent;
+}
+.qin-rp-msg {
+    width: 100%;
+    max-width: var(--rp-chat-width, 840px);
+    margin: 0 auto;
+    display: flex;
+    align-items: flex-start;
+    gap: 13px;
+    background: var(--bg-surface);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-lg);
+    padding: 14px 18px;
+    box-shadow: var(--edge-highlight), var(--shadow-sm);
+    transition: background-color var(--dur-base) var(--ease-out), border-color var(--dur-base) var(--ease-out);
+}
+.qin-rp-msg.is-user {
+    background: var(--bg-surface-2);
+    border-color: var(--border-default);
+}
+.qin-rp-msg-av {
+    width: 38px;
+    height: 38px;
+    margin-top: 2px;
+}
+.qin-rp-msg-av.is-user-av {
+    background: var(--accent-soft);
+    color: var(--accent);
+    border-color: var(--accent-border);
+}
+.qin-rp-msg-main {
+    flex: 1;
+    min-width: 0;
+}
+.qin-rp-msg-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 7px;
+    font-size: 12.5px;
+}
+.qin-rp-msg-byline, .qin-rp-swipes {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+}
+.qin-rp-swipes { gap: 3px; }
+.qin-rp-swipes .qin-btn-xs { height: 20px; padding: 0 4px; }
+.qin-rp-speaker {
+    font-weight: 650;
+    color: var(--text-primary);
+}
+.qin-rp-msg-acts {
+    display: inline-flex;
+    gap: 4px;
+    opacity: 0;
+    transition: opacity var(--dur-base) var(--ease-out);
+}
+.qin-rp-msg:hover .qin-rp-msg-acts,
+.qin-rp-msg:focus-within .qin-rp-msg-acts {
+    opacity: 1;
+}
+.qin-rp-msg-body {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+/* ST 级舒适排版：可自定义字体、字号、行高 + 对话引号/斜体染色 */
+.qin-rp-prose {
+    font-family: var(--rp-font-family, var(--font-sans));
+    font-size: var(--rp-font-size, 15px);
+    line-height: var(--rp-line-height, 1.8);
+    color: var(--text-primary);
+    word-break: break-word;
+    letter-spacing: 0.01em;
+}
+.qin-rp-quote {
+    color: var(--text-quote);
+}
+.qin-rp-prose p { margin: 0; }
+.qin-rp-prose p + p { margin-block-start: 1lh; }
+.qin-rp-italic {
+    color: var(--text-italic);
+    font-style: italic;
+}
+
+/* 无框纯纸张流（ST Parchment Lite / Qin Paper Yellow 同款通透感！） */
+html.qin-chat-borderless .qin-rp-messages {
+    gap: 0;
+}
+html.qin-chat-borderless .qin-rp-msg {
+    background: transparent !important;
+    border: none;
+    border-bottom: 1px solid var(--border-subtle);
+    border-radius: 0;
+    box-shadow: none;
+    padding: 18px 8px;
+}
+html.qin-chat-borderless .qin-rp-msg:last-child {
+    border-bottom: none;
+}
+html.qin-chat-borderless .qin-rp-msg.is-user {
+    background: rgba(128, 128, 128, 0.04) !important;
+    border-radius: var(--radius-sm);
+    padding: 14px 12px;
+    margin-top: 6px;
+    margin-bottom: 6px;
+}
+
+/* 隐藏对话头像模式 */
+html.qin-hide-avatars .qin-rp-msg-av {
+    display: none;
+}
+
+/* 超紧凑内嵌分镜图视卡片（默认单行 ~40px，不占屏！） */
+.qin-rp-media-card {
+    background: var(--bg-surface-2);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-md);
+    padding: 7px 11px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    transition: border-color var(--dur-fast) var(--ease-out);
+}
+.qin-rp-media-card:hover {
+    border-color: var(--border-default);
+}
+.qin-rp-media-card.has-image {
+    padding: 10px 12px;
+}
+.qin-rp-media-card > [data-rp-card-part="status"]:empty,
+.qin-rp-media-card > [data-rp-vid-holder]:empty {
+    display: none;
+}
+.qin-rp-media-error {
+    color: var(--danger);
+    font-size: 12px;
+    overflow-wrap: anywhere;
+}
+.qin-rp-media-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    min-width: 0;
+}
+.qin-rp-media-actions {
+    flex-shrink: 0;
+    flex-wrap: nowrap;
+}
+.qin-rp-media-lead {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    flex: 1;
+}
+.qin-rp-prompt-preview {
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    color: var(--text-muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    min-width: 0;
+    flex: 1;
+}
+.qin-rp-media-visual {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+.qin-rp-img {
+    max-width: 100%;
+    max-height: 480px;
+    border-radius: var(--radius-sm);
+    object-fit: contain;
+    background: var(--bg-stage);
+    cursor: zoom-in;
+    align-self: flex-start;
+}
+.qin-rp-img-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+.qin-rp-video-bar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding-top: 6px;
+    border-top: 1px dashed var(--border-default);
+    flex-wrap: wrap;
+}
+.qin-rp-prompt-editors {
+    padding-top: 6px;
+    border-top: 1px dashed var(--border-subtle);
+}
+
+/* 底部类 ST 单行自适应纤薄输入栏（~48px 总高，释放大片阅读空间） */
+.qin-rp-composer-wrap {
+    flex-shrink: 0;
+    padding: 8px 20px 14px;
+    display: flex;
+    justify-content: center;
+    background: transparent;
+}
+.qin-rp-slim-composer {
+    width: 100%;
+    max-width: var(--rp-chat-width, 840px);
+    display: flex;
+    align-items: flex-end;
+    gap: 6px;
+    padding: 5px 7px;
+    background: var(--bg-surface);
+    border: 1px solid var(--hairline-strong);
+    /* 嵌套圆角：输入栏外圆角 = 34px 按钮圆角 + 5px 内边距 + 1px 描边 */
+    border-radius: calc(var(--radius-md) + 6px);
+    box-shadow: var(--edge-highlight), var(--shadow-sm);
+    transition: border-color var(--dur-fast) var(--ease-out), box-shadow var(--dur-base) var(--ease-out);
+}
+.qin-rp-slim-composer:focus-within {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 3px var(--accent-soft), var(--shadow-sm);
+}
+.qin-rp-slim-input {
+    flex: 1;
+    min-width: 0;
+    min-height: 36px;
+    max-height: 180px;
+    padding: 7px 6px;
+    border: none;
+    background: transparent;
+    color: var(--text-primary);
+    font-family: var(--rp-font-family, var(--font-sans));
+    font-size: 14px;
+    line-height: 1.5;
+    resize: none;
+    outline: none;
+    overflow-y: auto;
+}
+.qin-rp-slim-input::placeholder {
+    color: var(--text-muted);
+}
+.qin-rp-bar-btn,
+.qin-rp-send-btn {
+    width: 34px;
+    height: 34px;
+    border-radius: var(--radius-md);
+    flex-shrink: 0;
+}
+.qin-rp-send-btn.is-primary {
+    background: var(--btn-primary-bg);
+    color: var(--btn-primary-fg);
+    border-color: var(--btn-primary-bg);
+}
+.qin-rp-send-btn.is-primary:hover {
+    opacity: 0.9;
+}
+.qin-rp-send-btn.is-danger {
+    background: var(--danger);
+    color: #fff;
+    border-color: var(--danger);
+}
+
+/* 按需滑出浮层抽屉与顶栏设置浮窗（绝不挤占主舞台宽度） */
+.qin-rp-backdrop {
+    position: absolute;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.22);
+    backdrop-filter: blur(2px);
+    z-index: 28;
+}
+/* 桌面端剧场四周留有内边距：遮罩按「外圆角 = 抽屉圆角 + 12px 间距」与浮层抽屉同心，
+   不再在页面中间露出一块直角暗框；手机与全屏时遮罩贴满屏幕边缘，保持直角（见 780px 断点） */
+.qin-rp-shell:not(.is-immersive) .qin-rp-backdrop { border-radius: calc(var(--radius-xl) + 12px); }
+/* 入场动画只在「刚打开」那一次播放（JS 只在面板切换时加 .is-entering），
+   流式输出期间整页重绘不会让抽屉反复滑入；关闭由 closeRpPanel() 播退场 */
+.qin-rp-backdrop.is-entering { animation: qinFadeIn var(--dur-base) var(--ease-out); }
+.qin-rp-float-drawer.is-left.is-entering { animation: qinSlideLeft var(--dur-slow) var(--ease-out); }
+.qin-rp-float-drawer.is-right.is-entering { animation: qinSlideRight var(--dur-slow) var(--ease-out); }
+.qin-rp-popover.is-entering { animation: qinPopIn var(--dur-base) var(--ease-out); }
+.qin-rp-float-drawer {
+    position: absolute;
+    top: 10px;
+    bottom: 12px;
+    z-index: 32;
+    background: var(--bg-surface);
+    border: 1px solid var(--hairline-strong);
+    border-radius: var(--radius-xl);
+    box-shadow: var(--edge-highlight), var(--shadow-lg);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+}
+.qin-rp-float-drawer.is-left {
+    left: 12px;
+    width: min(310px, 88vw);
+}
+.qin-rp-float-drawer.is-right {
+    right: 12px;
+    width: min(370px, 92vw);
+}
+.qin-rp-popover {
+    position: absolute;
+    top: 8px;
+    left: 50%;
+    transform: translateX(-50%);
+    width: min(440px, 92vw);
+    max-height: calc(100% - 16px);
+    overflow-y: auto;
+    z-index: 32;
+    background: var(--bg-surface);
+    border: 1px solid var(--hairline-strong);
+    border-radius: var(--radius-xl);
+    padding: 14px 16px;
+    box-shadow: var(--edge-highlight), var(--shadow-lg);
+}
+.qin-st-ref-url-actions {
+    margin-top: 8px;
+}
+
+.qin-rp-pop-toggles {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+#rp_capture_form {
+    display: grid;
+    gap: 10px;
+    margin-top: 10px;
+}
+#rp_capture_form [hidden] {
+    display: none;
+}
+#rp_capture_form p {
+    margin: 0;
+}
+.qin-rp-capture-pair {
+    gap: 8px;
+}
+
+.qin-rp-reference-settings {
+    gap: 8px;
+    margin-bottom: 8px;
+}
+.qin-rp-references .qin-select {
+    height: 30px;
+    font-size: 12px;
+}
+.qin-rp-reference-items {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-top: 6px;
+}
+.qin-rp-reference-urls {
+    margin-top: 6px;
+}
+.qin-rp-reference-item {
+    display: grid;
+    grid-template-columns: 30px 1fr auto;
+    align-items: center;
+    gap: 5px;
+    padding: 3px;
+    border: 1px solid var(--hairline-strong);
+    /* 嵌套圆角：外圆角 = 缩略图圆角 + 3px 内边距 + 1px 描边 */
+    border-radius: calc(var(--radius-xs) + 4px);
+}
+.qin-rp-reference-item img {
+    width: 30px;
+    height: 30px;
+    border-radius: var(--radius-xs);
+    object-fit: cover;
+}
+.qin-rp-reference-item .qin-icon-btn {
+    width: 22px;
+    height: 22px;
+}
+.qin-rp-reference-add {
+    position: relative;
+    cursor: pointer;
+}
+.qin-rp-reference-add input {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    opacity: 0;
+    cursor: inherit;
+}
+.qin-rp-reference-add:focus-within {
+    outline: 2px solid currentColor;
+    outline-offset: 2px;
+}
+
+/* 只写起点帧，终点取元素自身样式；用独立的 translate / scale 属性，
+   不会覆盖设置浮窗用来水平居中的 transform: translateX(-50%) */
+@keyframes qinFadeIn {
+    from { opacity: 0; }
+}
+@keyframes qinSlideLeft {
+    from { opacity: 0; translate: -16px 0; scale: 0.99; }
+}
+@keyframes qinSlideRight {
+    from { opacity: 0; translate: 16px 0; scale: 0.99; }
+}
+@keyframes qinPopIn {
+    from { opacity: 0; translate: 0 -6px; scale: 0.98; }
+}
+
+/* 角色列表与聊天历史列表（在浮层左抽屉中） */
+.qin-rp-char-list {
+    padding: 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    max-height: 45%;
+    overflow-y: auto;
+}
+.qin-rp-char-item {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 7px 8px;
+    border-radius: var(--radius-sm);
+    border: 1px solid transparent;
+    cursor: pointer;
+    transition: background-color 0.13s, border-color 0.13s;
+}
+.qin-rp-char-item:hover { background: var(--bg-hover); }
+.qin-rp-char-item.is-active {
+    background: var(--accent-soft);
+    border-color: var(--accent-border);
+}
+.qin-rp-avatar {
+    width: 36px;
+    height: 36px;
+    border-radius: 50%;
+    background: var(--bg-surface-2);
+    border: 1px solid var(--border-default);
+    color: var(--text-primary);
+    font-weight: 700;
+    font-size: 13px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+    flex-shrink: 0;
+}
+.qin-rp-avatar.is-sm { width: 32px; height: 32px; font-size: 12px; }
+.qin-rp-avatar.is-lg { width: 68px; height: 68px; font-size: 24px; border-radius: var(--radius-md); }
+.qin-rp-avatar img { width: 100%; height: 100%; object-fit: cover; }
+.qin-rp-char-meta {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+}
+.qin-rp-char-meta strong {
+    font-size: 12.5px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+.qin-rp-char-meta span {
+    font-size: 11px;
+    color: var(--text-muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+.qin-rp-chat-list {
+    flex: 1;
+    overflow-y: auto;
+    padding: 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+.qin-rp-chat-item {
+    padding: 7px 9px;
+    border-radius: var(--radius-sm);
+    border: 1px solid transparent;
+    cursor: pointer;
+}
+.qin-rp-chat-item:hover { background: var(--bg-hover); }
+.qin-rp-chat-item.is-active {
+    background: var(--bg-surface-2);
+    border-color: var(--border-default);
+}
+.qin-rp-chat-title {
+    font-size: 12.5px;
+    font-weight: 550;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+.qin-rp-chat-sub {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 11px;
+    color: var(--text-muted);
+    margin-top: 2px;
+}
+
+.qin-rp-context-settings { margin-top: 0; padding: 9px 10px; }
+.qin-rp-context-settings > summary { font-size: 12px; }
+.qin-rp-context-settings > summary::-webkit-details-marker { display: none; }
+.qin-rp-context-settings:not([open]) > summary svg { transform: rotate(-90deg); }
+.qin-rp-context-settings > summary + .qin-two-col { margin-top: 8px; }
+.qin-rp-context-settings .qin-two-col { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.qin-rp-history-prompts {
+    border-top: 1px solid var(--border-subtle);
+    padding-top: 9px;
+    margin-top: 9px;
+    gap: 6px 8px;
+}
+.qin-rp-history-prompts input { height: 28px; }
+.qin-rp-history-prompts p { grid-column: 1 / -1; margin: 0; }
+.qin-rp-context-preview { display: grid; gap: 5px; flex-shrink: 0; }
+.qin-rp-context-preview .qin-field-bar { flex-wrap: wrap; }
+.qin-rp-context-preview h3 { margin: 0; font-size: 13px; color: var(--text-primary); }
+.qin-rp-context-preview-note { margin: 0; font-size: 11px; line-height: 1.45; }
+.qin-rp-entries {
+    display: grid;
+    gap: 0;
+    list-style: none;
+    padding: 0;
+    margin: 2px 0 0;
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-md);
+    background: var(--bg-surface);
+}
+.qin-rp-entry { min-width: 0; }
+.qin-rp-entry + .qin-rp-entry { border-top: 1px solid var(--border-subtle); }
+.qin-rp-entry.is-disabled .qin-rp-context-row-label strong { color: var(--text-secondary); }
+.qin-rp-entry.is-fixed { background: var(--bg-surface-2); }
+.qin-rp-entry:first-child { border-radius: var(--radius-md) var(--radius-md) 0 0; }
+.qin-rp-entry:last-child { border-radius: 0 0 var(--radius-md) var(--radius-md); }
+.qin-rp-entry-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 8px;
+}
+.qin-rp-entry-head > input { width: 13px; height: 13px; margin: 0; flex: 0 0 auto; accent-color: var(--accent); }
+.qin-rp-context-lock { width: 13px; color: var(--text-secondary); flex: 0 0 auto; }
+.qin-rp-entry-title {
+    flex: 1;
+    min-width: 0;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto 12px;
+    align-items: center;
+    gap: 7px;
+    background: transparent;
+    border: none;
+    color: var(--text-primary);
+    font-size: 12px;
+    cursor: pointer;
+    text-align: left;
+    padding: 0;
+}
+.qin-rp-entry-title.is-static { cursor: default; }
+.qin-rp-context-row-label { display: grid; gap: 1px; }
+.qin-rp-context-row-label strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.qin-rp-context-row-label > span { font-size: 10.5px; color: var(--text-secondary); }
+.qin-rp-context-tokens { color: var(--text-secondary); white-space: nowrap; font-size: 11px; }
+.qin-rp-context-token-unit { font-size: 10px; }
+.qin-rp-entry-body {
+    display: grid;
+    gap: 6px;
+    padding: 8px;
+    border-top: 1px solid var(--border-subtle);
+    background: var(--bg-surface-2);
+}
+.qin-rp-entry-body .qin-input, .qin-rp-entry-body .qin-select { height: 28px; font-size: 11.5px; }
+.qin-rp-entry-body .qin-textarea { font-size: 11.5px; }
+.qin-rp-entry-options { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr) minmax(38px, .55fr); gap: 6px; }
+.qin-rp-entry-actions { display: flex; flex-wrap: wrap; justify-content: end; gap: 4px; }
+.qin-rp-context-details {
+    list-style: none;
+    margin: 0;
+    padding: 0 8px 4px 29px;
+    border-top: 1px solid var(--border-subtle);
+    background: var(--bg-surface);
+    font-size: 11px;
+}
+.qin-rp-context-details li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 6px; padding: 5px 0; }
+.qin-rp-context-details li + li { border-top: 1px solid var(--border-subtle); }
+.qin-rp-context-details li > div { display: grid; }
+.qin-rp-context-details li > div span, .qin-rp-context-details p { color: var(--text-secondary); }
+.qin-rp-context-details p { grid-column: 1 / -1; margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 110px; overflow-y: auto; }
+.qin-rp-context-details.is-single { padding-block: 6px; }
+
+/* ==========================================================================
+   ST-Style Theme Studio Modal（外观与主题工坊）
+   ========================================================================== */
+.qin-theme-swatches {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(175px, 1fr));
+    gap: 8px;
+}
+.qin-theme-swatch {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    padding: 7px 10px 7px 7px;
+    border: 1px solid var(--hairline-strong);
+    /* 嵌套圆角：外圆角 = 色板预览圆角 + 7px 内边距 + 1px 描边 */
+    border-radius: calc(var(--radius-sm) + 8px);
+    background: var(--control-bg);
+    color: var(--text-primary);
+    cursor: pointer;
+    text-align: left;
+}
+.qin-theme-swatch:hover {
+    border-color: var(--hairline-hover);
+    background: var(--control-bg-hover);
+}
+.qin-theme-swatch.is-active {
+    border-color: var(--accent);
+    box-shadow: none;
+}
+.qin-swatch-preview {
+    width: 34px;
+    height: 24px;
+    border-radius: var(--radius-sm);
+    border: 1px solid;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 3px;
+    flex-shrink: 0;
+    padding: 0 4px;
+}
+.qin-swatch-preview i {
+    display: block;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+}
+.qin-swatch-name {
+    font-size: 12px;
+    font-weight: 550;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.qin-slider-row {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    font-size: 12px;
+    color: var(--text-secondary);
+}
+.qin-slider-row > span {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+}
+.qin-slider-row input[type="range"] {
+    width: 100%;
+    accent-color: var(--accent);
+    cursor: pointer;
+}
+.qin-color-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 7px;
+}
+.qin-color-pick {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 5px 8px;
+    border: 1px solid var(--hairline-strong);
+    border-radius: var(--radius-md);
+    background: var(--control-bg);
+    font-size: 12px;
+    color: var(--text-secondary);
+    cursor: pointer;
+}
+.qin-color-pick input[type="color"] {
+    width: 24px;
+    height: 22px;
+    border: none;
+    padding: 0;
+    background: transparent;
+    cursor: pointer;
+}
+
+/* ==========================================================================
+   Responsive
+   ========================================================================== */
+@media (max-width: 1180px) {
+    .qin-dir-workspace {
+        grid-template-columns: 200px 1fr 290px;
+    }
+}
+
+@media (max-width: 1024px) {
+    .qin-studio-grid {
+        grid-template-columns: 1fr;
+    }
+    .qin-dir-workspace {
+        grid-template-columns: 1fr !important;
+        overflow-y: auto;
+    }
+    .qin-content.is-fullbleed {
+        overflow-y: auto;
+    }
+    .qin-lightbox-shell {
+        grid-template-columns: 1fr;
+        height: 92dvh;
+        overflow-y: auto;
+    }
+}
+
+@media (max-width: 780px) {
+    .qin-rp-dock-btn span {
+        display: none;
+    }
+    .qin-rp-messages {
+        padding: 12px 12px 18px;
+    }
+    .qin-rp-composer-wrap {
+        padding: 6px 10px 10px;
+    }
+    .qin-app-shell { flex-direction: column; }
+    .qin-main-column { min-height: 0; }
+    .qin-sidebar, .qin-topbar-breadcrumb { display: none; }
+    .qin-topbar {
+        position: relative;
+        z-index: 45;
+        justify-content: flex-start;
+        height: calc(46px + env(safe-area-inset-top, 0px));
+        padding: env(safe-area-inset-top, 0px) max(10px, env(safe-area-inset-right)) 0 max(10px, env(safe-area-inset-left));
+        gap: 6px;
+    }
+    .qin-topbar-left { flex: 1; }
+    .qin-mobile-nav, .qin-mobile-tools {
+        display: block;
+        height: 40px;
+        font: inherit;
+        color: var(--text-primary);
+        background: transparent;
+        border: 0;
+        cursor: pointer;
+    }
+    .qin-mobile-nav {
+        max-width: 100%;
+        padding-inline: 2px;
+        font-size: 15px;
+        font-weight: 600;
+    }
+    .qin-mobile-nav option, .qin-mobile-nav optgroup { background: var(--bg-surface); }
+    .qin-mobile-tools {
+        min-width: 44px;
+        padding: 0 8px;
+        font-size: 13px;
+    }
+    .qin-mobile-tools[aria-expanded="true"] { color: var(--accent); }
+    .qin-topbar-right { min-width: 0; }
+    .qin-queue-pill { height: 36px; }
+    .qin-queue-main { white-space: nowrap; padding: 0 9px; }
+    .qin-queue-mini-btn, .qin-topbar-actions { display: none; }
+    .qin-topbar.is-tools-open .qin-topbar-actions {
+        display: grid;
+        position: absolute;
+        top: calc(100% + 4px);
+        right: max(8px, env(safe-area-inset-right));
+        width: min(260px, calc(100% - 16px));
+        max-height: 70dvh;
+        padding: 5px;
+        overflow-y: auto;
+        background: var(--bg-surface);
+        border: 1px solid var(--hairline-strong);
+        /* 嵌套圆角：菜单外圆角 = 菜单项圆角 + 5px 内边距 + 1px 描边 */
+        border-radius: calc(var(--radius-sm) + 6px);
+        transform-origin: top right;
+        transition: opacity var(--dur-fast) var(--ease-out), translate var(--dur-base) var(--ease-out), scale var(--dur-base) var(--ease-out);
+        box-shadow: var(--shadow-lg);
+    }
+    .qin-topbar-actions > button {
+        width: 100%;
+        min-width: 0;
+        min-height: 42px;
+        height: auto;
+        display: flex;
+        justify-content: flex-start;
+        gap: 9px;
+        padding: 6px 10px;
+        background: transparent;
+        color: var(--text-primary);
+        border: 0;
+        border-radius: var(--radius-sm);
+        box-shadow: none;
+        font-size: 14px;
+        text-align: left;
+    }
+    .qin-topbar-actions > button:hover:not(:disabled) { background: var(--bg-hover); }
+    @starting-style {
+        .qin-topbar.is-tools-open .qin-topbar-actions { opacity: 0; translate: 0 -4px; scale: 0.97; }
+    }
+    .qin-topbar-actions > button span { overflow-wrap: anywhere; }
+    .qin-mobile-action-label { display: inline; }
+    .qin-queue-drawer {
+        top: calc(52px + env(safe-area-inset-top, 0px));
+        right: max(6px, env(safe-area-inset-right, 0px));
+        bottom: max(6px, env(safe-area-inset-bottom, 0px));
+        width: min(400px, calc(100vw - 12px));
+    }
+    .qin-content { padding: 12px 10px 20px; }
+    .qin-two-col, .qin-three-col, .qin-four-col, .qin-storyboard-grid {
+        grid-template-columns: 1fr;
+    }
+}
+
+/* 手机分镜：头像与署名共用一行，正文和图视卡从同一条左边线开始。 */
+@media (max-width: 780px) {
+    .qin-content.is-fullbleed:has(> .qin-rp-shell) {
+        padding: 0;
+        overflow: hidden;
+        min-height: 0;
+    }
+    .qin-rp-dock-wrap { padding: 0 6px; }
+    .qin-rp-shell:not(.is-immersive) .qin-rp-backdrop { border-radius: 0; }
+    .qin-rp-dock, .qin-rp-shell.is-immersive .qin-rp-dock {
+        max-width: 100%;
+        gap: 1px;
+        padding: 2px 4px;
+        margin-top: 4px;
+        box-shadow: var(--shadow-sm);
+    }
+    .qin-rp-dock-btn, .qin-rp-dock-btn.is-icon-only {
+        justify-content: center;
+        min-width: 32px;
+        height: 34px;
+        padding-inline: 5px;
+    }
+    .qin-rp-dock-sep { margin-inline: 2px; }
+    #rp_toggle_left span, #rp_toggle_right span, #rp_toggle_settings span { display: inline; }
+    .qin-rp-messages { padding: 6px 8px 10px; gap: 8px; }
+    .qin-rp-context-strip { gap: 6px; padding: 0 2px 4px; margin-bottom: 0; }
+    .qin-rp-context-left, .qin-rp-context-right { gap: 4px; }
+    .qin-rp-context-config { display: none; }
+    .qin-rp-context-left strong, .qin-rp-chat-current {
+        overflow: hidden;
+        text-overflow: ellipsis;
+    }
+    .qin-rp-chat-current { color: var(--text-secondary); }
+    .qin-rp-ghost-link { min-height: 32px; font-size: 12px; color: var(--text-secondary); }
+
+    .qin-rp-msg {
+        display: grid;
+        grid-template-columns: auto minmax(0, 1fr);
+        gap: 6px 7px;
+        padding: 10px 12px 12px;
+        align-items: center;
+    }
+    html.qin-chat-borderless .qin-rp-msg,
+    html.qin-chat-borderless .qin-rp-msg.is-user { padding: 10px 4px; }
+    .qin-rp-msg-av { width: 27px; height: 27px; margin: 0; font-size: 12px; }
+    .qin-rp-msg-main { display: contents; }
+    .qin-rp-msg-head { min-width: 0; gap: 4px; margin: 0; }
+    html.qin-hide-avatars .qin-rp-msg-head, .qin-rp-msg-body { grid-column: 1 / -1; }
+    .qin-rp-msg-byline { flex-wrap: wrap; min-width: 0; gap: 2px 5px; }
+    .qin-rp-speaker { font-size: 14px; overflow-wrap: anywhere; }
+    .qin-rp-swipes { white-space: nowrap; }
+    .qin-rp-swipes .qin-btn-xs { min-width: 26px; height: 28px; }
+    .qin-rp-msg-acts { opacity: 1; gap: 2px; }
+    .qin-rp-msg-acts .qin-btn-xs {
+        width: 30px;
+        height: 32px;
+        padding: 0;
+        border-color: transparent;
+        background: transparent;
+    }
+    .qin-rp-msg-acts .qin-btn-xs span { display: none; }
+    .qin-rp-msg-body { min-width: 0; gap: 8px; }
+    .qin-rp-prose {
+        font-size: max(16px, var(--rp-font-size, 15px));
+        line-height: max(1.4, calc(var(--rp-line-height, 1.8) - 0.1));
+        letter-spacing: normal;
+        overflow-wrap: anywhere;
+    }
+    .qin-rp-prose p + p { margin-block-start: 0.55em; }
+
+    .qin-rp-media-card, .qin-rp-media-card.has-image { padding: 8px; }
+    .qin-rp-media-head { flex-direction: column; align-items: stretch; gap: 6px; }
+    .qin-rp-media-lead { flex: none; }
+    .qin-rp-media-lead .qin-badge { flex-shrink: 0; font-size: 12px; }
+    .qin-rp-prompt-preview { font-size: 12px; color: var(--text-secondary); }
+    .qin-rp-media-actions { flex-wrap: wrap; gap: 5px; }
+    .qin-rp-media-actions .qin-btn-xs { min-height: 34px; font-size: 13px; }
+    .qin-rp-media-actions svg, .qin-rp-msg-acts svg { width: 14px; height: 14px; }
+    .qin-rp-img-bar .qin-btn-group, .qin-rp-video-bar { flex-wrap: wrap; }
+    .qin-rp-prompt-editors .qin-textarea { min-width: 0; }
+
+    .qin-rp-composer-wrap { padding: 4px 8px 6px; }
+    .qin-rp-shell.is-immersive .qin-rp-composer-wrap { padding-bottom: max(6px, env(safe-area-inset-bottom)); }
+    .qin-rp-slim-composer { align-items: center; padding: 3px 4px; gap: 4px; }
+    .qin-rp-slim-input { font-size: 16px; line-height: 1.4; }
+    .qin-rp-bar-btn, .qin-rp-send-btn { width: 38px; height: 38px; }
+}
+
+/* ==========================================================================
+   AI 伙伴对话面板（局部精修 & 节点工坊共用）
+   ========================================================================== */
+.qin-agent-panel {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    min-height: 0;
+    background: var(--bg-surface);
+}
+.qin-agent-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    padding: 8px 10px;
+    border-bottom: 1px solid var(--border-subtle);
+}
+.qin-agent-title {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    flex: 1;
+    padding: 4px 6px;
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--text-primary);
+    font-size: 12.5px;
+    font-weight: 600;
+    cursor: pointer;
+    text-align: left;
+}
+.qin-agent-title span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.qin-agent-title:hover { background: var(--bg-hover); }
+.qin-agent-sessions {
+    max-height: 240px;
+    overflow-y: auto;
+    border-bottom: 1px solid var(--border-subtle);
+    background: var(--bg-surface-2);
+    padding: 4px;
+}
+.qin-agent-sess {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    padding: 6px 8px;
+    border-radius: var(--radius-sm);
+    cursor: pointer;
+}
+.qin-agent-sess > div { display: flex; flex-direction: column; min-width: 0; font-size: 12px; }
+.qin-agent-sess strong { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.qin-agent-sess span { font-size: 10.5px; }
+.qin-agent-sess:hover { background: var(--bg-hover); }
+.qin-agent-sess.is-active { background: var(--accent-soft); }
+.qin-agent-skillbar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    padding: 6px 10px;
+    border-bottom: 1px solid var(--border-subtle);
+    font-size: 11px;
+}
+.qin-agent-skill-chip {
+    padding: 2px 7px;
+    border-radius: 999px;
+    background: var(--accent-soft);
+    border: 1px solid var(--accent-border);
+    color: var(--accent);
+    font-size: 10.5px;
+    white-space: nowrap;
+}
+.qin-agent-log {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+.qin-agent-msg { display: flex; flex-direction: column; gap: 5px; max-width: 100%; }
+.qin-agent-msg.is-user { align-items: flex-end; }
+.qin-agent-bubble {
+    padding: 7px 11px;
+    border-radius: var(--radius-lg);
+    font-size: 12.5px;
+    line-height: 1.6;
+    word-break: break-word;
+    max-width: 100%;
+}
+.qin-agent-msg.is-user .qin-agent-bubble {
+    background: var(--accent);
+    color: var(--accent-fg);
+    border-bottom-right-radius: var(--radius-xs);
+    max-width: 88%;
+}
+.qin-agent-msg.is-ai .qin-agent-bubble {
+    background: var(--bg-surface-2);
+    border: 1px solid var(--border-subtle);
+    border-bottom-left-radius: var(--radius-xs);
+}
+.qin-agent-msg.is-error .qin-agent-bubble {
+    background: var(--danger-soft);
+    border-color: var(--danger-border);
+    color: var(--danger);
+}
+.qin-agent-bubble p { margin: 0 0 6px; }
+.qin-agent-bubble p:last-child { margin-bottom: 0; }
+.qin-agent-bubble code {
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    background: var(--bg-code);
+    padding: 1px 4px;
+    border-radius: var(--radius-xs);
+}
+.qin-agent-atts { display: flex; gap: 4px; flex-wrap: wrap; justify-content: flex-end; }
+.qin-agent-atts img {
+    width: 44px;
+    height: 44px;
+    object-fit: cover;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-subtle);
+}
+.qin-agent-tools { display: flex; flex-direction: column; gap: 3px; }
+.qin-agent-tool {
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-sm);
+    background: var(--bg-surface);
+    font-size: 11.5px;
+}
+.qin-agent-tool > summary {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 8px;
+    cursor: pointer;
+    list-style: none;
+    min-width: 0;
+}
+.qin-agent-tool > summary::-webkit-details-marker { display: none; }
+.qin-agent-tool-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    flex-shrink: 0;
+    background: var(--text-muted);
+}
+.qin-agent-tool.is-ok .qin-agent-tool-dot { background: var(--ok); }
+.qin-agent-tool.is-fail .qin-agent-tool-dot { background: var(--danger); }
+.qin-agent-tool.is-pending .qin-agent-tool-dot { background: var(--warn); animation: qinPulse 1s ease-in-out infinite; }
+.qin-agent-tool-name { font-weight: 600; white-space: nowrap; }
+.qin-agent-tool-arg {
+    color: var(--text-muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    min-width: 0;
+}
+.qin-agent-tool-err {
+    margin: 0 8px 4px;
+    padding: 4px 6px;
+    border-radius: var(--radius-sm);
+    background: var(--danger-soft);
+    color: var(--danger);
+    font-size: 11px;
+    white-space: pre-wrap;
+}
+.qin-md-pre {
+    margin: 0 8px 6px;
+    padding: 6px 8px;
+    max-height: 220px;
+    overflow: auto;
+    background: var(--bg-code);
+    border-radius: var(--radius-sm);
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    line-height: 1.45;
+    white-space: pre-wrap;
+    word-break: break-all;
+}
+.qin-md-pre.is-result { border-left: 2px solid var(--accent-border); }
+.qin-agent-thumbs { display: flex; gap: 5px; flex-wrap: wrap; padding: 2px 0; }
+.qin-agent-thumb {
+    width: 76px;
+    height: 76px;
+    padding: 0;
+    border: 1px solid var(--border-default);
+    border-radius: var(--radius-sm);
+    overflow: hidden;
+    cursor: zoom-in;
+    background: var(--bg-surface-2);
+}
+.qin-agent-thumb img, .qin-agent-thumb video { width: 100%; height: 100%; object-fit: cover; display: block; }
+.qin-agent-live {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 10px;
+    border-top: 1px solid var(--border-subtle);
+    background: var(--accent-soft);
+    font-size: 11.5px;
+}
+.qin-agent-live-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 等待 LLM：呼吸光球取代转圈（外圈光晕明暗、内核轻微缩放，都只动 opacity / scale） */
+.qin-agent-spinner {
+    position: relative;
+    width: 12px;
+    height: 12px;
+    flex-shrink: 0;
+}
+.qin-agent-spinner::before,
+.qin-agent-spinner::after {
+    content: '';
+    position: absolute;
+    border-radius: 50%;
+}
+.qin-agent-spinner::before {
+    inset: 0;
+    background: var(--accent-soft);
+    box-shadow: 0 0 8px var(--accent-soft);
+    animation: qinBreathe 1.6s var(--ease-breathe) infinite;
+}
+.qin-agent-spinner::after {
+    inset: 2px;
+    background: var(--accent);
+    animation: qinOrb 1.6s var(--ease-breathe) infinite;
+}
+.qin-agent-input {
+    border-top: 1px solid var(--border-subtle);
+    padding: 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+.qin-agent-input textarea { resize: vertical; min-height: 54px; font-size: 12.5px; }
+.qin-agent-input-bar { display: flex; gap: 6px; align-items: center; }
+.qin-agent-input-bar select { flex: 1; min-width: 0; height: 30px; font-size: 11.5px; }
+.qin-agent-empty {
+    margin: auto 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+    text-align: center;
+    padding: 16px 10px;
+    font-size: 12px;
+    color: var(--text-secondary);
+}
+.qin-agent-empty strong { color: var(--text-primary); font-size: 13px; }
+.qin-agent-empty-orb {
+    width: 40px;
+    height: 40px;
+    border-radius: 12px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: var(--accent-soft);
+    color: var(--accent);
+    border: 1px solid var(--accent-border);
+}
+.qin-agent-quick { display: flex; flex-direction: column; gap: 5px; margin-top: 6px; width: 100%; }
+.qin-agent-quick .qin-btn-xs { justify-content: center; }
+.qin-icon-btn.is-sm { width: 24px; height: 24px; }
+@keyframes qinSpin { to { transform: rotate(360deg); } }
+@keyframes qinPulse { 50% { opacity: 0.35; } }
+
+/* 局部精修：AI 伙伴右栏 */
+.qin-dir-workspace:has(.qin-dir-agent-col) { grid-template-columns: 220px 1fr 380px; }
+.qin-dir-agent-col { gap: 0; }
+.qin-dir-ann-strip {
+    max-height: 32%;
+    overflow-y: auto;
+    padding: 8px 10px;
+    border-bottom: 1px solid var(--border-subtle);
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    flex-shrink: 0;
+}
+.qin-ann-mini {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 3px 4px;
+    border-radius: var(--radius-sm);
+    border: 1px solid transparent;
+}
+.qin-ann-mini.is-selected { border-color: var(--accent-border); background: var(--accent-soft); }
+.qin-ann-mini .qin-input { height: 28px; font-size: 12px; flex: 1; min-width: 0; }
+.qin-dir-agent-chat { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+
+/* 技能包管理弹窗 */
+.qin-skills-card { width: min(880px, 94vw); max-height: 88dvh; display: flex; flex-direction: column; }
+.qin-skill-list { display: flex; flex-direction: column; gap: 6px; overflow-y: auto; min-height: 0; }
+.qin-skill-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 8px 10px;
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-md);
+    background: var(--bg-surface);
+}
+.qin-skill-row.is-on { border-color: var(--accent-border); background: var(--accent-soft); }
+.qin-skill-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; font-size: 12px; }
+.qin-skill-main span { color: var(--text-secondary); font-size: 11.5px; }
+.qin-skill-title { display: flex; align-items: center; gap: 6px; font-weight: 600; font-size: 13px; }
+
+/* ==========================================================================
+   节点工坊
+   ========================================================================== */
+.qin-wk-shell { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 8px; }
+.qin-wk-toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+    padding: 7px 12px;
+    background: var(--bg-surface);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-lg);
+    box-shadow: var(--edge-highlight), var(--shadow-sm);
+}
+.qin-wk-name { width: 190px; height: 30px; font-weight: 600; }
+.qin-wk-dd { position: relative; }
+/* 下拉菜单：@starting-style 浮入，display allow-discrete 让收起时先淡出再隐藏；
+   收起瞬间就关掉 pointer-events，淡出中的菜单不会挡住下面的点击 */
+.qin-wk-dd-menu {
+    display: none;
+    flex-direction: column;
+    position: absolute;
+    top: 100%;
+    left: 0;
+    z-index: 40;
+    min-width: 260px;
+    padding: 4px;
+    margin-top: 2px;
+    background: var(--bg-surface);
+    border: 1px solid var(--hairline-strong);
+    /* 嵌套圆角：菜单外圆角 = 菜单项圆角 + 4px 内边距 + 1px 描边 */
+    border-radius: calc(var(--radius-sm) + 5px);
+    box-shadow: var(--edge-highlight), var(--shadow-lg);
+    opacity: 0;
+    translate: 0 -4px;
+    scale: 0.98;
+    transform-origin: top left;
+    pointer-events: none;
+    transition: opacity var(--dur-fast) var(--ease-out), translate var(--dur-base) var(--ease-out), scale var(--dur-base) var(--ease-out), display var(--dur-fast) allow-discrete;
+}
+.qin-wk-dd:hover .qin-wk-dd-menu, .qin-wk-dd:focus-within .qin-wk-dd-menu {
+    display: flex;
+    opacity: 1;
+    translate: 0 0;
+    scale: 1;
+    pointer-events: auto;
+}
+@starting-style {
+    .qin-wk-dd:hover .qin-wk-dd-menu, .qin-wk-dd:focus-within .qin-wk-dd-menu { opacity: 0; translate: 0 -4px; scale: 0.98; }
+}
+.qin-wk-dd-menu button {
+    text-align: left;
+    padding: 7px 10px;
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--text-primary);
+    font-size: 12px;
+    cursor: pointer;
+}
+.qin-wk-dd-menu button:hover:not(:disabled) { background: var(--bg-hover); }
+.qin-wk-dd-menu button:disabled { color: var(--text-muted); cursor: not-allowed; }
+.qin-wk-body {
+    flex: 1;
+    min-height: 0;
+    display: grid;
+    grid-template-columns: 236px 1fr 370px;
+    gap: 8px;
+}
+.qin-wk-left, .qin-wk-right, .qin-wk-center {
+    background: var(--bg-surface);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-lg);
+    box-shadow: var(--edge-highlight), var(--shadow-sm);
+    min-height: 0;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+}
+.qin-wk-agent { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.qin-wk-tabs { display: flex; border-bottom: 1px solid var(--border-subtle); }
+.qin-wk-tabs button {
+    flex: 1;
+    padding: 8px 4px;
+    border: 0;
+    border-bottom: 2px solid transparent;
+    background: transparent;
+    color: var(--text-secondary);
+    font-size: 12px;
+    cursor: pointer;
+}
+.qin-wk-tabs button.is-active { color: var(--accent); border-bottom-color: var(--accent); font-weight: 600; }
+.qin-wk-left-body { flex: 1; min-height: 0; padding: 8px; display: flex; flex-direction: column; gap: 6px; overflow: hidden; }
+.qin-wk-nodelist, .qin-wk-list { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 3px; }
+.qin-wk-nodeitem {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    text-align: left;
+    padding: 6px 8px;
+    border: 1px solid transparent;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--text-primary);
+    cursor: pointer;
+}
+.qin-wk-nodeitem strong { font-size: 12px; font-weight: 600; }
+.qin-wk-nodeitem span, .qin-wk-listmain span { font-size: 10.5px; color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.qin-wk-nodeitem:hover { background: var(--bg-hover); border-color: var(--border-subtle); }
+.qin-wk-listitem {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 8px;
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-sm);
+}
+.qin-wk-listitem.is-active { border-color: var(--accent-border); background: var(--accent-soft); }
+.qin-wk-listmain { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; cursor: pointer; font-size: 12px; }
+.qin-wk-listmain strong { display: flex; align-items: center; gap: 5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.qin-wk-listmain .qin-wk-err-line { color: var(--danger); white-space: normal; }
+.qin-wk-dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; flex-shrink: 0; }
+.qin-wk-dot.is-ok { background: var(--ok); }
+.qin-wk-dot.is-fail { background: var(--danger); }
+.qin-wk-revs { display: flex; flex-direction: column; gap: 2px; padding: 2px 0 6px 14px; }
+.qin-wk-revs button {
+    text-align: left;
+    font-size: 11px;
+    padding: 4px 6px;
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: var(--bg-surface-2);
+    color: var(--text-secondary);
+    cursor: pointer;
+}
+.qin-wk-revs button:hover { color: var(--text-primary); background: var(--bg-hover); }
+
+.qin-wk-viewport {
+    position: relative;
+    flex: 1;
+    min-height: 0;
+    overflow: hidden;
+    cursor: grab;
+    outline: none;
+    background-color: var(--bg-stage);
+    background-image: radial-gradient(circle, var(--border-default) 1px, transparent 1.2px);
+    background-size: 22px 22px;
+}
+.qin-wk-viewport.is-panning { cursor: grabbing; }
+.qin-wk-world { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
+.qin-wk-wires { position: absolute; left: 0; top: 0; overflow: visible; pointer-events: none; }
+.qin-wk-wires path { fill: none; stroke-width: 2.4; opacity: 0.85; }
+.qin-wk-wires path.is-active { stroke-width: 3.4; opacity: 1; stroke-dasharray: 8 5; animation: qinWireFlow 0.6s linear infinite; }
+.qin-wk-wires path.is-temp { stroke-dasharray: 6 4; opacity: 1; }
+@keyframes qinWireFlow { to { stroke-dashoffset: -13; } }
+.qin-wk-empty {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+    pointer-events: none;
+    color: var(--text-secondary);
+    font-size: 12.5px;
+    padding: 20px;
+}
+.qin-wk-empty h3 { margin: 0 0 6px; font-size: 15px; color: var(--text-primary); }
+.qin-wk-empty p { max-width: 440px; margin: 0; line-height: 1.6; }
+.qin-wk-zoom-hud {
+    position: absolute;
+    right: 10px;
+    bottom: 10px;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: 3px;
+    background: color-mix(in srgb, var(--bg-surface) 86%, transparent);
+    backdrop-filter: blur(12px) saturate(1.2);
+    border: 1px solid var(--hairline-strong);
+    /* 嵌套圆角：外圆角 = 小图标钮圆角 + 3px 内边距 + 1px 描边 */
+    border-radius: calc(var(--radius-sm) + 4px);
+    box-shadow: var(--edge-highlight), var(--shadow-sm);
+    font-size: 11px;
+    z-index: 5;
+}
+.qin-wk-zoom-hud span { min-width: 38px; text-align: center; color: var(--text-secondary); }
+
+.qin-wk-node {
+    --wk-node-r: var(--radius-lg);
+    position: absolute;
+    background: var(--bg-surface);
+    border: 1px solid var(--hairline-strong);
+    border-radius: var(--wk-node-r);
+    /* 画布上可能有几十个节点，用两层的轻阴影，拖动 / 缩放时重绘更省 */
+    box-shadow: var(--edge-highlight), var(--shadow-sm);
+    font-size: 11.5px;
+    cursor: default;
+    user-select: none;
+    --cat: var(--border-strong);
+}
+.qin-wk-node[data-cat="loaders"] { --cat: #a78bfa; }
+.qin-wk-node[data-cat="sampling"] { --cat: #f472b6; }
+.qin-wk-node[data-cat="conditioning"] { --cat: #fb923c; }
+.qin-wk-node[data-cat="latent"] { --cat: #ec4899; }
+.qin-wk-node[data-cat="image"] { --cat: #60a5fa; }
+.qin-wk-node[data-cat="mask"] { --cat: #4ade80; }
+.qin-wk-node[data-cat="advanced"] { --cat: #94a3b8; }
+.qin-wk-node.is-output { --cat: #22c55e; }
+.qin-wk-node.is-selected { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft), var(--shadow-lg); z-index: 3; }
+.qin-wk-node.is-error { border-color: var(--danger); box-shadow: 0 0 0 2px var(--danger-soft), var(--shadow-md); }
+.qin-wk-node.is-missing { border-style: dashed; border-color: var(--danger); }
+.qin-wk-node.is-running { border-color: var(--warn); box-shadow: 0 0 0 3px var(--warn-soft), 0 0 22px var(--warn-soft); }
+.qin-wk-node.is-cached { opacity: 0.72; }
+.qin-wk-node-head {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 6px 6px 10px;
+    border-bottom: 1px solid var(--border-subtle);
+    /* 内圆角 = 节点外圆角 − 1px 描边，标题渐变底色贴合外框 */
+    border-radius: calc(var(--wk-node-r) - 1px) calc(var(--wk-node-r) - 1px) 0 0;
+    background: linear-gradient(90deg, color-mix(in srgb, var(--cat) 22%, transparent), transparent 75%);
+    cursor: move;
+}
+.qin-wk-node-id { font-family: var(--font-mono); font-size: 10px; color: var(--text-muted); }
+.qin-wk-node-title { flex: 1; min-width: 0; font-weight: 600; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.qin-wk-node-btn {
+    width: 20px;
+    height: 20px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--text-muted);
+    cursor: pointer;
+    opacity: 0;
+}
+.qin-wk-node:hover .qin-wk-node-btn, .qin-wk-node.is-selected .qin-wk-node-btn { opacity: 1; }
+.qin-wk-node-btn:hover { background: var(--bg-hover); color: var(--text-primary); }
+.qin-wk-node-prog { height: 3px; background: var(--warn-soft); }
+.qin-wk-node-prog > div { height: 100%; background: var(--warn); transition: width 0.2s; }
+.qin-wk-outs, .qin-wk-ins { padding: 4px 0; display: flex; flex-direction: column; gap: 1px; }
+.qin-wk-outs { border-bottom: 1px dashed var(--border-subtle); }
+.qin-wk-row {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 2px 12px;
+    min-height: 24px;
+}
+.qin-wk-row.is-out { justify-content: flex-end; }
+.qin-wk-row.is-err { background: var(--danger-soft); }
+.qin-wk-row.is-drop { background: var(--ok-soft); }
+.qin-wk-row.is-drop-bad { background: var(--danger-soft); }
+.qin-wk-pname { color: var(--text-secondary); white-space: nowrap; flex-shrink: 0; max-width: 46%; overflow: hidden; text-overflow: ellipsis; }
+.qin-wk-pname i { color: var(--text-muted); font-style: normal; margin-left: 2px; }
+.qin-wk-row.is-port .qin-wk-pname { color: var(--text-primary); }
+.qin-wk-ptype { font-size: 10px; color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-left: auto; }
+.qin-wk-row.is-out .qin-wk-ptype { margin-left: 0; }
+.qin-wk-port {
+    position: absolute;
+    top: 50%;
+    width: 11px;
+    height: 11px;
+    margin-top: -5.5px;
+    border-radius: 50%;
+    border: 2px solid var(--pc);
+    background: var(--bg-surface);
+    cursor: crosshair;
+    z-index: 2;
+}
+.qin-wk-port.is-in { left: -6.5px; }
+.qin-wk-port.is-out { right: -6.5px; background: var(--pc); }
+.qin-wk-port.is-in.is-linked { background: var(--pc); cursor: pointer; }
+.qin-wk-port:hover { transform: scale(1.35); }
+.qin-wk-row.is-widget .qin-wk-in, .qin-wk-row.is-widget .qin-wk-num { flex: 1; min-width: 0; }
+.qin-wk-in {
+    width: 100%;
+    height: 22px;
+    padding: 0 6px;
+    border: 1px solid var(--border-subtle);
+    border-radius: 5px;
+    background: var(--bg-input);
+    color: var(--text-primary);
+    font-size: 11px;
+    font-family: inherit;
+    user-select: text;
+}
+.qin-wk-in:focus { outline: none; border-color: var(--accent); }
+.qin-wk-in.is-text { height: auto; padding: 4px 6px; resize: vertical; line-height: 1.4; min-height: 44px; }
+select.qin-wk-in { padding: 0 2px; }
+.qin-wk-num { display: flex; gap: 3px; align-items: center; }
+.qin-wk-dice {
+    width: 22px;
+    height: 22px;
+    padding: 0;
+    border: 1px solid var(--border-subtle);
+    border-radius: 5px;
+    background: var(--bg-surface-2);
+    color: var(--text-secondary);
+    cursor: pointer;
+    flex-shrink: 0;
+}
+.qin-wk-check { margin-left: auto; }
+.qin-wk-node-issues {
+    padding: 5px 10px 7px;
+    border-top: 1px solid var(--danger-border);
+    background: var(--danger-soft);
+    color: var(--danger);
+    font-size: 10.5px;
+    line-height: 1.45;
+    border-radius: 0 0 10px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    user-select: text;
+}
+
+.qin-wk-palette {
+    position: absolute;
+    z-index: 30;
+    width: 320px;
+    padding: 6px;
+    background: var(--bg-surface);
+    border: 1px solid var(--hairline-strong);
+    /* 嵌套圆角：外圆角 = 搜索框 / 列表项圆角 + 6px 内边距 + 1px 描边 */
+    border-radius: calc(var(--radius-sm) + 7px);
+    box-shadow: var(--edge-highlight), var(--shadow-lg);
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    cursor: default;
+    transform-origin: top left;
+    transition: opacity var(--dur-fast) var(--ease-out), translate var(--dur-base) var(--ease-out), scale var(--dur-base) var(--ease-out);
+}
+@starting-style {
+    .qin-wk-palette { opacity: 0; translate: 0 -4px; scale: 0.97; }
+}
+.qin-wk-palette .qin-input { height: 30px; }
+.qin-wk-palette-list { max-height: 320px; overflow-y: auto; display: flex; flex-direction: column; gap: 1px; }
+.qin-wk-palette-list button {
+    display: flex;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 6px 8px;
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--text-primary);
+    font-size: 12px;
+    text-align: left;
+    cursor: pointer;
+}
+.qin-wk-palette-list button span { color: var(--text-muted); font-size: 10.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.qin-wk-palette-list button.is-active, .qin-wk-palette-list button:hover { background: var(--accent-soft); }
+
+.qin-wk-status { border-top: 1px solid var(--border-subtle); flex-shrink: 0; }
+.qin-wk-status-bar { display: flex; align-items: center; gap: 8px; padding: 5px 10px; font-size: 11.5px; flex-wrap: wrap; }
+.qin-wk-status-toggle {
+    width: 22px;
+    height: 22px;
+    padding: 0;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--text-secondary);
+    cursor: pointer;
+}
+.qin-wk-run-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: var(--warn-soft);
+    color: var(--warn);
+    border: 1px solid var(--warn-border);
+    font-size: 11px;
+}
+.qin-wk-run-chip.is-fail { background: var(--danger-soft); color: var(--danger); border-color: var(--danger-border); }
+.qin-wk-status-body {
+    max-height: 210px;
+    overflow-y: auto;
+    padding: 4px 10px 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+}
+.qin-wk-issue {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 8px;
+    border-radius: var(--radius-sm);
+    background: var(--danger-soft);
+    color: var(--danger);
+    font-size: 11.5px;
+    cursor: pointer;
+}
+.qin-wk-issue strong { color: var(--text-primary); white-space: nowrap; }
+.qin-wk-issue span:not(.qin-badge) { color: var(--text-secondary); }
+.qin-wk-trace summary { cursor: pointer; font-size: 11.5px; color: var(--text-secondary); padding: 3px 0; }
+.qin-wk-trace .qin-md-pre { margin: 0; }
+.qin-wk-outputs { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; padding-top: 4px; }
+.qin-wk-outputs button {
+    width: 64px;
+    height: 64px;
+    padding: 0;
+    border: 1px solid var(--border-default);
+    border-radius: var(--radius-sm);
+    overflow: hidden;
+    cursor: zoom-in;
+    background: var(--bg-surface-2);
+}
+.qin-wk-outputs img, .qin-wk-outputs video { width: 100%; height: 100%; object-fit: cover; display: block; }
+
+/* 连接页 · AI 伙伴设置 */
+.qin-agent-cfg-list { display: flex; flex-direction: column; gap: 4px; }
+.qin-agent-cfg-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 10px;
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-sm);
+    font-size: 12px;
+}
+.qin-agent-cfg-row > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.qin-agent-cfg-row code { font-family: var(--font-mono); font-size: 11.5px; }
+
+@media (max-width: 1280px) {
+    .qin-wk-body { grid-template-columns: 200px 1fr 320px; }
+    .qin-dir-workspace:has(.qin-dir-agent-col) { grid-template-columns: 200px 1fr 330px; }
+}
+.qin-panel-subhead { display: flex; flex-direction: column; gap: 2px; margin: 4px 0 8px; font-size: 13px; }
+.qin-panel-subhead strong { display: inline-flex; align-items: center; gap: 6px; }
+.qin-panel-subhead .qin-meta-dim { font-size: 11.5px; }
+.qin-banner.is-danger { background: var(--danger-soft); border: 1px solid var(--danger-border); color: var(--danger); }
+
+/* RP 剧场：流式输出时上翻暂停跟随，显示「回到最新」 */
+.qin-rp-jump-latest {
+    position: absolute;
+    left: 50%;
+    bottom: 14px;
+    transform: translateX(-50%);
+    z-index: 6;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 6px 14px;
+    border-radius: 999px;
+    border: 1px solid var(--hairline-strong);
+    background: color-mix(in srgb, var(--bg-surface) 88%, transparent);
+    backdrop-filter: blur(12px) saturate(1.2);
+    color: var(--text-primary);
+    font-size: 12px;
+    box-shadow: var(--edge-highlight), var(--shadow-md);
+    cursor: pointer;
+    /* 用 .is-visible 切换而不是 hidden：整页重绘出来的新按钮直接是终态，不会每次重绘都重播浮入；
+       位移用独立 translate 属性，和上面水平居中的 transform 叠加 */
+    opacity: 0;
+    visibility: hidden;
+    translate: 0 6px;
+    scale: 0.96;
+    transition: opacity var(--dur-fast) var(--ease-out), translate var(--dur-base) var(--ease-out), scale var(--dur-base) var(--ease-out),
+        visibility 0s linear var(--dur-base), border-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
+}
+.qin-rp-jump-latest.is-visible {
+    opacity: 1;
+    visibility: visible;
+    translate: 0 0;
+    scale: 1;
+    transition-delay: 0s;
+}
+.qin-rp-jump-latest.is-visible:active { scale: var(--press-scale); }
+.qin-rp-jump-latest:hover { border-color: var(--accent-border); color: var(--accent); }
+
+/* ===== 世界书（Lorebook）管理弹窗 ===== */
+.qin-wb-card { width: min(980px, 96vw); }
+.qin-wb-layout { display: grid; grid-template-columns: 240px minmax(0, 1fr); gap: 14px; margin-top: 10px; }
+.qin-wb-side { min-width: 0; }
+.qin-wb-main { min-width: 0; }
+.qin-wb-list { display: flex; flex-direction: column; gap: 6px; max-height: 60vh; overflow-y: auto; }
+.qin-wb-row {
+    display: flex; flex-direction: column; gap: 4px; padding: 8px 10px; cursor: pointer;
+    border: 1px solid var(--border-subtle, var(--border)); border-radius: var(--radius-md, 8px); background: var(--bg-surface, transparent);
+}
+.qin-wb-row:hover { border-color: var(--accent-border); }
+.qin-wb-row.is-active { border-color: var(--accent); background: var(--accent-soft, rgba(127, 127, 127, 0.08)); }
+.qin-wb-row-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.qin-wb-row-main strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.qin-wb-row-toggles { display: flex; gap: 12px; font-size: 12px; color: var(--text-secondary); }
+.qin-wb-entries { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+.qin-wb-entry { border: 1px solid var(--border-subtle, var(--border)); border-radius: var(--radius-md, 8px); background: var(--bg-surface, transparent); }
+.qin-wb-entry > summary { display: flex; flex-direction: column; gap: 2px; padding: 8px 10px; cursor: pointer; list-style: none; }
+.qin-wb-entry > summary::-webkit-details-marker { display: none; }
+.qin-wb-entry-title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.qin-wb-entry-body { display: flex; flex-direction: column; gap: 8px; padding: 4px 10px 12px; }
+.qin-wb-test-result { margin: 8px 0 0; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; }
+@media (max-width: 720px) {
+    .qin-wb-layout { grid-template-columns: minmax(0, 1fr); }
+    .qin-wb-list { max-height: 28vh; }
+}
+
+/* ==========================================================================
+   Motion & Waiting States（统一动效与等待态）
+   - 缓动统一 var(--ease-out) = cubic-bezier(0.16, 1, 0.3, 1)，时长 180–240ms
+   - 循环动画只改 opacity / translate / scale（流光文字改 background-position），尽量交给合成线程
+   - 视图整块重绘时 motion.js 会把这些循环动画的相位对齐，不会每次重绘都从头闪一下
+   ========================================================================== */
+@keyframes qinShimmer {
+    from { translate: -100% 0; }
+    to { translate: var(--shimmer-to, 100%) 0; }
+}
+@keyframes qinBreathe {
+    0%, 100% { opacity: 0.35; }
+    50% { opacity: 1; }
+}
+@keyframes qinOrb {
+    0%, 100% { scale: 0.78; }
+    50% { scale: 1; }
+}
+@keyframes qinShimmerText {
+    from { background-position: 100% 0; }
+    to { background-position: 0 0; }
+}
+
+/* 骨架屏：底色块 + 一道柔和流光扫过 */
+.qin-skeleton {
+    position: relative;
+    overflow: hidden;
+    background: var(--skeleton-base);
+    border-radius: var(--radius-md);
+}
+.qin-skeleton::after,
+.qin-skeleton-lines > span::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(100deg, transparent 20%, var(--shimmer-glint) 50%, transparent 80%);
+    animation: qinShimmer 1.8s var(--ease-breathe) infinite;
+}
+/* 文本骨架：三条长短不一的圆角条，用在等 LLM 首个字、加载会话列表 */
+.qin-skeleton-lines {
+    display: grid;
+    gap: 9px;
+    padding: 12px;
+}
+.qin-skeleton-lines > span {
+    position: relative;
+    overflow: hidden;
+    display: block;
+    height: 10px;
+    border-radius: 999px;
+    background: var(--skeleton-base);
+}
+.qin-skeleton-lines > span:nth-child(1) { width: 92%; }
+.qin-skeleton-lines > span:nth-child(2) { width: 78%; }
+.qin-skeleton-lines > span:nth-child(3) { width: 56%; }
+/* 剧场正文里：条高、行距贴近真实正文的行高 */
+.qin-skeleton-lines.is-prose { gap: 13px; padding: 8px 0 6px; }
+.qin-skeleton-lines.is-prose > span { height: 12px; }
+/* 流光文字：等待中的状态文案（编写分镜 / AI 执行步骤 / 出图阶段）有一道亮光缓慢扫过 */
+.qin-shimmer-text {
+    --shimmer-text-base: var(--text-secondary);
+    --shimmer-text-hi: var(--text-primary);
+    background: linear-gradient(90deg, var(--shimmer-text-base) 0%, var(--shimmer-text-base) 40%, var(--shimmer-text-hi) 50%, var(--shimmer-text-base) 60%, var(--shimmer-text-base) 100%);
+    background-size: 250% 100%;
+    -webkit-background-clip: text;
+    background-clip: text;
+    -webkit-text-fill-color: transparent;
+    animation: qinShimmerText 2.2s var(--ease-breathe) infinite;
+}
+.qin-meta-dim.qin-shimmer-text { --shimmer-text-base: var(--text-muted); --shimmer-text-hi: var(--text-secondary); }
+.qin-agent-live .qin-shimmer-text { --shimmer-text-hi: var(--accent); }
+.qin-btn-primary .qin-shimmer-text {
+    --shimmer-text-base: color-mix(in srgb, var(--btn-primary-fg) 58%, transparent);
+    --shimmer-text-hi: var(--btn-primary-fg);
+}
+
+/* 视觉导演看图审意中：按钮不按禁用态变灰，外圈呼吸光 + 文案流光，一眼看出「在想」而不是「点不了」 */
+.qin-btn.is-thinking { position: relative; cursor: progress; }
+.qin-btn.is-thinking:disabled { opacity: 1; cursor: progress; }
+.qin-btn.is-thinking::after {
+    content: '';
+    position: absolute;
+    inset: -1px;
+    border-radius: inherit;
+    box-shadow: 0 0 0 3px var(--accent-soft), 0 0 20px -4px var(--accent-border);
+    pointer-events: none;
+    animation: qinBreathe 2s var(--ease-breathe) infinite;
+}
+
+/* 可点控件统一过渡；按下 70ms 缩到 0.97，松手 210ms 弹回。
+   用独立的 scale 属性，不会和已有的 transform 定位（如 translateX(-50%) 居中）冲突 */
+:is(.qin-btn, .qin-btn-xs, .qin-icon-btn, .qin-pill-btn, .qin-chip, .qin-status-pill, .qin-queue-main, .qin-queue-mini-btn,
+    .qin-seg-ctrl button, .qin-tool-btn, .qin-nav-item, .qin-subtab, .qin-rp-dock-btn, .qin-rp-ghost-link, .qin-rp-char-item,
+    .qin-rp-chat-item, .qin-agent-sess, .qin-wb-row, .qin-theme-swatch, .qin-color-pick, .qin-ver-card, .qin-film-item,
+    .qin-check-mini, .qin-gal-check, .qin-gal-fav, .qin-play-overlay-btn, .qin-mobile-tools, .qin-wk-dd-menu button,
+    .qin-wk-tabs button, .qin-wk-revs button, .qin-wk-nodeitem, .qin-wk-node-btn, .qin-wk-dice, .qin-wk-palette-list button,
+    .qin-wk-issue, .qin-tela-drop, .qin-tela-gallery-item, .qin-tela-private-item) {
+    --press-dur: var(--dur-base);
+    transition:
+        background-color var(--dur-fast) var(--ease-out),
+        border-color var(--dur-fast) var(--ease-out),
+        color var(--dur-fast) var(--ease-out),
+        box-shadow var(--dur-base) var(--ease-out),
+        opacity var(--dur-fast) var(--ease-out),
+        scale var(--press-dur) var(--ease-out);
+    -webkit-tap-highlight-color: transparent;
+}
+/* 列表行、菜单项、大面积拖放区只给颜色反馈，不缩放 */
+:is(.qin-btn, .qin-btn-xs, .qin-icon-btn, .qin-pill-btn, .qin-chip, .qin-status-pill, .qin-queue-mini-btn, .qin-seg-ctrl button,
+    .qin-tool-btn, .qin-rp-dock-btn, .qin-theme-swatch, .qin-ver-card, .qin-film-item, .qin-check-mini, .qin-gal-check,
+    .qin-gal-fav, .qin-play-overlay-btn, .qin-mobile-tools, .qin-wk-node-btn, .qin-wk-dice, .qin-tela-gallery-item,
+    .qin-tela-private-item):active:not(:disabled) {
+    --press-dur: 70ms;
+    scale: var(--press-scale);
+}
+
+/* 原生 <dialog>（新手引导 / 云端协议 / Tela 素材库）：@starting-style 入场 */
+:is(.qin-onboarding-dialog, .qin-cloud-protocol-dialog, .qin-tela-gallery-dialog)[open] {
+    transition: opacity var(--dur-base) var(--ease-out), translate var(--dur-slow) var(--ease-out), scale var(--dur-slow) var(--ease-out);
+}
+:is(.qin-onboarding-dialog, .qin-cloud-protocol-dialog, .qin-tela-gallery-dialog)[open]::backdrop {
+    transition: opacity var(--dur-base) var(--ease-out);
+}
+/* 关闭：overlay / display 离散过渡让对话框留在顶层播完退场，再由 removeAfterExit() 移除。
+   只在支持 overlay 的浏览器启用；不支持时对话框一关闭就掉出顶层，淡出过程会闪到页面底部 */
+@supports (overlay: auto) {
+    :is(.qin-onboarding-dialog, .qin-cloud-protocol-dialog, .qin-tela-gallery-dialog) {
+        opacity: 0;
+        translate: 0 6px;
+        scale: 0.98;
+        transition: opacity var(--dur-fast) var(--ease-out), translate var(--dur-fast) var(--ease-out), scale var(--dur-fast) var(--ease-out),
+            overlay var(--dur-fast) allow-discrete, display var(--dur-fast) allow-discrete;
+    }
+    :is(.qin-onboarding-dialog, .qin-cloud-protocol-dialog, .qin-tela-gallery-dialog)[open] { opacity: 1; translate: 0 0; scale: 1; }
+    :is(.qin-onboarding-dialog, .qin-cloud-protocol-dialog, .qin-tela-gallery-dialog)::backdrop {
+        opacity: 0;
+        transition: opacity var(--dur-fast) var(--ease-out), overlay var(--dur-fast) allow-discrete, display var(--dur-fast) allow-discrete;
+    }
+    :is(.qin-onboarding-dialog, .qin-cloud-protocol-dialog, .qin-tela-gallery-dialog)[open]::backdrop { opacity: 1; }
+}
+/* @starting-style 与普通规则同specificity、按源码顺序层叠：必须写在上面的 [open] 终态规则之后，否则起点值会被终态盖掉 */
+@starting-style {
+    :is(.qin-onboarding-dialog, .qin-cloud-protocol-dialog, .qin-tela-gallery-dialog)[open] { opacity: 0; translate: 0 10px; scale: 0.97; }
+    :is(.qin-onboarding-dialog, .qin-cloud-protocol-dialog, .qin-tela-gallery-dialog)[open]::backdrop { opacity: 0; }
+}
+
+/* 等宽数字只给参数、进度、计量用；正文段落里的数字恢复比例字形，读起来更自然 */
+.qin-rp-prose, .qin-agent-bubble, .qin-onboarding-card p { font-variant-numeric: normal; }
+
+/* 系统开启「减少动态效果」：动画与过渡一律瞬时完成，流光扫光层直接隐藏（JS 侧的退场动画也会跳过） */
+@media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+        animation-duration: 0.01ms !important;
+        animation-iteration-count: 1 !important;
+        transition-duration: 0.01ms !important;
+        scroll-behavior: auto !important;
+    }
+    .qin-skeleton::after,
+    .qin-skeleton-lines > span::after,
+    .qin-progress-track::after,
+    .qin-stage-canvas.is-rendering::after,
+    .qin-tela-stage.is-rendering::after { display: none; }
+    .qin-shimmer-text { background: none; -webkit-text-fill-color: currentColor; }
+}
+
+/* Windows 高对比度：流光文字恢复系统前景色，骨架条补一圈系统描边，避免整块看不见 */
+@media (forced-colors: active) {
+    .qin-shimmer-text { background: none; -webkit-text-fill-color: currentColor; animation: none; }
+    .qin-skeleton, .qin-skeleton-lines > span { outline: 1px solid GrayText; }
+}

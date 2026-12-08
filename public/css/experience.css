@@ -1,0 +1,1417 @@
+/* ==========================================================================
+   Qin 图视工作室 —— 体验层（在 studio.css 之后加载）
+   1. 氛围背景 .qin-scene：四团缓慢漂移的光斑 + 极光光带 + 暗角 + 胶片颗粒，只动画 translate / scale
+   2. 玻璃材质 html[data-material]：主要表面半透明 + backdrop-filter 模糊提饱和
+      带 backdrop-filter / filter / opacity<1 的元素会成为「背景根」：嵌套在玻璃表面里、
+      又伸出它边界的浮层（下拉菜单等）只看得到父表面自己的内容，所以这类浮层一律用近实色
+   3. 主题切换过渡、登录页、底部导航与「更多」面板、侧栏收起、节点工坊抽屉与触控、手机细节
+   ========================================================================== */
+
+:root, [data-theme="light"] { --bg-surface-solid: #f4f4f2; --bg-surface-2-solid: #eaeae8; }
+[data-theme="dark"] { --bg-surface-solid: #1f1f1f; --bg-surface-2-solid: #262626; }
+
+.qin-sr-only {
+    position: absolute !important;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    padding: 0;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+    border: 0;
+}
+:is(button, a, summary, label) { -webkit-tap-highlight-color: transparent; }
+.qin-svg-ico.is-flip-x { scale: -1 1; }
+
+/* ---------- 1. 氛围背景 ---------- */
+.qin-scene {
+    position: fixed;
+    inset: 0;
+    z-index: 0;
+    overflow: hidden;
+    pointer-events: none;
+    contain: strict;
+    background: var(--scene-base, var(--bg-app));
+}
+.qin-scene[data-kind="aurora"] {
+    --scene-base: radial-gradient(120% 80% at 12% -8%, #16214d 0%, transparent 58%),
+        radial-gradient(90% 70% at 100% 0%, #24123c 0%, transparent 55%),
+        linear-gradient(180deg, #0a0c15 0%, #07080c 62%, #050507 100%);
+    --b1: rgba(25, 195, 176, 0.6);
+    --b2: rgba(122, 92, 255, 0.56);
+    --b3: rgba(217, 70, 143, 0.3);
+    --b4: rgba(242, 165, 69, 0.28);
+    --ribbon-1: rgba(64, 232, 190, 0.34);
+    --ribbon-2: rgba(140, 110, 255, 0.28);
+    --vignette: rgba(0, 0, 0, 0.62);
+    --grain-opacity: 0.55;
+    --grain-blend: soft-light;
+}
+.qin-scene[data-kind="mist"] {
+    --scene-base: radial-gradient(90% 70% at 88% -6%, #fff4e6 0%, transparent 60%),
+        linear-gradient(180deg, #f8f5f0 0%, #f2eee8 55%, #ebe6de 100%);
+    --b1: rgba(255, 190, 150, 0.9);
+    --b2: rgba(210, 196, 255, 0.82);
+    --b3: rgba(178, 216, 255, 0.85);
+    --b4: rgba(190, 234, 210, 0.8);
+    --ribbon-1: rgba(255, 255, 255, 0.85);
+    --ribbon-2: rgba(255, 224, 196, 0.55);
+    --vignette: rgba(110, 90, 70, 0.12);
+    --grain-opacity: 0.3;
+    --grain-blend: overlay;
+}
+/* 光斑用径向渐变自带柔边，不用 filter: blur（大面积模糊每帧都要重算）；强度滑杆乘在透明度上 */
+.qin-scene-blob {
+    position: absolute;
+    width: 64vmax;
+    aspect-ratio: 1;
+    border-radius: 50%;
+    background: radial-gradient(closest-side, var(--c), transparent 74%);
+    opacity: calc(0.72 * var(--scene-intensity, 1));
+    will-change: translate, scale;
+    animation: qinDriftA 34s var(--ease-breathe) infinite alternate;
+}
+.qin-scene-blob.is-a { --c: var(--b1); top: -24vmax; left: -18vmax; }
+.qin-scene-blob.is-b { --c: var(--b2); top: -28vmax; right: -24vmax; width: 70vmax; animation-name: qinDriftB; animation-duration: 41s; animation-delay: -9s; }
+.qin-scene-blob.is-c { --c: var(--b3); bottom: -32vmax; right: -8vmax; animation-name: qinDriftC; animation-duration: 47s; animation-delay: -21s; }
+.qin-scene-blob.is-d { --c: var(--b4); bottom: -30vmax; left: -18vmax; width: 56vmax; animation-name: qinDriftD; animation-duration: 53s; animation-delay: -33s; }
+/* 极光光带：两条拉长的椭圆光，叠一层宽条纹遮罩，像夜空里垂下来的光幕；晨雾主题里是一道横向的亮雾 */
+.qin-scene::before {
+    content: '';
+    position: absolute;
+    left: -25%;
+    right: -25%;
+    top: 2%;
+    height: 50%;
+    background: radial-gradient(48% 24% at 36% 52%, var(--ribbon-1), transparent 70%),
+        radial-gradient(40% 20% at 66% 40%, var(--ribbon-2), transparent 70%);
+    -webkit-mask-image: repeating-linear-gradient(96deg, #000 0 18px, rgba(0, 0, 0, 0.55) 30px, #000 46px);
+    mask-image: repeating-linear-gradient(96deg, #000 0 18px, rgba(0, 0, 0, 0.55) 30px, #000 46px);
+    opacity: calc(0.85 * var(--scene-intensity, 1));
+    rotate: -9deg;
+    will-change: translate, scale;
+    animation: qinRibbon 27s var(--ease-breathe) infinite alternate;
+}
+.qin-scene[data-kind="mist"]::before {
+    top: 44%;
+    height: 46%;
+    rotate: 5deg;
+    -webkit-mask-image: none;
+    mask-image: none;
+    animation-duration: 38s;
+}
+/* 暗角：四周压暗一点，视线自然落在中间的面板上 */
+.qin-scene::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background: radial-gradient(130% 100% at 50% 32%, transparent 52%, var(--vignette) 100%);
+}
+/* 胶片颗粒：静态噪点图，叠加模式只影响背景层自己（.qin-scene 是独立层叠上下文） */
+.qin-scene-grain {
+    position: absolute;
+    inset: 0;
+    display: none;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='220' height='220'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.82' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+    background-size: 220px 220px;
+    opacity: var(--grain-opacity, 0.4);
+    mix-blend-mode: var(--grain-blend, soft-light);
+}
+html.qin-has-grain .qin-scene-grain,
+.qin-auth-gate .qin-scene-grain { display: block; }
+
+@keyframes qinDriftA { to { translate: 22vmax 14vmax; scale: 1.18; } }
+@keyframes qinDriftB { from { scale: 1.05; } to { translate: -18vmax 20vmax; scale: 0.86; } }
+@keyframes qinDriftC { from { scale: 0.95; } to { translate: -24vmax -16vmax; scale: 1.16; } }
+@keyframes qinDriftD { to { translate: 20vmax -18vmax; scale: 0.9; } }
+@keyframes qinRibbon {
+    0% { translate: -5% 0; scale: 1 0.82; }
+    50% { translate: 2% 4%; scale: 1.08 1.12; }
+    100% { translate: 6% -2%; scale: 0.95 0.9; }
+}
+/* 「流动」关掉，或被登录页 / 弹窗整个盖住时暂停：背后看不见的动画不该占 GPU */
+html.qin-scene-still .qin-scene-blob,
+html.qin-scene-still .qin-scene::before,
+body:has(> .qin-auth-gate, > .qin-modal-backdrop, dialog[open]) > .qin-scene .qin-scene-blob,
+body:has(> .qin-auth-gate, > .qin-modal-backdrop, dialog[open]) > .qin-scene::before { animation-play-state: paused; }
+
+/* ---------- 2. 玻璃材质 ---------- */
+html.qin-has-scene body,
+html.qin-has-scene .qin-app-shell,
+html.qin-has-scene .qin-rp-shell,
+html.qin-has-scene .qin-rp-shell.is-immersive { background: transparent; }
+/* 沉浸剧场铺满全屏、盖在侧栏上方：背景透明时把侧栏和顶栏藏起来，免得从底下透出来 */
+html:is(.qin-has-scene, .qin-has-wallpaper):has(.qin-rp-shell.is-immersive) :is(.qin-sidebar, .qin-topbar, .qin-tabbar) { visibility: hidden; }
+
+html[data-material] { --glass-sat: 1.6; }
+html[data-material][data-theme="dark"] {
+    --glass-edge: rgba(255, 255, 255, 0.085);
+    --edge-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.07);
+    --glass-sheen: linear-gradient(180deg, rgba(255, 255, 255, 0.04), rgba(255, 255, 255, 0) 120px);
+    --glass-input: rgba(0, 0, 0, 0.22);
+    --glass-input-hover: rgba(0, 0, 0, 0.3);
+    /* 浮在内容上的菜单 / 搜索框用实色：哪怕 5% 透明，底下的节点文字和按钮也会透出来 */
+    --glass-solid: var(--bg-surface-solid);
+    --control-bg: rgba(255, 255, 255, 0.05);
+    --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.3), 0 8px 24px rgba(0, 0, 0, 0.22);
+}
+html[data-material][data-theme="light"] {
+    --glass-edge: rgba(255, 255, 255, 0.72);
+    --edge-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.8);
+    --glass-sheen: linear-gradient(180deg, rgba(255, 255, 255, 0.35), rgba(255, 255, 255, 0) 120px);
+    --glass-input: rgba(255, 255, 255, 0.55);
+    --glass-input-hover: rgba(255, 255, 255, 0.75);
+    /* 浮在内容上的菜单 / 搜索框用实色：哪怕 5% 透明，底下的节点文字和按钮也会透出来 */
+    --glass-solid: var(--bg-surface-solid);
+    --control-bg: rgba(255, 255, 255, 0.55);
+    --control-bg-hover: rgba(255, 255, 255, 0.85);
+    /* 浅色玻璃用暖棕调的阴影，比纯黑阴影更像纸和瓷 */
+    --shadow-xs: 0 1px 2px rgba(80, 56, 32, 0.05);
+    --shadow-sm: 0 1px 2px rgba(80, 56, 32, 0.05), 0 8px 24px rgba(80, 56, 32, 0.07);
+    --shadow-md: 0 2px 4px rgba(80, 56, 32, 0.05), 0 10px 28px rgba(80, 56, 32, 0.1), 0 24px 56px rgba(80, 56, 32, 0.08);
+    --shadow-lg: 0 2px 6px rgba(80, 56, 32, 0.05), 0 16px 40px rgba(80, 56, 32, 0.14), 0 40px 90px rgba(80, 56, 32, 0.14);
+}
+/* 只给「顶层」表面加模糊：它们之间不嵌套，背后看到的就是氛围背景本身 */
+html[data-material="glass"] :is(.qin-sidebar, .qin-topbar, .qin-tabbar, .qin-more-sheet, .qin-panel, .qin-wk-toolbar,
+    .qin-wk-left, .qin-wk-right, .qin-wk-center, .qin-dir-col, .qin-dir-toolbar, .qin-rp-dock, .qin-rp-float-drawer,
+    .qin-rp-popover, .qin-rp-slim-composer, .qin-queue-drawer, .qin-wk-menu-pop) {
+    -webkit-backdrop-filter: blur(var(--glass-blur, 24px)) saturate(var(--glass-sat));
+    backdrop-filter: blur(var(--glass-blur, 24px)) saturate(var(--glass-sat));
+}
+html[data-material] :is(.qin-panel, .qin-wk-toolbar, .qin-wk-left, .qin-wk-right, .qin-wk-center, .qin-dir-col, .qin-dir-toolbar,
+    .qin-rp-dock, .qin-rp-float-drawer, .qin-rp-popover, .qin-rp-slim-composer, .qin-queue-drawer, .qin-wk-menu-pop, .qin-more-sheet) {
+    border-color: var(--glass-edge);
+    background-image: var(--glass-sheen);
+}
+html[data-material] .qin-rp-slim-composer:focus-within { border-color: var(--accent); }
+html[data-material] :is(.qin-input, .qin-select, .qin-textarea) { background-color: var(--glass-input); }
+html[data-material] :is(.qin-input, .qin-select, .qin-textarea):hover:not(:focus):not(:disabled) { background-color: var(--glass-input-hover); }
+html[data-material] :is(.qin-select option, .qin-select optgroup) { background: var(--bg-surface-solid); color: var(--text-primary); }
+/* 伸出父级玻璃表面的浮层：看不到外面的画面，改用近实色保证可读 */
+html[data-material] :is(.qin-wk-dd-menu, .qin-wk-palette, .qin-topbar-actions) { background: var(--glass-solid); }
+/* 弹窗：遮罩负责把整页磨砂，卡片本身用近实色（遮罩带 backdrop-filter，是卡片的背景根） */
+html[data-material] .qin-modal-backdrop {
+    background: rgba(5, 6, 10, 0.46);
+    -webkit-backdrop-filter: blur(16px) saturate(1.3);
+    backdrop-filter: blur(16px) saturate(1.3);
+}
+html[data-material][data-theme="light"] .qin-modal-backdrop { background: rgba(236, 231, 224, 0.42); }
+html[data-material] :is(.qin-dialog-card, .qin-compare-shell, .qin-lightbox-shell) {
+    background-color: color-mix(in srgb, var(--bg-surface-solid) 90%, transparent);
+    background-image: var(--glass-sheen);
+    border-color: var(--glass-edge);
+}
+html[data-material] :is(.qin-onboarding-dialog, .qin-cloud-protocol-dialog, .qin-tela-gallery-dialog) {
+    background-color: color-mix(in srgb, var(--bg-surface-solid) 90%, transparent);
+    -webkit-backdrop-filter: blur(24px) saturate(1.4);
+    backdrop-filter: blur(24px) saturate(1.4);
+}
+/* AI 面板嵌在玻璃侧栏里：自己不再叠一层底色 */
+html[data-material] .qin-agent-panel { background: transparent; }
+/* 节点画布半透明露出氛围；节点卡片用实色（可能有几十个，不做模糊，参数也更好读） */
+html[data-material] .qin-wk-viewport { background-color: color-mix(in srgb, var(--bg-stage) 46%, transparent); }
+html[data-material] .qin-wk-node { background-color: var(--bg-surface-solid); }
+html[data-material] .qin-wk-port.is-in:not(.is-linked) { background: var(--bg-surface-solid); }
+
+/* ---------- 3. 主题切换：深浅切换从按钮处圆形铺开，主题工坊里换主题整页柔和交叉淡入 ---------- */
+::view-transition-old(root),
+::view-transition-new(root) {
+    animation-duration: 360ms;
+    animation-timing-function: var(--ease-out);
+}
+html.qin-vt-reveal::view-transition-old(root) { animation: none; mix-blend-mode: normal; }
+html.qin-vt-reveal::view-transition-new(root) {
+    mix-blend-mode: normal;
+    animation: qinThemeReveal 680ms var(--ease-out) both;
+}
+@keyframes qinThemeReveal {
+    from { clip-path: circle(0 at var(--vt-x, 50%) var(--vt-y, 50%)); }
+    to { clip-path: circle(150vmax at var(--vt-x, 50%) var(--vt-y, 50%)); }
+}
+
+/* ---------- 4. 登录页 ---------- */
+.qin-auth-gate {
+    display: grid;
+    place-items: center;
+    padding: max(24px, env(safe-area-inset-top, 0px)) 18px max(24px, env(safe-area-inset-bottom, 0px));
+    overflow-y: auto;
+    color: var(--text-primary);
+}
+[data-theme="dark"] .qin-auth-gate {
+    --auth-glass: rgba(19, 21, 29, 0.5);
+    --auth-edge: rgba(255, 255, 255, 0.1);
+    --auth-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 30px 80px rgba(0, 0, 0, 0.55), 0 8px 24px rgba(0, 0, 0, 0.32);
+    --auth-field: rgba(0, 0, 0, 0.26);
+    --auth-field-hover: rgba(0, 0, 0, 0.34);
+    --auth-field-edge: rgba(255, 255, 255, 0.09);
+    --auth-thumb: rgba(255, 255, 255, 0.1);
+    --auth-mark: linear-gradient(145deg, rgba(255, 255, 255, 0.12), rgba(255, 255, 255, 0.02));
+}
+[data-theme="light"] .qin-auth-gate {
+    --auth-glass: rgba(255, 255, 255, 0.5);
+    --auth-edge: rgba(255, 255, 255, 0.78);
+    --auth-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9), 0 30px 80px rgba(90, 62, 34, 0.16), 0 8px 24px rgba(90, 62, 34, 0.08);
+    --auth-field: rgba(255, 255, 255, 0.58);
+    --auth-field-hover: rgba(255, 255, 255, 0.78);
+    --auth-field-edge: rgba(70, 50, 30, 0.12);
+    --auth-thumb: rgba(255, 255, 255, 0.92);
+    --auth-mark: linear-gradient(145deg, rgba(255, 255, 255, 0.95), rgba(255, 255, 255, 0.5));
+}
+.qin-auth-card {
+    position: relative;
+    z-index: 1;
+    width: min(400px, 100%);
+    padding: 30px 28px 22px;
+    border-radius: 26px;
+    background: var(--auth-glass);
+    border: 1px solid var(--auth-edge);
+    box-shadow: var(--auth-shadow);
+    -webkit-backdrop-filter: blur(28px) saturate(1.7);
+    backdrop-filter: blur(28px) saturate(1.7);
+    animation: qinAuthIn 760ms var(--ease-out) both;
+}
+.qin-auth-card > :not(.qin-auth-ring) { position: relative; z-index: 1; }
+/* 指针跟随：卡片里一团淡淡的强调色光 + 描边上一段跟着光标走的高光 */
+.qin-auth-card::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    background: radial-gradient(380px circle at var(--mx, 50%) var(--my, -20%), color-mix(in srgb, var(--accent) 12%, transparent), transparent 65%);
+    opacity: 0;
+    transition: opacity 400ms var(--ease-out);
+    pointer-events: none;
+}
+.qin-auth-ring {
+    position: absolute;
+    inset: -1px;
+    border-radius: inherit;
+    padding: 1px;
+    background: radial-gradient(240px circle at var(--mx, 50%) var(--my, 0%), color-mix(in srgb, var(--accent) 90%, #fff), transparent 72%);
+    -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+    -webkit-mask-composite: xor;
+    mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+    opacity: 0.45;
+    transition: opacity 400ms var(--ease-out);
+    pointer-events: none;
+}
+@media (hover: hover) {
+    .qin-auth-gate:hover .qin-auth-card::before,
+    .qin-auth-gate:hover .qin-auth-ring { opacity: 1; }
+}
+@keyframes qinAuthIn { from { opacity: 0; translate: 0 18px; scale: 0.965; } }
+.qin-auth-brand { display: flex; flex-direction: column; align-items: center; gap: 4px; margin-bottom: 22px; text-align: center; }
+.qin-auth-mark {
+    display: grid;
+    place-items: center;
+    width: 62px;
+    height: 62px;
+    margin-bottom: 12px;
+    border-radius: 19px;
+    color: var(--text-primary);
+    background: var(--auth-mark);
+    border: 1px solid var(--auth-edge);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 12px 30px rgba(0, 0, 0, 0.22);
+}
+/* 取景框四角从外向内「对焦」，随后对焦点弹出，之后每隔几秒泛起一圈涟漪 */
+.qin-auth-mark svg { width: 34px; height: 34px; overflow: visible; }
+.qin-auth-mark .is-corner { transform-box: fill-box; animation: qinFocusIn 900ms var(--ease-out) both; }
+.qin-auth-mark .is-tl { --fx: -5px; --fy: -5px; }
+.qin-auth-mark .is-tr { --fx: 5px; --fy: -5px; }
+.qin-auth-mark .is-br { --fx: 5px; --fy: 5px; }
+.qin-auth-mark .is-bl { --fx: -5px; --fy: 5px; }
+.qin-auth-mark .is-dot { fill: var(--accent); transform-box: fill-box; transform-origin: center; animation: qinDotPop 640ms 560ms cubic-bezier(0.34, 1.56, 0.64, 1) both; }
+.qin-auth-mark .is-halo { fill: none; stroke: var(--accent); stroke-width: 1.4; transform-box: fill-box; transform-origin: center; opacity: 0; animation: qinHalo 3.4s 1.3s ease-out infinite; }
+@keyframes qinFocusIn { from { translate: var(--fx) var(--fy); opacity: 0; } }
+@keyframes qinDotPop { from { scale: 0; } }
+@keyframes qinHalo { 0% { scale: 1; opacity: 0.6; } 70%, 100% { scale: 3.4; opacity: 0; } }
+.qin-auth-brand h1 { margin: 0; font-size: 21px; font-weight: 600; letter-spacing: 0.02em; color: var(--text-primary); }
+.qin-auth-brand p { margin: 0; font-size: 13px; color: var(--text-secondary); }
+/* 登录 / 注册切换：滑块在两格之间滑动（嵌套圆角：外 13 = 内 10 + 3 内边距） */
+.qin-auth-seg {
+    position: relative;
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    padding: 3px;
+    margin-bottom: 18px;
+    border-radius: 13px;
+    background: var(--auth-field);
+    border: 1px solid var(--auth-field-edge);
+}
+.qin-auth-seg::before {
+    content: '';
+    position: absolute;
+    top: 3px;
+    bottom: 3px;
+    left: 3px;
+    width: calc(50% - 3px);
+    border-radius: 10px;
+    background: var(--auth-thumb);
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12), 0 4px 12px rgba(0, 0, 0, 0.08);
+    transition: translate 380ms cubic-bezier(0.34, 1.3, 0.64, 1);
+}
+.qin-auth-gate[data-mode="register"] .qin-auth-seg::before { translate: 100% 0; }
+.qin-auth-seg button {
+    position: relative;
+    height: 34px;
+    border: 0;
+    border-radius: 10px;
+    background: transparent;
+    color: var(--text-secondary);
+    font: inherit;
+    font-size: 13px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: color 200ms var(--ease-out);
+}
+.qin-auth-seg button[aria-pressed="true"] { color: var(--text-primary); }
+.qin-auth-form { display: flex; flex-direction: column; gap: 14px; }
+.qin-auth-field { display: flex; flex-direction: column; gap: 7px; margin: 0; }
+.qin-auth-label {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    min-height: 18px;
+    font-size: 12.5px;
+    font-weight: 500;
+    color: var(--text-secondary);
+}
+.qin-auth-label > span:not(.qin-auth-caps) { font-weight: 400; color: var(--text-muted); }
+.qin-auth-control {
+    position: relative;
+    display: flex;
+    align-items: center;
+    height: 46px;
+    border-radius: 13px;
+    background: var(--auth-field);
+    border: 1px solid var(--auth-field-edge);
+    transition: border-color 180ms var(--ease-out), box-shadow 240ms var(--ease-out), background-color 180ms var(--ease-out);
+}
+.qin-auth-control:hover { background: var(--auth-field-hover); }
+.qin-auth-control:focus-within { border-color: var(--accent); box-shadow: 0 0 0 4px var(--accent-soft); }
+.qin-auth-control > .qin-svg-ico { position: absolute; left: 14px; color: var(--text-muted); pointer-events: none; transition: color 180ms var(--ease-out); }
+.qin-auth-control:focus-within > .qin-svg-ico { color: var(--accent); }
+.qin-auth-control input {
+    flex: 1;
+    min-width: 0;
+    height: 100%;
+    padding: 0 14px 0 42px;
+    border: 0;
+    border-radius: inherit;
+    outline: 0;
+    background: transparent;
+    color: var(--text-primary);
+    font: inherit;
+    font-size: 16px;
+}
+.qin-auth-control input::placeholder { color: var(--text-muted); }
+/* 浏览器自动填充默认会刷一层黄 / 蓝底：拖住背景色过渡，保持玻璃底 */
+.qin-auth-control input:-webkit-autofill { -webkit-text-fill-color: var(--text-primary); caret-color: var(--text-primary); transition: background-color 600000s 0s; }
+.qin-auth-control.has-eye input { padding-right: 48px; }
+.qin-auth-eye {
+    position: absolute;
+    right: 5px;
+    display: grid;
+    place-items: center;
+    width: 36px;
+    height: 36px;
+    border: 0;
+    border-radius: 8px;
+    background: transparent;
+    color: var(--text-muted);
+    cursor: pointer;
+    transition: color 160ms var(--ease-out), background-color 160ms var(--ease-out);
+}
+.qin-auth-eye:hover { color: var(--text-primary); background: var(--bg-hover); }
+.qin-auth-field.is-invalid .qin-auth-control { border-color: var(--danger); box-shadow: 0 0 0 4px var(--danger-soft); }
+.qin-auth-field.is-invalid .qin-auth-control > .qin-svg-ico { color: var(--danger); }
+.qin-auth-caps {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 11.5px;
+    font-weight: 500;
+    color: var(--warn);
+    opacity: 0;
+    translate: 0 3px;
+    transition: opacity 180ms var(--ease-out), translate 240ms var(--ease-out);
+}
+.qin-auth-caps.is-on { opacity: 1; translate: 0 0; }
+/* 昵称栏 / 错误提示：grid 行高 0fr → 1fr 展开，负 margin 抵消表单的 14px 间距，收起时不留空隙 */
+.qin-auth-collapse, .qin-auth-error {
+    display: grid;
+    grid-template-rows: 0fr;
+    margin-top: -14px;
+    opacity: 0;
+    transition: grid-template-rows 300ms var(--ease-out), margin-top 300ms var(--ease-out), opacity 220ms var(--ease-out);
+}
+.qin-auth-collapse > div, .qin-auth-error > div { min-height: 0; overflow: hidden; }
+/* 给聚焦光圈留出 5px，不被 overflow 裁掉 */
+.qin-auth-collapse > div { margin: -5px; padding: 5px; }
+.qin-auth-gate[data-mode="register"] .qin-auth-collapse,
+.qin-auth-error.is-shown { grid-template-rows: 1fr; margin-top: 0; opacity: 1; }
+.qin-auth-error p {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    margin: 0;
+    padding: 10px 12px;
+    border-radius: 12px;
+    background: var(--danger-soft);
+    border: 1px solid var(--danger-border);
+    color: var(--danger);
+    font-size: 13px;
+    line-height: 1.5;
+}
+.qin-auth-error p .qin-svg-ico { flex-shrink: 0; margin-top: 2px; }
+.qin-auth-submit {
+    position: relative;
+    overflow: hidden;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    height: 48px;
+    margin-top: 4px;
+    border: 0;
+    border-radius: 14px;
+    background: var(--btn-primary-bg);
+    color: var(--btn-primary-fg);
+    font: inherit;
+    font-size: 15px;
+    font-weight: 600;
+    letter-spacing: 0.02em;
+    cursor: pointer;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.2), 0 10px 26px rgba(0, 0, 0, 0.26);
+    transition: scale var(--dur-base) var(--ease-out), background-color 260ms var(--ease-out), color 260ms var(--ease-out);
+}
+/* 悬停时一道高光从左扫到右 */
+.qin-auth-submit::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(105deg, transparent 35%, rgba(255, 255, 255, 0.26) 50%, transparent 65%);
+    translate: -110% 0;
+    transition: translate 800ms var(--ease-out);
+    pointer-events: none;
+}
+@media (hover: hover) {
+    .qin-auth-submit:hover::after { translate: 110% 0; }
+    .qin-auth-submit:hover .qin-auth-arrow { translate: 3px 0; }
+}
+.qin-auth-submit:active { scale: var(--press-scale); }
+.qin-auth-submit:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.qin-auth-arrow { transition: translate 260ms var(--ease-out); }
+.qin-auth-spinner, .qin-auth-done { display: none; }
+.qin-auth-spinner {
+    width: 16px;
+    height: 16px;
+    border-radius: 50%;
+    border: 2px solid currentColor;
+    border-right-color: transparent;
+    animation: qinSpin 700ms linear infinite;
+}
+.qin-auth-submit[aria-busy="true"] { cursor: progress; }
+.qin-auth-submit[aria-busy="true"] .qin-auth-spinner { display: inline-block; }
+.qin-auth-submit:is([aria-busy="true"], .is-success) .qin-auth-arrow { display: none; }
+.qin-auth-submit.is-success { background: var(--ok); color: var(--btn-primary-fg); }
+.qin-auth-submit.is-success .qin-auth-done { display: inline-block; animation: qinDotPop 420ms cubic-bezier(0.34, 1.56, 0.64, 1) both; }
+.qin-auth-foot { margin: 18px 0 0; text-align: center; font-size: 11.5px; color: var(--text-muted); }
+@media (max-width: 480px) {
+    .qin-auth-card { padding: 26px 20px 18px; border-radius: 24px; }
+}
+
+/* ---------- 5. 外壳：侧栏收起成图标栏 / 选中项滑块 / 底部导航 / 「更多」面板 ---------- */
+.qin-sidebar { overflow: hidden; transition: width 280ms var(--ease-out); }
+.qin-sidebar :is(.qin-brand, .qin-nav-item, .qin-nav-group-label) { white-space: nowrap; }
+.qin-brand { transition: padding 280ms var(--ease-out); }
+.qin-nav-item {
+    transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out), padding 280ms var(--ease-out);
+}
+.qin-sidebar :is(.qin-brand-text, .qin-nav-label, .qin-nav-badge, .qin-brand-sub) { transition: opacity 200ms var(--ease-out); }
+.qin-sidebar.is-rail { width: 64px; }
+.qin-sidebar.is-rail .qin-brand { padding-left: 22px; }
+.qin-sidebar.is-rail .qin-nav-item { padding-left: 16px; }
+.qin-sidebar.is-rail .qin-nav-group-label { padding-inline: 0; text-align: center; }
+.qin-sidebar.is-rail :is(.qin-brand-text, .qin-nav-label, .qin-nav-badge, .qin-brand-sub) { opacity: 0; pointer-events: none; }
+.qin-sidebar-footer { flex-direction: row; align-items: center; gap: 6px; min-height: 38px; transition: padding 280ms var(--ease-out); }
+.qin-sidebar.is-rail .qin-sidebar-footer { padding-inline: 17px; }
+.qin-sidebar.is-rail-forced .qin-sidebar-toggle { display: none; }
+.qin-sidebar-toggle {
+    flex-shrink: 0;
+    display: grid;
+    place-items: center;
+    width: 30px;
+    height: 30px;
+    padding: 0;
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--text-muted);
+    cursor: pointer;
+    transition: color var(--dur-fast) var(--ease-out), background-color var(--dur-fast) var(--ease-out), scale var(--dur-base) var(--ease-out);
+}
+.qin-sidebar-toggle:hover { color: var(--text-primary); background: var(--bg-hover); }
+.qin-sidebar-toggle:active { scale: var(--press-scale); }
+.qin-sidebar-toggle[aria-pressed="true"] .qin-svg-ico { scale: -1 1; }
+/* 选中底色是一个独立滑块：切页时从上一项滑到下一项（带一点点回弹），不是原地闪现 */
+.qin-sidebar-nav { position: relative; }
+.qin-nav-list { display: flex; flex-direction: column; }
+.qin-nav-thumb {
+    position: absolute;
+    top: 0;
+    left: 8px;
+    right: 8px;
+    height: 32px;
+    border-radius: var(--radius-sm);
+    background: var(--bg-hover);
+    opacity: 0;
+    pointer-events: none;
+}
+.qin-nav-thumb::before {
+    content: '';
+    position: absolute;
+    left: 0;
+    top: 8px;
+    bottom: 8px;
+    width: 3px;
+    border-radius: 999px;
+    background: var(--accent);
+}
+.qin-nav-thumb.is-placed {
+    opacity: 1;
+    transition: translate 420ms cubic-bezier(0.34, 1.26, 0.64, 1), height 300ms var(--ease-out), opacity 200ms var(--ease-out);
+}
+html[data-material] .qin-nav-thumb {
+    background: linear-gradient(90deg, color-mix(in srgb, var(--accent) 16%, transparent), color-mix(in srgb, var(--accent) 4%, transparent));
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 16%, transparent);
+}
+.qin-sidebar-nav.has-thumb .qin-nav-item.is-active { background: transparent; }
+.qin-sidebar-nav.has-thumb .qin-nav-item.is-active::before { display: none; }
+
+.qin-tabbar, .qin-topbar-logo { display: none; }
+.qin-sheet-layer {
+    position: fixed;
+    inset: 0;
+    z-index: 90;
+    display: flex;
+    align-items: flex-end;
+    justify-content: center;
+}
+.qin-sheet-scrim { position: absolute; inset: 0; background: rgba(0, 0, 0, 0.42); }
+[data-theme="light"] .qin-sheet-scrim { background: rgba(50, 36, 22, 0.22); }
+.qin-more-sheet {
+    position: relative;
+    width: min(560px, 100%);
+    max-height: min(80dvh, 640px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: 0 16px calc(18px + env(safe-area-inset-bottom, 0px));
+    border-radius: 26px 26px 0 0;
+    background: var(--bg-surface);
+    border: 1px solid var(--hairline-strong);
+    border-bottom: 0;
+    box-shadow: var(--edge-highlight), 0 -18px 60px rgba(0, 0, 0, 0.3);
+    /* 拖到一半松手时弹回原位 */
+    transition: translate 300ms var(--ease-out);
+}
+/* 把手区域 26px 高，按住往下拖可以关掉面板 */
+.qin-sheet-grabber { display: flex; align-items: center; justify-content: center; height: 26px; margin: 0 -16px; cursor: grab; touch-action: none; }
+.qin-sheet-grabber::before { content: ''; width: 40px; height: 5px; border-radius: 99px; background: var(--hairline-hover); }
+.qin-more-sheet h4 { margin: 10px 4px 8px; font-size: 12px; font-weight: 600; letter-spacing: 0.04em; color: var(--text-muted); }
+.qin-more-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+.qin-more-tile {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 7px;
+    min-width: 0;
+    padding: 12px 4px 10px;
+    border: 1px solid transparent;
+    border-radius: 16px;
+    background: var(--fill-soft);
+    color: var(--text-primary);
+    font: inherit;
+    font-size: 12px;
+    line-height: 1.3;
+    text-align: center;
+    cursor: pointer;
+    transition: background-color 180ms var(--ease-out), border-color 180ms var(--ease-out), scale var(--dur-base) var(--ease-out);
+}
+.qin-more-tile:active { scale: var(--press-scale); }
+.qin-more-tile > span:last-child { max-width: 100%; overflow-wrap: anywhere; }
+.qin-more-tile-ico {
+    display: grid;
+    place-items: center;
+    width: 44px;
+    height: 44px;
+    border-radius: 14px;
+    background: var(--control-bg);
+    border: 1px solid var(--hairline-strong);
+    box-shadow: var(--edge-highlight), var(--shadow-xs);
+    color: var(--text-secondary);
+}
+.qin-more-tile.is-active { background: var(--accent-soft); border-color: var(--accent-border); }
+.qin-more-tile.is-active .qin-more-tile-ico { color: var(--accent); }
+.qin-more-foot { margin-top: 18px; text-align: center; font-family: var(--font-mono); font-size: 11px; color: var(--text-muted); }
+
+@media (max-width: 780px) {
+    .qin-tabbar {
+        position: relative;
+        z-index: 46;
+        display: grid;
+        grid-template-columns: repeat(5, minmax(0, 1fr));
+        flex-shrink: 0;
+        height: calc(60px + env(safe-area-inset-bottom, 0px));
+        padding: 0 max(4px, env(safe-area-inset-right, 0px)) env(safe-area-inset-bottom, 0px) max(4px, env(safe-area-inset-left, 0px));
+        background: var(--bg-topbar);
+        border-top: 1px solid var(--border-subtle);
+    }
+    .qin-tab {
+        position: relative;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 2px;
+        min-width: 0;
+        height: 60px;
+        padding: 0 2px;
+        border: 0;
+        background: transparent;
+        color: var(--text-secondary);
+        font: inherit;
+        font-size: 11px;
+        font-weight: 500;
+        cursor: pointer;
+        transition: color 200ms var(--ease-out);
+    }
+    .qin-tab-ico { display: grid; place-items: center; width: 56px; height: 30px; border-radius: 999px; }
+    .qin-tab-ico .qin-svg-ico { transition: scale var(--dur-base) var(--ease-out), color 200ms var(--ease-out); }
+    .qin-tab:active .qin-tab-ico .qin-svg-ico { scale: 0.86; }
+    .qin-tab-label { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .qin-tab.is-active { color: var(--text-primary); }
+    .qin-tab.is-active .qin-svg-ico { color: var(--accent); }
+    .qin-tabbar-thumb {
+        position: absolute;
+        top: 0;
+        left: 0;
+        width: 56px;
+        height: 30px;
+        border-radius: 999px;
+        background: var(--accent-soft);
+        box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 22%, transparent);
+        opacity: 0;
+        pointer-events: none;
+    }
+    .qin-tabbar-thumb.is-placed {
+        opacity: 1;
+        transition: translate 440ms cubic-bezier(0.34, 1.32, 0.64, 1), width 300ms var(--ease-out), opacity 200ms var(--ease-out);
+    }
+    html[data-material] .qin-tabbar-thumb {
+        box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 26%, transparent), 0 0 22px color-mix(in srgb, var(--accent) 26%, transparent);
+    }
+    /* 顶栏：页面标题取代原来的下拉选择框，「工具」变成图标按钮 */
+    .qin-topbar-breadcrumb {
+        display: block;
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        font-size: 17px;
+        font-weight: 600;
+        letter-spacing: 0.01em;
+    }
+    .qin-topbar-logo { display: grid; place-items: center; flex-shrink: 0; width: 28px; height: 28px; }
+    .qin-topbar-left { gap: 8px; }
+    .qin-mobile-tools {
+        display: grid;
+        place-items: center;
+        flex-shrink: 0;
+        width: 40px;
+        min-width: 40px;
+        padding: 0;
+        border-radius: 12px;
+        transition: color var(--dur-fast) var(--ease-out), background-color var(--dur-fast) var(--ease-out), scale var(--dur-base) var(--ease-out);
+    }
+    .qin-mobile-tools:active { scale: var(--press-scale); }
+    .qin-mobile-tools[aria-expanded="true"] { color: var(--accent); background: var(--accent-soft); }
+    /* 底部导航占了 60px：队列抽屉抬到它上面 */
+    .qin-queue-drawer { bottom: calc(66px + env(safe-area-inset-bottom, 0px)); }
+    /* 通知从顶部落下：屏幕下半部是导航、底部抽屉、节点搜索和输入框，放在下面会挡住手指正要点的东西 */
+    .qin-toast-stack {
+        top: calc(8px + env(safe-area-inset-top, 0px));
+        bottom: auto;
+        left: 12px;
+        right: 12px;
+        max-width: none;
+    }
+    @starting-style {
+        .qin-toast-stack .qin-toast { translate: 0 -10px; }
+    }
+    /* 分段控件（素材筛选等）放不下时在卡片里横向滑动，不再顶出卡片边缘 */
+    .qin-seg-ctrl { max-width: 100%; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none; }
+    .qin-seg-ctrl::-webkit-scrollbar { display: none; }
+    .qin-seg-ctrl > * { flex-shrink: 0; white-space: nowrap; }
+    .qin-search-input { max-width: none; flex: 1 1 200px; }
+}
+/* 手机上打字时软键盘已经占了半屏：收起底部导航；输入框字号 ≥16px，iOS 聚焦时才不会自动放大页面 */
+@media (max-width: 780px) and (pointer: coarse) {
+    html.qin-typing .qin-tabbar { display: none; }
+    .qin-input, .qin-select, .qin-textarea { font-size: 16px; }
+}
+
+/* ---------- 6. 节点工坊：两侧面板可收起，窄屏变抽屉 / 底部面板，触控接线 ---------- */
+.qin-wk-shell { position: relative; }
+.qin-wk-body { position: relative; display: flex; gap: 8px; }
+.qin-wk-left { flex: 0 0 236px; }
+.qin-wk-right { flex: 0 0 370px; }
+.qin-wk-center { flex: 1 1 0; min-width: 0; position: relative; }
+.qin-wk-panel-body { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.qin-wk-sheet-grab, .qin-wk-scrim { display: none; }
+@media (max-width: 1280px) {
+    .qin-wk-left { flex-basis: 210px; }
+    .qin-wk-right { flex-basis: 330px; }
+}
+/* 工具栏：左边是面板开关 + 名称 + 编辑操作，右边固定是连接 / 校验 / 运行，窄了只折叠左边 */
+.qin-wk-toolbar { flex-wrap: nowrap; padding: 6px 8px; }
+.qin-wk-tb-main { display: flex; align-items: center; gap: 8px; flex: 1 1 auto; min-width: 0; }
+.qin-wk-tb-tools { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }
+.qin-wk-tb-run { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+.qin-wk-tb-url { display: flex; align-items: center; gap: 4px; }
+.qin-wk-tb-url .qin-select { max-width: 230px; height: 30px; }
+.qin-wk-tb-more { display: none; }
+.qin-wk-tb-toggle {
+    display: grid;
+    place-items: center;
+    flex-shrink: 0;
+    width: 30px;
+    height: 30px;
+    padding: 0;
+    border: 1px solid var(--hairline-strong);
+    border-radius: var(--radius-sm);
+    background: var(--control-bg);
+    color: var(--text-secondary);
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: color var(--dur-fast) var(--ease-out), background-color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out), scale var(--dur-base) var(--ease-out);
+}
+.qin-wk-tb-toggle:hover { color: var(--text-primary); border-color: var(--hairline-hover); }
+.qin-wk-tb-toggle:active { scale: var(--press-scale); }
+.qin-wk-tb-toggle[aria-pressed="true"], .qin-wk-tb-toggle[aria-expanded="true"] { color: var(--accent); background: var(--accent-soft); border-color: var(--accent-border); }
+
+/* 宽屏：面板收起时宽度过渡到 0，内容保持原宽度被裁掉（不会挤成一条） */
+@media (min-width: 901px) {
+    .qin-wk-left, .qin-wk-right {
+        transition: flex-basis 300ms var(--ease-out), margin 300ms var(--ease-out), opacity 220ms var(--ease-out), border-color 220ms var(--ease-out), box-shadow 220ms var(--ease-out);
+    }
+    .qin-wk-left > * { min-width: 200px; }
+    .qin-wk-right > * { min-width: 310px; }
+    .qin-wk-shell.is-left-collapsed .qin-wk-left,
+    .qin-wk-shell.is-right-collapsed .qin-wk-right {
+        flex-basis: 0;
+        opacity: 0;
+        border-color: transparent;
+        box-shadow: none;
+        pointer-events: none;
+    }
+    .qin-wk-shell.is-left-collapsed .qin-wk-left { margin-right: -8px; }
+    .qin-wk-shell.is-right-collapsed .qin-wk-right { margin-left: -8px; }
+}
+
+/* 平板及以下：画布占满，两侧面板变成从边缘滑出的抽屉，盖在画布上 */
+@media (max-width: 900px) {
+    .qin-wk-body { gap: 0; }
+    .qin-wk-left, .qin-wk-right {
+        position: absolute;
+        top: 0;
+        bottom: 0;
+        z-index: 26;
+        visibility: hidden;
+        box-shadow: var(--edge-highlight), var(--shadow-lg);
+        transition: translate 360ms var(--ease-out), visibility 0s linear 360ms;
+    }
+    .qin-wk-left { left: 0; width: min(320px, calc(100% - 44px)); translate: calc(-100% - 20px) 0; }
+    .qin-wk-right { right: 0; width: min(420px, calc(100% - 28px)); translate: calc(100% + 20px) 0; }
+    .qin-wk-shell.is-sheet-left .qin-wk-left,
+    .qin-wk-shell.is-sheet-right .qin-wk-right {
+        visibility: visible;
+        translate: 0 0;
+        transition: translate 380ms var(--ease-out), visibility 0s;
+    }
+    .qin-wk-scrim {
+        display: block;
+        position: absolute;
+        inset: 0;
+        z-index: 25;
+        border-radius: var(--radius-lg);
+        background: rgba(0, 0, 0, 0.3);
+        opacity: 0;
+        pointer-events: none;
+        transition: opacity 260ms var(--ease-out);
+    }
+    [data-theme="light"] .qin-wk-scrim { background: rgba(50, 36, 22, 0.16); }
+    .qin-wk-shell:is(.is-sheet-left, .is-sheet-right) .qin-wk-scrim { opacity: 1; pointer-events: auto; }
+    .qin-wk-tb-tools, .qin-wk-tb-url { display: none; }
+    .qin-wk-tb-more { display: grid; }
+    .qin-wk-name { flex: 1 1 auto; width: auto; min-width: 60px; }
+}
+
+/* 手机：抽屉改成从底部升起的面板，顶部有把手，按住往下拖可以关 */
+@media (max-width: 640px) {
+    .qin-wk-left, .qin-wk-right {
+        top: auto;
+        left: 0;
+        right: 0;
+        width: auto;
+        height: min(74%, 600px);
+        border-radius: 22px 22px var(--radius-lg) var(--radius-lg);
+        translate: 0 calc(100% + 24px);
+    }
+    .qin-wk-right { height: 90%; }
+    .qin-wk-sheet-grab {
+        display: flex;
+        flex-shrink: 0;
+        align-items: center;
+        justify-content: center;
+        height: 22px;
+        cursor: grab;
+        touch-action: none;
+    }
+    .qin-wk-sheet-grab::before { content: ''; width: 40px; height: 5px; border-radius: 99px; background: var(--hairline-hover); }
+    .qin-wk-validate { display: none; }
+    .qin-wk-status-body { max-height: 30vh; }
+    .qin-wk-tb-run .qin-btn { padding-inline: 12px; }
+    .qin-wk-palette {
+        left: 8px !important;
+        right: 8px;
+        top: auto !important;
+        bottom: 8px;
+        width: auto;
+        transform-origin: bottom center;
+    }
+    .qin-wk-palette .qin-input { height: 42px; font-size: 16px; }
+    .qin-wk-palette-list { max-height: min(44vh, 340px); }
+}
+
+/* 画布上的「添加节点」按钮：桌面是左下角的小胶囊，触屏 / 手机变成右下角的大圆角方块 */
+.qin-wk-fab {
+    position: absolute;
+    left: 12px;
+    bottom: 12px;
+    z-index: 6;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 34px;
+    padding: 0 14px 0 11px;
+    border: 0;
+    border-radius: 999px;
+    background: var(--btn-primary-bg);
+    color: var(--btn-primary-fg);
+    font: inherit;
+    font-size: 12.5px;
+    font-weight: 600;
+    cursor: pointer;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18), var(--shadow-md);
+    transition: scale var(--dur-base) var(--ease-out), opacity 200ms var(--ease-out);
+}
+.qin-wk-fab:active { scale: var(--press-scale); }
+.qin-wk-fab:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.qin-wk-shell.is-linking .qin-wk-fab { opacity: 0; pointer-events: none; }
+@media (max-width: 640px), (pointer: coarse) {
+    .qin-wk-fab {
+        left: auto;
+        right: 12px;
+        bottom: 12px;
+        justify-content: center;
+        width: 54px;
+        height: 54px;
+        padding: 0;
+        border-radius: 18px;
+    }
+    .qin-wk-fab span { display: none; }
+    .qin-wk-zoom-hud { right: auto; left: 10px; }
+}
+
+/* 点选接线：顶部提示条 + 可接入的输入口高亮，接不上的节点淡出 */
+.qin-wk-linkbar {
+    position: absolute;
+    top: 10px;
+    left: 50%;
+    z-index: 8;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    max-width: calc(100% - 20px);
+    padding: 5px 5px 5px 12px;
+    border: 1px solid var(--hairline-strong);
+    border-radius: 999px;
+    background: var(--glass-solid, var(--bg-surface));
+    box-shadow: var(--edge-highlight), var(--shadow-md);
+    font-size: 12.5px;
+    translate: -50% 0;
+    animation: qinLinkbarIn 300ms var(--ease-out) both;
+}
+.qin-wk-linkbar[hidden] { display: none; }
+.qin-wk-linkbar > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.qin-wk-linkbar-dot { flex-shrink: 0; width: 9px; height: 9px; border-radius: 50%; background: var(--pc, var(--accent)); box-shadow: 0 0 0 3px color-mix(in srgb, var(--pc, var(--accent)) 26%, transparent); }
+.qin-wk-linkbar .qin-btn-xs { flex-shrink: 0; height: 28px; border-radius: 999px; }
+@keyframes qinLinkbarIn { from { opacity: 0; translate: -50% -8px; } }
+.qin-wk-shell.is-linking .qin-wk-viewport { cursor: crosshair; }
+.qin-wk-node { transition: opacity 200ms var(--ease-out); }
+.qin-wk-node.is-link-dim { opacity: 0.42; }
+.qin-wk-row.is-link-ok { background: color-mix(in srgb, var(--ok) 12%, transparent); box-shadow: inset 3px 0 0 var(--ok); cursor: pointer; }
+.qin-wk-row.is-link-ok .qin-wk-port { animation: qinPortPulse 1.3s var(--ease-breathe) infinite; }
+.qin-wk-port.is-link-src { scale: 1.35; box-shadow: 0 0 0 4px color-mix(in srgb, var(--pc) 30%, transparent); }
+@keyframes qinPortPulse { 50% { box-shadow: 0 0 0 5px color-mix(in srgb, var(--pc) 32%, transparent); } }
+
+/* 触屏：端口只有 11px，四周加一圈 10px 的隐形热区；节点按钮、行高、菜单项都放大到手指能点准 */
+@media (pointer: coarse) {
+    .qin-wk-port::after { content: ''; position: absolute; inset: -10px; border-radius: 50%; }
+    .qin-wk-node-btn { width: 30px; height: 30px; opacity: 1; }
+    .qin-wk-row { min-height: 30px; }
+    .qin-wk-palette-list button { min-height: 44px; align-items: center; }
+    .qin-wk-dd-menu button { padding: 11px 12px; }
+    .qin-wk-tb-toggle { width: 36px; height: 36px; }
+}
+@media (hover: none) {
+    .qin-wk-port:hover { transform: none; }
+}
+/* 画布自己处理拖动和双指缩放，浏览器不要把手势当成页面滚动 / 缩放；
+   长按不弹系统菜单、拖动不选中文字（输入框除外，iOS 上祖先禁选会连带输入框都没法编辑） */
+.qin-wk-viewport { touch-action: none; -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
+.qin-wk-viewport :is(input, textarea, select, [contenteditable]) { -webkit-user-select: text; user-select: text; }
+/* 接线模式：亮起的整行都是点击目标，行里的参数框先不抢点击 */
+.qin-wk-shell.is-linking .qin-wk-row.is-link-ok :is(input, select, textarea, button) { pointer-events: none; }
+
+/* 抽屉打开时 ＋ 按钮和缩放条让开：玻璃抽屉会把底下的深色按钮模糊成一团污渍 */
+.qin-wk-shell:is(.is-sheet-left, .is-sheet-right) :is(.qin-wk-fab, .qin-wk-zoom-hud) { opacity: 0; pointer-events: none; }
+.qin-wk-zoom-hud { transition: opacity 200ms var(--ease-out); }
+/* 触屏上还没输入关键词时不预选第一项（那是给键盘 Enter 用的），免得看起来像已经选中了 */
+@media (pointer: coarse) {
+    .qin-wk-palette:not(.has-query) .qin-wk-palette-list button.is-active:not(:active) { background: transparent; }
+    .qin-wk-palette-list button:active { background: var(--accent-soft); }
+}
+
+/* 节点搜索：矮画布里也不出界，列表区自己滚动；最近使用 / 全部节点分组 */
+.qin-wk-palette { max-height: calc(100% - 16px); }
+.qin-wk-palette-list { flex: 1 1 auto; min-height: 0; overscroll-behavior: contain; }
+.qin-wk-palette-label { padding: 6px 8px 2px; font-size: 10.5px; font-weight: 600; letter-spacing: 0.04em; color: var(--text-muted); }
+.qin-wk-palette-label:not(:first-child) { margin-top: 4px; border-top: 1px solid var(--border-subtle); padding-top: 8px; }
+.qin-wk-palette-empty { padding: 14px 8px; text-align: center; font-size: 12px; color: var(--text-muted); }
+.qin-wk-palette-list button strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+/* clip 而不是 hidden：收起的抽屉停在画面外，hidden 仍是滚动容器，聚焦或 scrollIntoView 会把整块内容拽偏 */
+.qin-content.is-fullbleed:has(> .qin-wk-shell) { overflow: hidden; overflow: clip; }
+@media (max-width: 780px) {
+    .qin-content.is-fullbleed:has(> .qin-wk-shell) { padding: 6px; }
+    .qin-wk-shell { gap: 6px; }
+}
+
+/* 窄屏工具栏「⋯」菜单：挂在工坊外壳上（不放进玻璃工具栏里，否则看不到后面的画面） */
+.qin-wk-menu-pop {
+    position: absolute;
+    right: 0;
+    z-index: 40;
+    display: flex;
+    flex-direction: column;
+    width: min(300px, calc(100% - 12px));
+    max-height: 70vh;
+    padding: 5px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    border: 1px solid var(--hairline-strong);
+    border-radius: calc(var(--radius-sm) + 6px);
+    background: var(--bg-surface);
+    box-shadow: var(--edge-highlight), var(--shadow-lg);
+    transform-origin: top right;
+    transition: opacity var(--dur-fast) var(--ease-out), translate var(--dur-base) var(--ease-out), scale var(--dur-base) var(--ease-out);
+}
+@starting-style {
+    .qin-wk-menu-pop { opacity: 0; translate: 0 -4px; scale: 0.97; }
+}
+.qin-wk-menu-label { padding: 8px 10px 4px; font-size: 11px; font-weight: 600; letter-spacing: 0.04em; color: var(--text-muted); }
+.qin-wk-menu-group + .qin-wk-menu-group { margin-top: 4px; padding-top: 4px; border-top: 1px solid var(--border-subtle); }
+.qin-wk-menu-pop button {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    width: 100%;
+    min-height: 42px;
+    padding: 6px 10px;
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--text-primary);
+    font: inherit;
+    font-size: 14px;
+    text-align: left;
+    cursor: pointer;
+}
+.qin-wk-menu-pop button > span { min-width: 0; overflow-wrap: anywhere; }
+.qin-wk-menu-pop button .qin-svg-ico { flex-shrink: 0; color: var(--text-secondary); }
+.qin-wk-menu-pop button:hover:not(:disabled) { background: var(--bg-hover); }
+.qin-wk-menu-pop button:disabled { color: var(--text-muted); cursor: not-allowed; }
+.qin-wk-menu-pop button.is-checked, .qin-wk-menu-pop button.is-checked .qin-svg-ico { color: var(--accent); }
+.qin-wk-menu-pop button.is-danger, .qin-wk-menu-pop button.is-danger .qin-svg-ico { color: var(--danger); }
+.qin-wk-menu-pop .qin-wk-menu-url { font-family: var(--font-mono); font-size: 12px; color: var(--text-secondary); }
+
+/* ---------- 7. 手机生成页：「生成」按钮吸附在屏幕底部，参数再长也不用滚到底才能点 ---------- */
+@media (max-width: 780px) {
+    .qin-panel > .qin-gen-footer,
+    .qin-panel > .qin-gen-actions {
+        position: sticky;
+        bottom: 0;
+        z-index: 6;
+        margin-inline: -16px;
+        margin-bottom: -14px;
+        padding: 10px 16px 12px;
+        border-top: 1px solid var(--border-subtle);
+        border-radius: 0 0 var(--radius-lg) var(--radius-lg);
+        background: var(--glass-solid, var(--bg-surface));
+        box-shadow: 0 -12px 24px -16px rgba(0, 0, 0, 0.4);
+    }
+    .qin-gen-footer .qin-gen-opts { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+    .qin-gen-footer .qin-gen-opts > * { flex-shrink: 0; }
+    .qin-gen-actions kbd { display: none; }
+}
+
+/* ---------- 8. 主题工坊：两张招牌主题大卡片，缩略图里的光斑在缓慢漂移 ---------- */
+.qin-theme-heroes { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 10px; margin-bottom: 12px; }
+.qin-theme-hero {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    padding: 0;
+    border: 1px solid var(--hairline-strong);
+    border-radius: calc(var(--radius-md) + 6px);
+    background: var(--bg-surface-2);
+    color: var(--text-primary);
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+    transition: border-color 180ms var(--ease-out), box-shadow 240ms var(--ease-out), scale var(--dur-base) var(--ease-out);
+}
+.qin-theme-hero:hover { border-color: var(--hairline-hover); }
+.qin-theme-hero:active { scale: 0.985; }
+.qin-theme-hero:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.qin-theme-hero.is-active { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.qin-theme-hero[data-kind="aurora"] {
+    --h1: rgba(25, 195, 176, 0.75);
+    --h2: rgba(122, 92, 255, 0.7);
+    --h3: rgba(217, 70, 143, 0.45);
+    --hg: rgba(19, 21, 29, 0.46);
+    --hl: rgba(255, 255, 255, 0.14);
+    --hb: linear-gradient(180deg, #0b0d17, #06070b);
+}
+.qin-theme-hero[data-kind="mist"] {
+    --h1: rgba(255, 190, 150, 0.95);
+    --h2: rgba(210, 196, 255, 0.9);
+    --h3: rgba(178, 216, 255, 0.9);
+    --hg: rgba(255, 255, 255, 0.5);
+    --hl: rgba(60, 40, 20, 0.12);
+    --hb: linear-gradient(180deg, #f8f5f0, #ece7df);
+}
+.qin-theme-hero-art { position: relative; display: block; height: 112px; overflow: hidden; background: var(--hb, var(--bg-stage)); }
+.qin-theme-hero-art i {
+    position: absolute;
+    width: 120px;
+    aspect-ratio: 1;
+    border-radius: 50%;
+    background: radial-gradient(closest-side, var(--c), transparent 72%);
+    animation: qinHeroDrift 9s var(--ease-breathe) infinite alternate;
+}
+.qin-theme-hero-art .is-a { --c: var(--h1); left: -20px; top: -30px; }
+.qin-theme-hero-art .is-b { --c: var(--h2); right: -16px; top: -40px; animation-duration: 11s; animation-direction: alternate-reverse; }
+.qin-theme-hero-art .is-c { --c: var(--h3); left: 35%; bottom: -64px; animation-duration: 13s; }
+@keyframes qinHeroDrift { to { translate: 26px 14px; scale: 1.15; } }
+.qin-theme-hero-glass {
+    position: absolute;
+    left: 14px;
+    right: 30%;
+    bottom: 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 10px 12px;
+    border: 1px solid var(--hl);
+    border-radius: 12px;
+    background: var(--hg);
+    -webkit-backdrop-filter: blur(14px) saturate(1.5);
+    backdrop-filter: blur(14px) saturate(1.5);
+}
+.qin-theme-hero-glass b { display: block; height: 6px; border-radius: 99px; background: var(--hl); }
+.qin-theme-hero-glass b:nth-child(1) { width: 62%; }
+.qin-theme-hero-glass b:nth-child(2) { width: 40%; }
+.qin-theme-hero-glass b:nth-child(3) { width: 26%; }
+.qin-theme-hero-text { display: flex; flex-direction: column; gap: 3px; padding: 10px 12px 12px; }
+.qin-theme-hero-text strong { display: flex; align-items: center; gap: 6px; font-size: 13.5px; font-weight: 600; }
+.qin-theme-hero-text em {
+    padding: 1px 7px;
+    border: 1px solid var(--hairline-strong);
+    border-radius: 99px;
+    background: var(--fill-soft);
+    color: var(--text-secondary);
+    font-size: 10.5px;
+    font-style: normal;
+    font-weight: 500;
+}
+.qin-theme-hero-text small { font-size: 11.5px; line-height: 1.5; color: var(--text-secondary); }
+.qin-theme-hero-check {
+    position: absolute;
+    top: 10px;
+    right: 10px;
+    display: grid;
+    place-items: center;
+    width: 22px;
+    height: 22px;
+    border-radius: 50%;
+    background: var(--accent);
+    color: var(--accent-fg, #fff);
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.25);
+}
+
+/* ---------- 9. 通知上的操作按钮 ---------- */
+.qin-toast-msg { flex: 1; min-width: 0; }
+.qin-toast-action {
+    flex-shrink: 0;
+    height: 26px;
+    padding: 0 11px;
+    border: 1px solid var(--accent-border);
+    border-radius: 999px;
+    background: var(--accent-soft);
+    color: var(--accent);
+    font: inherit;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: scale var(--dur-base) var(--ease-out), background-color 160ms var(--ease-out);
+}
+.qin-toast-action:hover { background: color-mix(in srgb, var(--accent) 22%, transparent); }
+.qin-toast-action:active { scale: var(--press-scale); }
+
+/* ---------- 10. 系统设置「减少透明度」：玻璃全部换回实色，不再模糊 ---------- */
+@media (prefers-reduced-transparency: reduce) {
+    html[data-material] {
+        --bg-surface: var(--bg-surface-solid) !important;
+        --bg-surface-2: var(--bg-surface-2-solid) !important;
+        --bg-sidebar: var(--bg-surface-solid) !important;
+        --bg-topbar: var(--bg-surface-solid) !important;
+    }
+    html[data-material="glass"] :is(.qin-sidebar, .qin-topbar, .qin-tabbar, .qin-more-sheet, .qin-panel, .qin-wk-toolbar,
+        .qin-wk-left, .qin-wk-right, .qin-wk-center, .qin-dir-col, .qin-dir-toolbar, .qin-rp-dock, .qin-rp-float-drawer,
+        .qin-rp-popover, .qin-rp-slim-composer, .qin-queue-drawer, .qin-wk-menu-pop) {
+        -webkit-backdrop-filter: none;
+        backdrop-filter: none;
+    }
+    html[data-theme] .qin-auth-gate { --auth-glass: var(--bg-surface-solid); }
+    .qin-auth-card { -webkit-backdrop-filter: none; backdrop-filter: none; }
+}
+
+/* ---------- 11. 窄屏页面细节 ---------- */
+/* 生成 / 视频页：网格列默认最小宽度 = 内容最小宽度，一行不换行的参数条就能把整张卡片撑出屏幕。
+   列改成 minmax(0, 1fr)，卡片永远跟屏幕一样宽，里面放不下的再各自换行 */
+.qin-studio-grid > * { min-width: 0; }
+@media (max-width: 1024px) {
+    .qin-studio-grid { grid-template-columns: minmax(0, 1fr); }
+}
+/* 字段标题 + 右侧按钮组：按钮组太宽时，短标题（如「主题」）会被压成一字一行的竖条。给标题留至少 4 个字宽 */
+.qin-field-bar > span:first-child { min-width: 4em; }
+/* 提示性横幅用中性色：招牌浅色主题的强调色是朱砂红，沿用强调色会让一句普通说明看起来像报错 */
+.qin-banner.is-info { background: var(--fill-soft); border-color: var(--hairline-strong); color: var(--text-secondary); }
+/* 图标栏模式下导航文字只是变透明、仍占宽度，侧栏会冒出一条横向滚动条 */
+.qin-sidebar-nav { overflow-x: hidden; }
+/* 横向滑动的标签条：不显示滚动条（Windows 上是一条灰杠），负外边距也不再引出竖向滚动条 */
+.qin-subtabs { overflow-y: hidden; scrollbar-width: none; overscroll-behavior-x: contain; }
+.qin-subtabs::-webkit-scrollbar { display: none; }
+/* 还能往哪边滑，哪边的边缘就淡出一截，提示「这里还有」。用滚动驱动动画实现：
+   内容放得下时时间线不生效，两个变量保持 0，什么都不淡；不支持的浏览器保持原样 */
+@property --qin-fade-l { syntax: '<length>'; inherits: false; initial-value: 0px; }
+@property --qin-fade-r { syntax: '<length>'; inherits: false; initial-value: 0px; }
+@keyframes qinScrollFade {
+    0% { --qin-fade-l: 0px; --qin-fade-r: 32px; }
+    6% { --qin-fade-l: 32px; }
+    94% { --qin-fade-r: 32px; }
+    100% { --qin-fade-l: 32px; --qin-fade-r: 0px; }
+}
+@supports (animation-timeline: scroll()) {
+    .qin-subtabs {
+        -webkit-mask-image: linear-gradient(to right, transparent, #000 var(--qin-fade-l), #000 calc(100% - var(--qin-fade-r)), transparent);
+        mask-image: linear-gradient(to right, transparent, #000 var(--qin-fade-l), #000 calc(100% - var(--qin-fade-r)), transparent);
+        animation: qinScrollFade linear both;
+        animation-timeline: scroll(self inline);
+    }
+}
+
+@media (max-width: 780px) {
+    @supports (animation-timeline: scroll()) {
+        .qin-seg-ctrl {
+            -webkit-mask-image: linear-gradient(to right, transparent, #000 var(--qin-fade-l), #000 calc(100% - var(--qin-fade-r)), transparent);
+            mask-image: linear-gradient(to right, transparent, #000 var(--qin-fade-l), #000 calc(100% - var(--qin-fade-r)), transparent);
+            animation: qinScrollFade linear both;
+            animation-timeline: scroll(self inline);
+        }
+    }
+
+    /* 生成 / 视频页卡片头：顶栏已经写着页面名，卡片里的标题和「Ctrl+Enter」提示在手机上是重复信息，
+       让引擎切换铺满一整行，按钮更好点 */
+    .qin-studio-controls > .qin-panel-head > div:first-child { display: none; }
+    .qin-studio-controls > .qin-panel-head { margin-bottom: 12px; }
+    .qin-studio-controls > .qin-panel-head > .qin-seg-ctrl { flex-grow: 1; }
+    .qin-studio-controls > .qin-panel-head > .qin-seg-ctrl > button { flex: 1 0 auto; justify-content: center; }
+
+    /* 吸底的参数条只留一行：「锁定种子」变成一个锁形开关（文字留给读屏），种子框跟着收窄 */
+    .qin-gen-footer .qin-gen-opts { flex-wrap: nowrap; overflow: visible; gap: 8px; }
+    .qin-gen-footer .qin-batch-group { gap: 5px; }
+    .qin-gen-footer .qin-batch-group .qin-pill-btn { height: 32px; min-width: 36px; padding-inline: 8px; }
+    .qin-gen-footer .qin-seed-ctrl { flex-shrink: 1; min-width: 0; gap: 5px; margin-left: auto; }
+    .qin-gen-footer .qin-seed-input { flex: 0 1 104px; width: 104px; min-width: 64px; height: 32px; }
+    .qin-gen-footer .qin-seed-ctrl .qin-check-mini {
+        position: relative;
+        flex-shrink: 0;
+        justify-content: center;
+        width: 32px;
+        height: 32px;
+        border: 1px solid var(--hairline-strong);
+        border-radius: var(--radius-sm);
+        background: var(--control-bg, var(--bg-surface-2));
+        color: var(--text-muted);
+        transition: color var(--dur-fast) var(--ease-out), background-color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out), scale var(--dur-base) var(--ease-out);
+    }
+    .qin-gen-footer .qin-seed-ctrl .qin-check-mini > input {
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        margin: 0;
+        opacity: 0;
+        cursor: pointer;
+    }
+    .qin-gen-footer .qin-seed-ctrl .qin-check-mini > span {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
+        clip-path: inset(50%);
+        white-space: nowrap;
+    }
+    .qin-gen-footer .qin-seed-ctrl .qin-check-mini::before {
+        content: '';
+        width: 16px;
+        height: 16px;
+        background: currentColor;
+        -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect width='18' height='11' x='3' y='11' rx='2'/%3E%3Cpath d='M7 11V7a5 5 0 0 1 9.9-1'/%3E%3C/svg%3E") center / contain no-repeat;
+        mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect width='18' height='11' x='3' y='11' rx='2'/%3E%3Cpath d='M7 11V7a5 5 0 0 1 9.9-1'/%3E%3C/svg%3E") center / contain no-repeat;
+    }
+    .qin-gen-footer .qin-seed-ctrl .qin-check-mini:has(> input:checked) {
+        color: var(--accent);
+        border-color: var(--accent-border);
+        background: var(--accent-soft);
+    }
+    .qin-gen-footer .qin-seed-ctrl .qin-check-mini:has(> input:checked)::before {
+        -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect width='18' height='11' x='3' y='11' rx='2'/%3E%3Cpath d='M7 11V7a5 5 0 0 1 10 0v4'/%3E%3C/svg%3E");
+        mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect width='18' height='11' x='3' y='11' rx='2'/%3E%3Cpath d='M7 11V7a5 5 0 0 1 10 0v4'/%3E%3C/svg%3E");
+    }
+    .qin-gen-footer .qin-seed-ctrl .qin-check-mini:has(> input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
+    .qin-gen-footer .qin-seed-ctrl:has(> .qin-check-mini > input:not(:checked)) .qin-seed-input { color: var(--text-muted); }
+
+    /* 局部精修工具栏：说明文字在手机上占两三行，收起来让画布早点出现；「没有显卡？」也省掉，按钮和模式切换并成一行 */
+    .qin-dir-toolbar { padding: 8px 10px; }
+    .qin-dir-toolbar .qin-inline-row > .qin-meta-dim, .qin-dir-try-cloud-q { display: none; }
+    /* 圈选工具铺满一整行，图标在上、文字在下，每个都是手指好点的 44px 高 */
+    .qin-dir-dock { padding: 8px 10px; }
+    .qin-dir-dock .qin-tool-group { display: flex; flex: 1 1 100%; }
+    .qin-dir-dock .qin-tool-btn {
+        flex: 1 1 0;
+        min-width: 0;
+        flex-direction: column;
+        justify-content: center;
+        gap: 3px;
+        height: 44px;
+        padding: 0 2px;
+        font-size: 11px;
+    }
+    .qin-dir-dock > .qin-btn-group { margin-left: auto; }
+
+    /* 工坊底部状态条保持一行：地址太长就省略，「N 个问题」「让 AI 修复」不被挤到第二行 */
+    .qin-wk-status-bar { flex-wrap: nowrap; }
+    .qin-wk-status-bar > :is(.qin-meta-dim, .qin-wk-run-chip) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .qin-wk-status-bar > :is(.qin-badge, .qin-btn-xs, .qin-wk-status-toggle) { flex-shrink: 0; }
+}
+@media (max-width: 380px) {
+    .qin-gen-footer .qin-batch-group > .qin-meta-dim { display: none; }
+}
+
+/* AI 对话的快捷开场：从一排居中的表单按钮改成左对齐的建议卡片，右侧小箭头表示「点了就发出去」 */
+.qin-agent-quick { gap: 6px; max-width: 440px; margin-inline: auto; margin-top: 10px; }
+.qin-agent-quick .qin-btn-xs {
+    justify-content: space-between;
+    gap: 10px;
+    height: auto;
+    min-height: 36px;
+    padding: 7px 10px 7px 12px;
+    border-radius: var(--radius-md);
+    background: var(--control-bg, var(--bg-surface-2));
+    color: var(--text-secondary);
+    font-size: 12.5px;
+    line-height: 1.45;
+    text-align: left;
+    white-space: normal;
+}
+.qin-agent-quick .qin-btn-xs::after {
+    content: '';
+    flex-shrink: 0;
+    width: 14px;
+    height: 14px;
+    background: currentColor;
+    opacity: 0.55;
+    -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 12h14'/%3E%3Cpath d='m12 5 7 7-7 7'/%3E%3C/svg%3E") center / contain no-repeat;
+    mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 12h14'/%3E%3Cpath d='m12 5 7 7-7 7'/%3E%3C/svg%3E") center / contain no-repeat;
+    transition: translate var(--dur-base) var(--ease-out), opacity var(--dur-fast) var(--ease-out);
+}
+.qin-agent-quick .qin-btn-xs:hover:not(:disabled) { border-color: var(--accent-border); color: var(--text-primary); }
+.qin-agent-quick .qin-btn-xs:hover:not(:disabled)::after { translate: 2px 0; opacity: 1; color: var(--accent); }
+@media (pointer: coarse) {
+    .qin-agent-quick .qin-btn-xs { min-height: 42px; }
+}
+
+/* 局部精修（平板竖屏 / 手机）：原来三栏叠成一列后去平分剩余高度，画布只剩 80px、对话框只剩一行。
+   改成整页自然滚动：画布放最前面、给足高度，AI 对话是一张接近整屏高的卡片，素材栈按内容展开 */
+@media (max-width: 1024px) {
+    .qin-director-shell { flex: none; --dir-canvas-h: clamp(300px, 58dvh, 660px); }
+    .qin-dir-workspace { flex: none; min-height: auto; overflow: visible; }
+    .qin-dir-stage-col { order: -1; }
+    .qin-dir-canvas-wrap { flex: none; height: var(--dir-canvas-h); }
+    .qin-dir-base-img { max-height: calc(var(--dir-canvas-h) - 28px); }
+    /* 只限局部精修页：分镜的「预设」浮层抽屉也复用 .qin-dir-col-body 当滚动区，
+       不加范围的话抽屉内容在窄屏下被裁掉、滑不动 */
+    .qin-director-shell .qin-dir-col-body { flex: none; overflow: visible; }
+    .qin-dir-agent-col { height: clamp(440px, 76dvh, 780px); }
+}
+
+/* 素材库（手机）：原来一列一张 4:5 大卡，一屏只看得到一张多一点，横图还被裁掉一半。
+   改成两列小卡；卡片底部的操作收成一排等宽图标按钮，按钮文字保留在 title / aria-label 里 */
+@media (max-width: 560px) {
+    .qin-gallery-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+    .qin-gal-meta { padding: 8px; gap: 5px; }
+    .qin-gal-prompt { font-size: 11.5px; min-height: 0; }
+    .qin-gal-sub { gap: 6px; font-size: 10.5px; }
+    .qin-gal-sub > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .qin-gal-acts { flex-wrap: nowrap; gap: 4px; }
+    .qin-gal-acts .qin-btn-xs { flex: 1 1 0; min-width: 0; height: 32px; padding: 0; gap: 0; justify-content: center; font-size: 0; }
+    .qin-gal-acts .qin-btn-xs svg { width: 15px; height: 15px; }
+}
+
+/* 矮屏（横屏手机）：AI 对话面板的输入区要占 200px 出头，原来会把模型选择和「发送」挤出面板、被裁掉一截。
+   去掉说明文字、输入框缩成两行高；消息区至少留一小块，还放不下时整块面板可以上下滑，不再裁内容 */
+@media (max-height: 520px) {
+    .qin-agent-input { padding: 6px 8px; gap: 4px; }
+    .qin-agent-input > .qin-meta-dim { display: none; }
+    .qin-agent-input textarea { min-height: 0; height: 44px; }
+    .qin-agent-panel { overflow-y: auto; }
+    .qin-agent-log { min-height: 72px; }
+}

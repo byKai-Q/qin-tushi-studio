@@ -1,0 +1,192 @@
+.qin-tela {
+    display: grid;
+    gap: 14px;
+    max-width: 1500px;
+    margin: 0 auto;
+}
+
+.qin-tela [hidden] { display: none !important; }
+
+.qin-tela-bar,
+.qin-tela-heading,
+.qin-tela-actions,
+.qin-tela-card-meta,
+.qin-tela summary {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.qin-tela-bar { justify-content: space-between; flex-wrap: wrap; gap: 12px; }
+.qin-tela-heading { justify-content: space-between; flex-wrap: wrap; }
+.qin-tela h2, .qin-tela h3 { margin: 0; }
+.qin-tela h2 { font-size: 20px; font-weight: 650; }
+.qin-tela h3 { font-size: 13px; font-weight: 650; }
+.qin-tela-actions { flex-wrap: wrap; }
+.qin-tela .qin-btn-xs:disabled { opacity: .52; cursor: not-allowed; }
+.qin-tela-status { color: var(--text-secondary); font-size: 12px; overflow-wrap: anywhere; }
+.qin-tela-status[data-level="error"] { color: var(--danger); }
+.qin-tela-status[data-level="ok"] { color: var(--ok); }
+
+.qin-tela-layout,
+.qin-tela-settings,
+.qin-tela-measure,
+.qin-tela-fields,
+.qin-tela-assets {
+    display: grid;
+    gap: 10px;
+}
+
+.qin-tela-layout { grid-template-columns: minmax(350px, 1fr) minmax(320px, 1.15fr); align-items: start; gap: 14px; }
+.qin-tela-settings { min-width: 0; }
+.qin-tela-panel { display: grid; gap: 11px; min-width: 0; }
+.qin-tela-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.qin-tela-fields-wide { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.qin-tela-connection .qin-tela-fields { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.qin-tela-span-2 { grid-column: span 2; }
+.qin-tela-panel .qin-field { min-width: 0; }
+.qin-tela-panel .qin-input, .qin-tela-panel .qin-select { min-width: 0; }
+.qin-tela-panel .qin-textarea { resize: vertical; min-height: 72px; }
+.qin-tela [data-el="port-form"] { align-items: end; }
+.qin-tela [data-el="port-form"] > .qin-btn-xs { margin-bottom: 2px; }
+.qin-tela-note { color: var(--text-secondary); font-size: 11.5px; margin: 0; }
+.qin-tela-measure { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.qin-tela-gpu-sharing { display: grid; gap: 5px; }
+.qin-tela-privacy .qin-inline-row { gap: 7px; align-items: center; }
+.qin-tela-privacy [data-el="privacy-limit"] { width: 76px; }
+.qin-tela-privacy-toggle input { accent-color: var(--accent); }
+.qin-tela-private-history { display: flex; gap: 8px; overflow-x: auto; padding-bottom: 4px; }
+/* 嵌套圆角：卡片外圆角 = 缩略图圆角 + 5px 内边距 + 1px 描边 */
+.qin-tela-private-item { display: grid; flex: 0 0 112px; gap: 5px; padding: 5px; border: 1px solid var(--hairline-strong); border-radius: calc(var(--radius-xs) + 6px); background: var(--control-bg); color: var(--text-primary); text-align: left; font-size: 11px; cursor: pointer; }
+.qin-tela-private-item:hover:not(:disabled, .is-active) { border-color: var(--hairline-hover); }
+.qin-tela-private-item.is-active { border-color: var(--accent); background: var(--accent-soft); }
+.qin-tela-private-item .qin-video-thumbnail { width: 100%; aspect-ratio: 16 / 9; background: var(--bg-stage); border-radius: var(--radius-xs); pointer-events: none; }
+.qin-tela-private-item:disabled { opacity: .6; cursor: default; }
+
+.qin-tela summary { cursor: pointer; width: fit-content; }
+.qin-tela summary::before { content: ''; width: 6px; height: 6px; border-right: 1px solid currentColor; border-bottom: 1px solid currentColor; transform: translateY(-1px) rotate(-45deg); margin-right: 4px; }
+.qin-tela details[open] > summary::before { transform: translateY(-2px) rotate(45deg); }
+.qin-tela details > .qin-tela-panel { margin-top: 10px; }
+
+.qin-tela-assets { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.qin-tela-assets.is-refs { grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); }
+.qin-tela-drop,
+.qin-tela-card {
+    display: grid;
+    align-content: center;
+    justify-items: center;
+    min-height: 104px;
+    gap: 6px;
+    min-width: 0;
+    padding: 7px;
+    background: var(--bg-surface-2);
+    color: var(--text-secondary);
+    border: 1px solid var(--border-subtle);
+    /* 嵌套圆角：外圆角 = 预览图圆角 + 7px 内边距 + 1px 描边 */
+    border-radius: calc(var(--radius-sm) + 8px);
+}
+
+.qin-tela-drop { width: 100%; cursor: pointer; border-style: dashed; text-align: center; }
+.qin-tela-drop:hover:not(:disabled), .qin-tela-drop.is-dragging, .qin-tela-card.is-dragging { border-color: var(--accent); background: var(--accent-soft); color: var(--text-primary); }
+.qin-tela-drop:disabled { cursor: wait; opacity: .65; }
+.qin-tela-card img, .qin-tela-card video { width: 100%; aspect-ratio: 5 / 3; object-fit: contain; background: var(--bg-stage); border-radius: var(--radius-sm); }
+.qin-tela-card-meta { justify-content: space-between; width: 100%; min-width: 0; }
+.qin-tela-card-meta .qin-btn-xs { flex-shrink: 0; padding-inline: 6px; }
+.qin-tela-card-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.qin-tela-name { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; }
+
+.qin-tela-gallery-dialog {
+    width: min(700px, calc(100% - 28px));
+    max-height: calc(100dvh - 28px);
+    padding: 14px;
+    color: var(--text-primary);
+    background: var(--bg-surface);
+    border: 1px solid var(--hairline-strong);
+    border-radius: var(--radius-xl);
+    box-shadow: var(--edge-highlight), var(--shadow-lg);
+}
+.qin-tela-gallery-dialog::backdrop { background: rgba(0, 0, 0, 0.55); backdrop-filter: blur(8px) saturate(1.1); }
+.qin-tela-gallery-dialog [hidden] { display: none; }
+.qin-tela-gallery-dialog h3 { margin: 0; font-size: 14px; }
+.qin-tela-gallery-dialog [data-gallery-more] { margin-top: 9px; }
+.qin-tela-gallery-tools { display: flex; gap: 8px; margin-top: 10px; }
+.qin-tela-gallery-tools .qin-select { width: min(130px, 38%); }
+.qin-tela-gallery-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(112px, 1fr)); gap: 8px; }
+.qin-tela-gallery-item {
+    display: grid;
+    justify-items: center;
+    gap: 4px;
+    min-width: 0;
+    padding: 5px;
+    background: var(--bg-surface-2);
+    color: var(--text-primary);
+    border: 1px solid var(--border-subtle);
+    /* 嵌套圆角：外圆角 = 预览图圆角 + 5px 内边距 + 1px 描边 */
+    border-radius: calc(var(--radius-sm) + 6px);
+    cursor: pointer;
+}
+.qin-tela-gallery-item:hover, .qin-tela-gallery-item:focus-visible { border-color: var(--accent); background: var(--accent-soft); }
+.qin-tela-gallery-item img { width: 100%; aspect-ratio: 4 / 3; object-fit: contain; border-radius: var(--radius-sm); background: var(--bg-stage); }
+.qin-tela-gallery-item svg { align-self: center; margin: 12px 0; }
+.qin-tela-gallery-item strong { max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 11px; }
+.qin-tela-gallery-item span { color: var(--text-secondary); font-size: 10px; }
+
+.qin-tela-lora-row { display: grid; grid-template-columns: minmax(115px, 1fr) minmax(55px, .35fr) minmax(70px, .4fr) auto; gap: 7px; align-items: end; }
+.qin-tela-lora-row .qin-btn-xs { min-height: 30px; }
+.qin-tela-extra-row,
+.qin-tela-extra-add { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px 8px; align-items: end; }
+.qin-tela-extra-row .qin-btn-xs,
+.qin-tela-extra-add .qin-btn-xs { min-height: 30px; }
+.qin-tela-extra-row .qin-tela-note { grid-column: 1 / -1; }
+.qin-tela [data-el="extra-params"]:empty { display: none; }
+/* 出片中加 .is-rendering：呼吸微光 + 流光，样式与工作室舞台共用（见 studio.css） */
+.qin-tela-stage {
+    position: relative;
+    min-height: clamp(190px, 37vh, 420px);
+    background: radial-gradient(ellipse at center, var(--bg-surface-2), var(--bg-stage));
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-lg);
+    display: grid;
+    place-items: center;
+    overflow: hidden;
+}
+.qin-tela-stage-blank { display: grid; place-items: center; gap: 8px; padding: 16px; text-align: center; color: var(--text-secondary); }
+.qin-tela-stage video { width: 100%; max-height: 56vh; background: var(--bg-stage); }
+.qin-tela-code { display: grid; gap: 6px; }
+.qin-tela-code pre {
+    margin: 0;
+    padding: 9px;
+    min-height: 48px;
+    max-height: 190px;
+    overflow: auto;
+    background: var(--bg-code);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-md);
+    font: 11.5px/1.55 var(--font-mono);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    tab-size: 4;
+}
+
+@media (max-width: 1000px) {
+    .qin-tela-layout { grid-template-columns: minmax(0, 1fr); }
+    .qin-tela-stage { min-height: clamp(160px, 32vh, 310px); }
+}
+
+@media (max-width: 670px) {
+    .qin-tela-connection .qin-tela-fields, .qin-tela-fields-wide, .qin-tela-measure { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+@media (max-width: 420px) {
+    .qin-tela-lora-row { grid-template-columns: minmax(60px, 1fr) minmax(82px, 1fr) auto; }
+    .qin-tela-lora-row .qin-field:first-child { grid-column: 1 / -1; }
+}
+
+/* 五种生成模式并排时允许换行；图片成品与视频共用预览舞台 */
+.qin-tela .qin-seg-ctrl { flex-wrap: wrap; }
+.qin-tela-stage img { width: 100%; max-height: 56vh; object-fit: contain; background: var(--bg-stage); }
+.qin-tela [data-el="refmod-assets"] { flex-wrap: wrap; }
+.qin-tela [data-el="refmod-assets"] .qin-tela-card-label {
+    display: inline-flex; align-items: center; gap: 5px; max-width: 100%;
+    padding: 2px 4px 2px 8px; background: var(--bg-surface-2); border: 1px solid var(--border-subtle); border-radius: var(--radius-sm);
+}
