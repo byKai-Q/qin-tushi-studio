@@ -2,6 +2,7 @@
  * 视图：角色参考图与 Picture 1~N 动态接节点 —— 全矢量 SVG + 极简克制排版
  */
 
+import { t } from '../i18n.js';
 import { detectReferenceImageWorkflow, resolveMatchedReferenceImages } from '../core/workflow-analyzer.js';
 import { store } from '../state.js';
 import { imageComfyClient, syncClientUrls } from '../queue-engine.js';
@@ -25,12 +26,12 @@ export function renderRefImagesView(root) {
             <section class="qin-panel">
                 <div class="qin-panel-head">
                     <div>
-                        <h2>角色参考图（Picture 1~N）</h2>
-                        <span class="qin-meta-dim">适配 TextEncodeMOSSImageEdit 等多图工作流，自动扩缩 LoadImage 槽位并跳号重排</span>
+                        <h2>${t("角色参考图（Picture 1~N）", "Character reference images (Picture 1–N)")}</h2>
+                        <span class="qin-meta-dim">${t("适配 TextEncodeMOSSImageEdit 等多图工作流，自动扩缩 LoadImage 槽位并跳号重排", "Supports multi-image workflows such as TextEncodeMOSSImageEdit, automatically resizing LoadImage slots and renumbering references.")}</span>
                     </div>
                     <label class="qin-check-mini">
                         <input type="checkbox" id="ref_auto_wiring" ${cfg.refAutoDynamicWiring !== false ? 'checked' : ''} />
-                        <span>启用动态增减节点</span>
+                        <span>${t("启用动态增减节点", "Enable dynamic node scaling")}</span>
                     </label>
                 </div>
 
@@ -38,12 +39,12 @@ export function renderRefImagesView(root) {
                     <span>
                         ${
                             !cfg.workflowApiPrompt
-                                ? '尚未载入生图工作流，你仍可提前上传参考图并配置角色触发规则。'
+                                ? t('尚未载入生图工作流，你仍可提前上传参考图并配置角色触发规则。', "No image workflow loaded. You can still upload references and configure character trigger rules.")
                                 : wfRefInfo.supportsDynamicWiring
-                                  ? `已检测到动态多图工作流（${wfRefInfo.loadImageNodes.length} 个 LoadImage，${wfRefInfo.dynamicTargets.length} 个动态编码节点，支持 1~N 张自动扩缩）。`
+                                  ? t(`已检测到动态多图工作流（${wfRefInfo.loadImageNodes.length} 个 LoadImage，${wfRefInfo.dynamicTargets.length} 个动态编码节点，支持 1~N 张自动扩缩）。`, t.format`Dynamic multi-image workflow detected (${wfRefInfo.loadImageNodes.length} LoadImage nodes, ${wfRefInfo.dynamicTargets.length} dynamic encoding nodes, automatically scales to 1–N images).`)
                                   : wfRefInfo.hasReferenceNodes
-                                    ? `已检测到 ${wfRefInfo.loadImageNodes.length} 个静态 LoadImage 节点，将按命中顺序依次注入。`
-                                    : '当前生图工作流未包含 LoadImage 节点，切换为多图参考工作流后规则自动生效。'
+                                    ? t(`已检测到 ${wfRefInfo.loadImageNodes.length} 个静态 LoadImage 节点，将按命中顺序依次注入。`, t.format`Detected ${wfRefInfo.loadImageNodes.length} static LoadImage nodes. Images are injected in matching order.`)
+                                    : t('当前生图工作流未包含 LoadImage 节点，切换为多图参考工作流后规则自动生效。', "The image workflow has no LoadImage nodes. Rules apply when a multi-image reference workflow is loaded.")
                         }
                     </span>
                 </div>
@@ -52,22 +53,22 @@ export function renderRefImagesView(root) {
                     <div class="qin-dropzone is-compact" id="ref_upload_drop">
                         <input type="file" id="ref_upload_file" accept="image/*" multiple hidden />
                         ${icon('upload', 16)}
-                        <span>拖拽或点击上传角色图至 ComfyUI <code>input/${escapeHtml(cfg.refSubfolder || 'st_refs')}</code></span>
+                        <span>${t("拖拽或点击上传角色图至 ComfyUI", "Drag or click to upload character images to ComfyUI")} <code>input/${escapeHtml(cfg.refSubfolder || 'st_refs')}</code></span>
                     </div>
 
                     <div class="qin-box" style="margin-top:0;">
                         <div class="qin-two-col">
                             <label class="qin-field">
-                                <span>上传子目录</span>
+                                <span>${t("上传子目录", "Upload subfolder")}</span>
                                 <input type="text" class="qin-input mono" id="ref_subfolder" value="${escapeHtml(cfg.refSubfolder || 'st_refs')}" />
                             </label>
                             <label class="qin-field">
-                                <span>默认沿用参考图</span>
-                                <input type="text" class="qin-input mono" id="ref_default_img" value="${escapeHtml(cfg.refDefaultImage || '')}" placeholder="留空表示不强制注入" list="ref_input_datalist" />
+                                <span>${t("默认沿用参考图", "Default reference image")}</span>
+                                <input type="text" class="qin-input mono" id="ref_default_img" value="${escapeHtml(cfg.refDefaultImage || '')}" placeholder="${t("留空表示不强制注入", "Leave blank to skip forced injection")}" list="ref_input_datalist" />
                             </label>
                         </div>
                         <div class="qin-btn-group" style="margin-top:8px;">
-                            <button type="button" class="qin-btn-xs" id="ref_refresh_list">${icon('refresh', 11)} 刷新 ComfyUI input 列表 (${inputImagesCache.length})</button>
+                            <button type="button" class="qin-btn-xs" id="ref_refresh_list">${icon('refresh', 11)} ${t("刷新 ComfyUI input 列表 (", "Refresh ComfyUI input list (")}${inputImagesCache.length})</button>
                         </div>
                     </div>
                 </div>
@@ -79,10 +80,10 @@ export function renderRefImagesView(root) {
             <section class="qin-panel">
                 <div class="qin-panel-head">
                     <div>
-                        <h2>触发规则</h2>
-                        <span class="qin-meta-dim">跳号（如 Picture 2 + Picture 4）自动压缩重映射为 Picture 1 + Picture 2 对齐槽位</span>
+                        <h2>${t("触发规则", "Trigger rules")}</h2>
+                        <span class="qin-meta-dim">${t("跳号（如 Picture 2 + Picture 4）自动压缩重映射为 Picture 1 + Picture 2 对齐槽位", "Skipped indices (e.g. Picture 2 + Picture 4) are remapped to Picture 1 + Picture 2 to align slots.")}</span>
                     </div>
-                    <button type="button" class="qin-btn qin-btn-primary" id="ref_add_rule">${icon('plus', 14)} 新增角色规则</button>
+                    <button type="button" class="qin-btn qin-btn-primary" id="ref_add_rule">${icon('plus', 14)} ${t("新增角色规则", "Add character rule")}</button>
                 </div>
 
                 <div class="qin-rules-list" id="ref_rules_list">
@@ -93,27 +94,27 @@ export function renderRefImagesView(root) {
                                       (r, idx) => `
                                 <div class="qin-rule-row" data-ref-idx="${idx}">
                                     <input type="checkbox" data-ref-field="enabled" ${r.enabled !== false ? 'checked' : ''} />
-                                    <input type="text" class="qin-input" data-ref-field="label" value="${escapeHtml(r.label || '')}" placeholder="角色备注" style="max-width:130px;" />
-                                    <input type="text" class="qin-input mono" data-ref-field="trigger" value="${escapeHtml(r.trigger || '')}" placeholder="触发词（Picture 1 / 角色名）" />
-                                    <input type="text" class="qin-input mono" data-ref-field="comfyImage" value="${escapeHtml(r.comfyImage || '')}" placeholder="ComfyUI input 路径" list="ref_input_datalist" />
-                                    <label class="qin-check-mini"><input type="checkbox" data-ref-field="isRegex" ${r.isRegex ? 'checked' : ''} /><span>正则</span></label>
+                                    <input type="text" class="qin-input" data-ref-field="label" value="${escapeHtml(r.label || '')}" placeholder="${t("角色备注", "Character note")}" style="max-width:130px;" />
+                                    <input type="text" class="qin-input mono" data-ref-field="trigger" value="${escapeHtml(r.trigger || '')}" placeholder="${t("触发词（Picture 1 / 角色名）", "Trigger (Picture 1 / character name)")}" />
+                                    <input type="text" class="qin-input mono" data-ref-field="comfyImage" value="${escapeHtml(r.comfyImage || '')}" placeholder="${t("ComfyUI input 路径", "ComfyUI input path")}" list="ref_input_datalist" />
+                                    <label class="qin-check-mini"><input type="checkbox" data-ref-field="isRegex" ${r.isRegex ? 'checked' : ''} /><span>${t("正则", "Regex")}</span></label>
                                     <button type="button" class="qin-btn-xs is-danger" data-ref-del="${idx}">${icon('x', 12)}</button>
                                 </div>
                             `,
                                   )
                                   .join('')
-                            : `<div class="qin-empty-mini">暂无参考图规则，上传图片后将自动创建对应 Picture 规则。</div>`
+                            : `<div class="qin-empty-mini">${t("暂无参考图规则，上传图片后将自动创建对应 Picture 规则。", "No reference image rules yet. Upload an image to create the corresponding Picture rule.")}</div>`
                     }
                 </div>
 
                 <div class="qin-box" style="margin-top:12px;">
-                    <div class="qin-field-bar"><span>Picture 1~N 动态命中与跳号重映射测试</span></div>
+                    <div class="qin-field-bar"><span>${t("Picture 1~N 动态命中与跳号重映射测试", "Picture 1–N dynamic matching and remapping test")}</span></div>
                     <div class="qin-two-col" style="margin-top:8px;">
-                        <textarea class="qin-textarea" id="ref_sandbox_in" rows="3" placeholder="例如：Picture 2 and Picture 4 walking together in rain...">${escapeHtml(refSandboxText)}</textarea>
+                        <textarea class="qin-textarea" id="ref_sandbox_in" rows="3" placeholder="${t("例如：Picture 2 and Picture 4 walking together in rain...", "e.g. Picture 2 and Picture 4 walking together in rain...")}">${escapeHtml(refSandboxText)}</textarea>
                         <div class="qin-prompt-pre" id="ref_sandbox_out" style="min-height:76px;">${
                             testResult
-                                ? `命中图片 (${testResult.selectedImages.length} 张)：\n${testResult.selectedImages.map((img, i) => `  image_${i} ← ${img}`).join('\n') || '  （无）'}\n\n重映射后提示词：\n${testResult.remappedPromptText}`
-                                : '输入含触发词或 Picture N 的句子，实时查看挂载方案与重映射结果'
+                                ? `${t(`命中图片 (${testResult.selectedImages.length} 张)：`, t.format`Matched images (${testResult.selectedImages.length}):`)}\n${testResult.selectedImages.map((img, i) => `  image_${i} ← ${img}`).join('\n') || t('  （无）', "  (None)")}\n\n${t('重映射后提示词：', 'Remapped prompt:')}\n${testResult.remappedPromptText}`
+                                : t('输入含触发词或 Picture N 的句子，实时查看挂载方案与重映射结果', "Enter a sentence containing a trigger or Picture N to preview image assignment and remapping.")
                         }</div>
                     </div>
                 </div>
@@ -144,9 +145,9 @@ export function renderRefImagesView(root) {
             const list = await imageComfyClient.listInputImages(true);
             inputImagesCache = Array.isArray(list) ? list : [];
             renderRefImagesView(root);
-            showToast(`获取到 ${inputImagesCache.length} 张 ComfyUI input 参考图`, 'success');
+            showToast(t(`获取到 ${inputImagesCache.length} 张 ComfyUI input 参考图`, t.format`Found ${inputImagesCache.length} ComfyUI input reference images`), 'success');
         } catch (err) {
-            showToast(`拉取列表失败：${err?.message || err}`, 'error');
+            showToast(t(`拉取列表失败：${err?.message || err}`, t.format`Failed to fetch list: ${err?.message || err}`), 'error');
         }
     });
 
@@ -167,9 +168,9 @@ export function renderRefImagesView(root) {
                         { enabled: true, label: f.name.replace(/\.[^.]+$/, ''), trigger: `Picture ${nextPicIdx}`, comfyImage: comfyPath, isRegex: false },
                     ];
                 });
-                showToast(`已上传 ${f.name} → ${comfyPath}`, 'success');
+                showToast(t(`已上传 ${f.name} → ${comfyPath}`, t.format`Uploaded ${f.name} → ${comfyPath}`), 'success');
             } catch (err) {
-                showToast(`上传 ${f.name} 失败：${err?.message || err}`, 'error');
+                showToast(t(`上传 ${f.name} 失败：${err?.message || err}`, t.format`Failed to upload ${f.name}: ${err?.message || err}`), 'error');
             }
         }
     };
@@ -207,8 +208,8 @@ export function renderRefImagesView(root) {
         refSandboxText = e.target.value;
         const out = root.querySelector('#ref_sandbox_out');
         if (!out) return;
-        if (!refSandboxText) { out.textContent = '输入含触发词或 Picture N 的句子，实时查看挂载方案与重映射结果'; return; }
+        if (!refSandboxText) { out.textContent = t('输入含触发词或 Picture N 的句子，实时查看挂载方案与重映射结果', "Enter a sentence containing a trigger or Picture N to preview image assignment and remapping."); return; }
         const r = resolveMatchedReferenceImages(refSandboxText, store.config.refImageRules || [], { defaultImage: store.config.refDefaultImage || '', remapPictureNumbers: true });
-        out.textContent = `命中图片 (${r.selectedImages.length} 张)：\n${r.selectedImages.map((img, i) => `  image_${i} ← ${img}`).join('\n') || '  （无）'}\n\n重映射后提示词：\n${r.remappedPromptText}`;
+        out.textContent = `${t(`命中图片 (${r.selectedImages.length} 张)：`, t.format`Matched images (${r.selectedImages.length}):`)}\n${r.selectedImages.map((img, i) => `  image_${i} ← ${img}`).join('\n') || t('  （无）', "  (None)")}\n\n${t('重映射后提示词：', 'Remapped prompt:')}\n${r.remappedPromptText}`;
     });
 }

@@ -316,6 +316,7 @@ class StudioStore {
         this.worldBooks = [];
         this.rpChatList = [];
         this.activeRpChat = null;
+        this.rpChatSelectionVersion = 0;
         this.customThemes = [];
         this.cloudRefImages = []; // 视觉创作台云端改图参考图（运行态，不撑大 config.json）
 
@@ -500,11 +501,15 @@ class StudioStore {
     }
 
     async selectRpCharacter(charId, { silent = false } = {}) {
+        const selection = ++this.rpChatSelectionVersion;
+        const workspaceId = this.auth.user?.userId;
+        const isCurrent = () => selection === this.rpChatSelectionVersion && workspaceId === this.auth.user?.userId;
         this.config.rp.activeCharId = charId || '';
         this.rpChatList = [];
         this.activeRpChat = null;
         if (charId) {
             const res = await studioApi.listRpChats(charId).catch(() => ({ chats: [] }));
+            if (!isCurrent()) return;
             this.rpChatList = Array.isArray(res?.chats) ? res.chats : [];
             const targetChatId =
                 this.rpChatList.some(x => x.id === this.config.rp.activeChatId)
@@ -512,6 +517,7 @@ class StudioStore {
                     : this.rpChatList[0]?.id || '';
             if (targetChatId) {
                 const detail = await studioApi.getRpChat(charId, targetChatId).catch(() => null);
+                if (!isCurrent()) return;
                 if (detail?.chat) {
                     this.activeRpChat = detail.chat;
                     this.config.rp.activeChatId = detail.chat.id;
@@ -525,13 +531,47 @@ class StudioStore {
     }
 
     async selectRpChat(charId, chatId) {
+        if (this.config.rp.activeCharId !== charId) return;
+        const selection = ++this.rpChatSelectionVersion;
+        const workspaceId = this.auth.user?.userId;
         const detail = await studioApi.getRpChat(charId, chatId);
-        if (detail?.chat) {
+        if (detail?.chat && selection === this.rpChatSelectionVersion && workspaceId === this.auth.user?.userId && this.config.rp.activeCharId === charId) {
             this.activeRpChat = detail.chat;
             this.config.rp.activeChatId = detail.chat.id;
             this.scheduleSave(false);
             this.emit('rp');
         }
+    }
+
+    upsertRpChatSummary(chat) {
+        const lastMsg = chat.messages?.at(-1);
+        const summary = {
+            id: chat.id,
+            characterId: chat.characterId,
+            title: chat.title,
+            messageCount: chat.messages?.length || 0,
+            preview: lastMsg ? String(lastMsg.content || '').slice(0, 72) : '',
+            createdAt: chat.createdAt,
+            updatedAt: chat.updatedAt,
+            ...(chat.branchFrom ? { branchFrom: chat.branchFrom } : {}),
+        };
+        const index = this.rpChatList.findIndex(item => item.id === chat.id);
+        if (index >= 0) this.rpChatList[index] = summary;
+        else this.rpChatList.unshift(summary);
+    }
+
+    registerRpChatBranch(source, branch, workspaceId, selection) {
+        // 请求期间用户可能切换角色或会话，此时不抢夺其当前阅读位置。
+        if (this.auth.user?.userId !== workspaceId || this.config.rp.activeCharId !== branch.characterId) return false;
+        this.upsertRpChatSummary(branch);
+        const selectBranch = this.activeRpChat === source && this.rpChatSelectionVersion === selection;
+        if (selectBranch) {
+            this.activeRpChat = branch;
+            this.config.rp.activeChatId = branch.id;
+            this.scheduleSave(false);
+        }
+        this.emit('rp');
+        return selectBranch;
     }
 
     updateConfig(mutator, { immediate = false, topic = 'config' } = {}) {

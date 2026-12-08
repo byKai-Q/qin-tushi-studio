@@ -4,6 +4,7 @@
 
 import { extractComfyMetadataFromPng, detectWorkflowFormat } from './core/workflow-converter.js';
 import { studioApi } from './api.js';
+import { t } from './i18n.js';
 
 /**
  * 读取图片 Blob / URL 的自然分辨率，并按目标尺寸通过浏览器 Canvas 重采样（用于 I2V 首帧缩放）
@@ -160,7 +161,7 @@ export async function inspectDroppedFile(file) {
                 kind: 'stlp_preset',
                 filename: name,
                 raw: parsed,
-                summary: `STLP 预设包：${parsed?.preset?.name || '未命名预设'}`,
+                summary: t(`STLP 预设包：${parsed?.preset?.name || '未命名预设'}`, t.format`STLP preset: ${parsed?.preset?.name || 'Untitled preset'}`),
             };
         }
         const fmt = detectWorkflowFormat(parsed);
@@ -169,7 +170,7 @@ export async function inspectDroppedFile(file) {
             format: fmt,
             filename: name,
             workflow: parsed,
-            summary: fmt === 'api' ? 'ComfyUI API 格式工作流' : fmt === 'ui' ? 'ComfyUI 画布 UI 工作流' : 'JSON 配置文件',
+            summary: fmt === 'api' ? t('ComfyUI API 格式工作流', 'ComfyUI API workflow') : fmt === 'ui' ? t('ComfyUI 画布 UI 工作流', 'ComfyUI canvas workflow') : t('JSON 配置文件', 'JSON configuration'),
         };
     }
 
@@ -189,14 +190,14 @@ export async function inspectDroppedFile(file) {
             textChunks,
             previewUrl: await readFileAsDataUrl(file),
             summary: workflow
-                ? `PNG 含 ComfyUI 工作流元数据（${meta?.prompt ? 'API' : 'UI'}）`
+                ? t(`PNG 含 ComfyUI 工作流元数据（${meta?.prompt ? 'API' : 'UI'}）`, t.format`PNG with ComfyUI workflow metadata (${meta?.prompt ? 'API' : 'UI'})`)
                 : naiComment
-                  ? 'PNG 含 NovelAI 生成元数据'
-                  : '普通 PNG 图片（未检测到内置工作流）',
+                  ? t('PNG 含 NovelAI 生成元数据', 'PNG with NovelAI generation metadata')
+                  : t('普通 PNG 图片（未检测到内置工作流）', 'Plain PNG image (no embedded workflow)'),
         };
     }
 
-    throw new Error('仅支持解析 .json 工作流/预设包或 .png 原图');
+    throw new Error(t('仅支持解析 .json 工作流/预设包或 .png 原图', 'Only .json workflows/presets and original .png images are supported.'));
 }
 
 function extractAllPngTextChunks(arrayBuffer) {
@@ -265,21 +266,27 @@ export function formatDurationMs(ms) {
     const rounded = Math.round(sec);
     const mins = Math.floor(rounded / 60);
     const rem = rounded % 60;
-    return `${mins}分${rem}秒`;
+    return t(`${mins}分${rem}秒`, t.format`${mins}m ${rem}s`);
 }
 
 export function formatGenerationDuration(ms) {
     const duration = formatDurationMs(ms);
-    return `生成耗时 ${duration === '—' ? '未记录' : duration}`;
+    return `${t('生成耗时', 'Generation time')} ${duration === '—' ? t('未记录', 'Not recorded') : duration}`;
 }
 
 export function formatTimeAgo(ts) {
     const n = Number(ts) || 0;
     if (!n) return '';
     const diff = Date.now() - n;
-    if (diff < 60000) return '刚刚';
-    if (diff < 3600000) return `${Math.floor(diff / 60000)} 分钟前`;
-    if (diff < 86400000) return `${Math.floor(diff / 3600000)} 小时前`;
+    if (diff < 60000) return t('刚刚', 'Just now');
+    if (diff < 3600000) {
+        const minutes = Math.floor(diff / 60000);
+        return t(`${minutes} 分钟前`, t.format`${minutes} min ago`);
+    }
+    if (diff < 86400000) {
+        const hours = Math.floor(diff / 3600000);
+        return t(`${hours} 小时前`, t.format`${hours} hr ago`);
+    }
     const d = new Date(n);
     const pad = x => String(x).padStart(2, '0');
     return `${d.getMonth() + 1}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;

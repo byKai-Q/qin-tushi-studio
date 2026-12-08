@@ -1,3 +1,4 @@
+import { getLanguage, t as tr } from '../i18n.js';
 import { copyTextToClipboard, escapeHtml, formatBytes, formatGenerationDuration, mountVideoThumbnails, renderVideoThumbnail } from '../canvas-utils.js';
 import { icon } from '../icons.js';
 import { store } from '../state.js';
@@ -12,12 +13,19 @@ const DEFAULT_SERVE_PORT = 8765;
 const DEFAULT_COMFY_URL = 'http://127.0.0.1:8188';
 const MODEL_MANUAL = '__tela_manual__';
 const MEDIA_KINDS = {
-    image: { prefix: 'Picture', label: '图片', extensions: ['png', 'jpg', 'jpeg', 'webp', 'bmp'], max: 5, icon: 'images' },
-    video: { prefix: 'Video', label: '视频', extensions: ['mp4', 'mov', 'mkv', 'webm', 'avi'], max: 16, icon: 'film' },
-    audio: { prefix: 'Audio', label: '音频', extensions: ['wav', 'mp3', 'flac', 'ogg', 'm4a'], max: 1, icon: 'play' },
+    image: { prefix: 'Picture', get label() { return tr('图片', "Image"); }, extensions: ['png', 'jpg', 'jpeg', 'webp', 'bmp'], max: 5, icon: 'images' },
+    video: { prefix: 'Video', get label() { return tr('视频', "Video"); }, extensions: ['mp4', 'mov', 'mkv', 'webm', 'avi'], max: 16, icon: 'film' },
+    audio: { prefix: 'Audio', get label() { return tr('音频', "Audio"); }, extensions: ['wav', 'mp3', 'flac', 'ogg', 'm4a'], max: 1, icon: 'play' },
 };
 const ACTIVE_STATUSES = new Set(['queued', 'running']);
-const JOB_STATUS = { queued: '排队中', running: '生成中', completed: '生成完成', failed: '生成失败', cancelled: '已取消', expired: '内存成片已清理' };
+const JOB_STATUS = {
+    get queued() { return tr('排队中', "Queued"); },
+    get running() { return tr('生成中', "Generating"); },
+    get completed() { return tr('生成完成', "Completed"); },
+    get failed() { return tr('生成失败', "Failed"); },
+    get cancelled() { return tr('已取消', "Canceled"); },
+    get expired() { return tr('内存成片已清理', "In-memory output cleared"); },
+};
 const GALLERY_BATCH_SIZE = 30;
 const MAX_TELA_ASSET_BYTES = 256 * 1024 * 1024;
 const NUMERIC_RENDER_FIELDS = ['width', 'height', 'frames', 'seed', 'cfg', 'windowFrames', 'crf'];
@@ -48,7 +56,53 @@ const MODE_MEDIA = {
 };
 const SINGLE_SLOT_KINDS = { first: ['image'], last: ['image'], canvas: ['image', 'video'], mask: ['image', 'video'] };
 const MAX_REFMOD_ASSETS = 8;
-const MODE_LABEL = { fl2va: 'FL2VA', ref2va: 'Ref2VA', remake: 'Viggle Remake', inpaint: '局部重绘', image: 'H3 图像' };
+const MODE_LABEL = { fl2va: 'FL2VA', ref2va: 'Ref2VA', remake: 'Viggle Remake', get inpaint() { return tr('局部重绘', "Inpaint"); }, get image() { return tr('H3 图像', "H3 image"); } };
+// 可选参数的技术定义与后端共用，这里只为界面补充英文标签、帮助和示例。
+const EXTRA_PARAM_EN = {
+    'prompt-neg': ['Negative prompt', 'Applies when CFG is greater than 1. Describe content or features to exclude.', 'Enter a negative prompt'],
+    knots: ['Custom sampling schedule', 'Enter a strictly decreasing sequence from 0 to 1, ending with 0 recommended. Overrides steps.'],
+    'step-cache': ['Sampling step cache', 'Reuse intermediate sampling computations to accelerate inference. Results depend on the sampling schedule.'],
+    'step-cache-thresh': ['Sampling cache threshold', 'Reuse threshold, greater than 0. Larger values may increase both speed and output deviation.'],
+    'step-cache-alpha': ['Taylor cache coefficient', 'Prediction coefficient for Taylor cache mode.'],
+    'ref-tokens': ['Reference token pruning', 'full keeps all reference tokens. codec or pcrg can prune guidance video tokens. Non-uniform reference pruning is incompatible with actual sliding-window generation.', 'full, codec:0.7 or pcrg:0.7:0.4'],
+    'ref-vlm-drop': ['Visual encoder reference token pruning', 'Control whether visual language model tokens are pruned along with codec reference pruning.'],
+    'spark-topk': ['Spark attention retention ratio', 'Attention retained, greater than 0 and less than 1. Lower values are usually faster but may affect fidelity.'],
+    'spark-warmup': ['Spark warmup ratio', 'Fraction of initial sampling steps using full attention for warmup.'],
+    'spark-min-rows': ['Spark minimum attention rows', 'Enable Spark only at this attention row threshold. Smaller values allow sparse attention on short videos.'],
+    'cuda-graph': ['CUDA Graph acceleration', 'Capture and reuse fixed-shape DiT CUDA graphs. Auto mode applies to inputs with up to 16384 tokens.'],
+    'vram-budget': ['VRAM budget', 'Limit Tela VRAM budget with auto or a positive amount and unit.', 'auto, 16gb or 24576mb'],
+    'qkv-chunk': ['QKV chunk size', 'Use auto, off, or a positive multiple of 64 to reduce memory pressure on long sequences.', 'auto, off or 4096'],
+    'window-overlap': ['Sliding-window overlap frames', 'Overlap frames between adjacent temporal windows. 0 selects automatically.'],
+    'window-blend': ['Sliding-window blending', 'Controls overlap blending between adjacent windows. Auto chooses by generation type. Warmup with joint refinement (Tela v0.4.33+) warms each window separately then blends globally for smoother transitions.'],
+    'window-rope': ['Sliding-window RoPE position encoding', 'Compute position encoding locally per window or globally across time.'],
+    'quant-attn-dense': ['Dense attention quantization', 'Override the dense attention setting above. FP4 requires a Blackwell GPU.'],
+    'quant-attn-sparse': ['Sparse attention quantization', 'Override the sparse attention setting above. FP4 requires a Blackwell GPU.'],
+    'quant-vae-video-enc': ['Video VAE encoder quantization', 'Control encoding precision for video references.'],
+    'quant-vae-video-dec': ['Video VAE decoder quantization', 'Control video decoding precision. INT8:BF16 retains BF16 for key layers; INT4 requires an sm_86/89 GPU. TileShare is unsupported as of Tela v0.5.'],
+    'quant-text': ['Text encoder quantization', 'On Blackwell, Auto prefers NVFP4-AWQ, then W4A8 INT4, then INT8. Lower precision uses less memory. NVFP4 requires sm_120/121.'],
+    refmod: ['RefMod reference modules', 'Reuse pre-encoded reference modules. Separate multiple modules with commas, in the format name[:strength[:copies]]. Strength is 0–1, copies 1–10; use none to clear preset modules.', 'dama:1.0:1 or hero,scene:0.8'],
+    'gpu-limit': ['GPU usage limit', 'Limit GPU duty cycle as a percentage for sharing with ComfyUI or other programs. 100 is unlimited. Available since Tela v0.4.35.'],
+    'pix-fmt': ['MP4 pixel format', 'yuv420p has broader compatibility; yuv444p retains more chroma information.'],
+};
+const EXTRA_CHOICE_EN = {
+    '关闭': 'Off', '开启': 'On', '自动': 'Auto', '平均融合': 'Average blend', '固定衔接帧': 'Pin join frames',
+    '预热 + 联合修整': 'Warmup + joint refinement', '预热 4 步，携带 5 帧': 'Warm up 4 steps, carry 5 frames',
+    '局部': 'Local', '全局': 'Global', 'FP4（Blackwell）': 'FP4 (Blackwell)',
+    'INT8 + BF16 关键层': 'INT8 + BF16 key layers', 'INT4（sm_86/89）': 'INT4 (sm_86/89)',
+    'W4A8（INT4 权重）': 'W4A8 (INT4 weights)', 'NVFP4（Blackwell）': 'NVFP4 (Blackwell)', 'NVFP4 A8（Blackwell）': 'NVFP4 A8 (Blackwell)',
+};
+
+function localizedExtraParam(param) {
+    if (getLanguage() === 'zh-CN') return param;
+    const [label, description, placeholder] = EXTRA_PARAM_EN[param.key] || [];
+    return {
+        ...param,
+        label: tr(param.label, label || param.label),
+        description: tr(param.description, description || param.description),
+        placeholder: tr(param.placeholder, placeholder || param.placeholder),
+        choices: param.choices?.map(([value, name]) => [value, tr(name, EXTRA_CHOICE_EN[name] || name)]),
+    };
+}
 
 let mountedView;
 let mountedWorkspace;
@@ -120,9 +174,9 @@ function action(name, label, iconName, className = 'qin-btn-xs', attributes = ''
 
 function codePanel(title, key, copy = false) {
     return `<section class="qin-tela-code">
-        <div class="qin-tela-heading"><h3>${title}</h3>${copy ? action('copy', '复制', 'copy') : ''}</div>
-        ${copy ? '<p class="qin-tela-note">按当前运行参数生成。命令中的暂存路径仅用于当次任务。</p>' : ''}
-        <pre data-el="${key}"${copy ? '' : ' tabindex="0" aria-label="运行日志"'}></pre>
+        <div class="qin-tela-heading"><h3>${title}</h3>${copy ? action('copy', tr('复制', "Copy"), 'copy') : ''}</div>
+        ${copy ? ('<p class="qin-tela-note">' + tr("按当前运行参数生成。命令中的暂存路径仅用于当次任务。", "Generate using the current settings. Staging paths are for this task only.") + '</p>') : ''}
+        <pre data-el="${key}"${copy ? '' : tr(' tabindex="0" aria-label="运行日志"', " tabindex=\"0\" aria-label=\"Run log\"")}></pre>
     </section>`;
 }
 
@@ -130,70 +184,70 @@ function viewMarkup() {
     return `
         <header class="qin-tela-bar">
             <div class="qin-tela-actions">
-                ${icon('clapper', 20)}<h2>Tela 视频画布</h2>
+                ${icon('clapper', 20)}<h2>${tr("Tela 视频画布", "Tela video canvas")}</h2>
             </div>
             <div class="qin-tela-actions">
-                <div class="qin-seg-ctrl" role="group" aria-label="生成模式">
-                    <button type="button" data-mode="fl2va">FL2VA · 首尾帧</button>
-                    <button type="button" data-mode="ref2va">Ref2VA · 多参考</button>
-                    <button type="button" data-mode="remake">Remake · 动作迁移</button>
-                    <button type="button" data-mode="inpaint">局部重绘</button>
-                    <button type="button" data-mode="image">H3 图像</button>
+                <div class="qin-seg-ctrl" role="group" aria-label="${tr("生成模式", "Generation mode")}">
+                    <button type="button" data-mode="fl2va">${tr("FL2VA · 首尾帧", "FL2VA · First/last frame")}</button>
+                    <button type="button" data-mode="ref2va">${tr("Ref2VA · 多参考", "Ref2VA · Multi-reference")}</button>
+                    <button type="button" data-mode="remake">${tr("Remake · 动作迁移", "Remake · Motion transfer")}</button>
+                    <button type="button" data-mode="inpaint">${tr("局部重绘", "Inpaint")}</button>
+                    <button type="button" data-mode="image">${tr("H3 图像", "H3 image")}</button>
                 </div>
-                <a class="qin-btn-xs" data-el="frontend-link" hidden target="_blank" rel="noopener">打开独立页面 ${icon('arrowRight', 12)}</a>
+                <a class="qin-btn-xs" data-el="frontend-link" hidden target="_blank" rel="noopener">${tr("打开独立页面", "Open standalone page")} ${icon('arrowRight', 12)}</a>
             </div>
         </header>
 
         <details class="qin-panel qin-tela-connection" data-el="connection-settings">
-            <summary>${icon('plug', 14)}<strong>连接与端口</strong><span class="qin-tela-status" data-el="connection" role="status">正在读取配置…</span></summary>
+            <summary>${icon('plug', 14)}<strong>${tr("连接与端口", "Connection and ports")}</strong><span class="qin-tela-status" data-el="connection" role="status">${tr("正在读取配置…", "Loading configuration…")}</span></summary>
             <div class="qin-tela-panel">
                 <form class="qin-tela-panel" data-el="connection-form" autocomplete="off">
                     <div class="qin-tela-fields">
-                        ${field('算力位置', choiceInput('mode', [['local', '本机部署'], ['ssh', 'SSH 云算力']]))}
-                        ${field('Tela serve 端口', numberInput('servePort', DEFAULT_SERVE_PORT, 'min="1" max="65535" required'))}
-                        ${field('Tela 可执行文件', textInput('executable', 'placeholder="tela 或完整路径"'), 'qin-tela-span-2')}
-                        ${field('ComfyUI 模型目录', textInput('modelsDir', 'placeholder="ComfyUI/models 的实际路径"'), 'qin-tela-span-2')}
-                        ${field('环境激活脚本', textInput('environment', 'placeholder="可选，激活脚本的完整路径"'), 'qin-tela-span-2')}
-                        ${field('ComfyUI 请求地址', textInput('comfyUrl', 'placeholder="沿用工作室的视频 ComfyUI 地址" spellcheck="false"'), 'qin-tela-span-2')}
+                        ${field(tr('算力位置', "Compute location"), choiceInput('mode', [['local', tr('本机部署', "Local deployment")], ['ssh', tr('SSH 云算力', "SSH remote compute")]]))}
+                        ${field(tr('Tela serve 端口', "Tela serve port"), numberInput('servePort', DEFAULT_SERVE_PORT, 'min="1" max="65535" required'))}
+                        ${field(tr('Tela 可执行文件', "Tela executable"), textInput('executable', tr('placeholder="tela 或完整路径"', "placeholder=\"tela or full path\"")), 'qin-tela-span-2')}
+                        ${field(tr('ComfyUI 模型目录', "ComfyUI models directory"), textInput('modelsDir', tr('placeholder="ComfyUI/models 的实际路径"', "placeholder=\"Actual ComfyUI/models path\"")), 'qin-tela-span-2')}
+                        ${field(tr('环境激活脚本', "Environment activation script"), textInput('environment', tr('placeholder="可选，激活脚本的完整路径"', "placeholder=\"Optional, full path to activation script\"")), 'qin-tela-span-2')}
+                        ${field(tr('ComfyUI 请求地址', "ComfyUI request URL"), textInput('comfyUrl', tr('placeholder="沿用工作室的视频 ComfyUI 地址" spellcheck="false"', "placeholder=\"Use studio video ComfyUI URL\" spellcheck=\"false\"")), 'qin-tela-span-2')}
                         <div class="qin-tela-gpu-sharing qin-tela-span-2">
-                            ${field('ComfyUI 与 Tela 的部署关系', choiceInput('shareGpu', [['true', '同一台算力机'], ['false', '不同算力机']]))}
+                            ${field(tr('ComfyUI 与 Tela 的部署关系', "ComfyUI and Tela deployment"), choiceInput('shareGpu', [['true', tr('同一台算力机', "Same compute server")], ['false', tr('不同算力机', "Separate compute servers")]]))}
                             <p class="qin-tela-note" data-el="gpu-sharing-note"></p>
                             <span class="qin-tela-status" data-el="gpu-sharing-status" role="status" hidden></span>
                         </div>
                     </div>
                     <div class="qin-tela-fields" data-el="ssh-fields" hidden>
-                        ${field('SSH 主机', textInput('sshHost', 'placeholder="主机名、IP 或 OpenSSH Host 别名" spellcheck="false"'))}
-                        ${field('SSH 端口', numberInput('sshPort', '', 'min="1" max="65535" placeholder="按 SSH 配置"'))}
-                        ${field('SSH 用户', textInput('sshUser', 'placeholder="可沿用 SSH 配置"'))}
-                        ${field('SSH 密码', '<input class="qin-input" type="password" name="password" autocomplete="new-password" placeholder="密钥认证时留空" />')}
-                        ${field('SSH 私钥路径', textInput('identityFile', 'placeholder="可选，留空使用现有密钥或 SSH agent"'), 'qin-tela-span-2')}
-                        ${field('主机指纹', textInput('hostFingerprint', 'placeholder="已记录在 known_hosts 时可留空" spellcheck="false"'), 'qin-tela-span-2')}
+                        ${field(tr('SSH 主机', "SSH host"), textInput('sshHost', tr('placeholder="主机名、IP 或 OpenSSH Host 别名" spellcheck="false"', "placeholder=\"Hostname, IP or OpenSSH Host alias\" spellcheck=\"false\"")))}
+                        ${field(tr('SSH 端口', "SSH port"), numberInput('sshPort', '', tr('min="1" max="65535" placeholder="按 SSH 配置"', "min=\"1\" max=\"65535\" placeholder=\"Use SSH config\"")))}
+                        ${field(tr('SSH 用户', "SSH user"), textInput('sshUser', tr('placeholder="可沿用 SSH 配置"', "placeholder=\"Use SSH config if omitted\"")))}
+                        ${field(tr('SSH 密码', "SSH password"), ('<input class="qin-input" type="password" name="password" autocomplete="new-password" placeholder="' + tr("密钥认证时留空", "Leave blank for key authentication") + '" />'))}
+                        ${field(tr('SSH 私钥路径', "SSH private key path"), textInput('identityFile', tr('placeholder="可选，留空使用现有密钥或 SSH agent"', "placeholder=\"Optional, use existing keys or SSH agent\"")), 'qin-tela-span-2')}
+                        ${field(tr('主机指纹', "Host fingerprint"), textInput('hostFingerprint', tr('placeholder="已记录在 known_hosts 时可留空" spellcheck="false"', "placeholder=\"Leave blank if recorded in known_hosts\" spellcheck=\"false\"")), 'qin-tela-span-2')}
                     </div>
-                    <p class="qin-tela-note">ComfyUI 地址填工作室实际连接的入口，例如映射到本机的 <code>http://127.0.0.1:8288</code>。Tela 和 ComfyUI 使用独立端口。</p>
+                    <p class="qin-tela-note">${tr("ComfyUI 地址填工作室实际连接的入口，例如映射到本机的", "Enter the actual ComfyUI endpoint used by the studio, e.g. a local forwarded address")} <code>http://127.0.0.1:8288</code>${tr("。Tela 和 ComfyUI 使用独立端口。", ". Tela and ComfyUI use separate ports.")}</p>
                     <p class="qin-tela-status" data-el="connection-details" role="status" hidden></p>
                     <div class="qin-tela-actions">
-                        ${action('connect', '连接并扫描模型', 'plug', 'qin-btn qin-btn-soft')}
-                        ${action('restart', '重启 Tela', 'refresh')}
-                        ${action('free', '释放 Tela 显存', 'cpu')}
+                        ${action('connect', tr('连接并扫描模型', "Connect and scan models"), 'plug', 'qin-btn qin-btn-soft')}
+                        ${action('restart', tr('重启 Tela', "Restart Tela"), 'refresh')}
+                        ${action('free', tr('释放 Tela 显存', "Free Tela VRAM"), 'cpu')}
                     </div>
                 </form>
                 <form class="qin-tela-actions" data-el="port-form" hidden>
-                    ${field('独立页面端口', numberInput('port', DEFAULT_FRONTEND_PORT, 'min="1" max="65535" required'))}
-                    ${action('frontend', '应用端口', 'save')}
+                    ${field(tr('独立页面端口', "Standalone page port"), numberInput('port', DEFAULT_FRONTEND_PORT, 'min="1" max="65535" required'))}
+                    ${action('frontend', tr('应用端口', "Apply port"), 'save')}
                     <span class="qin-tela-status" data-el="frontend-status" role="status"></span>
                 </form>
             </div>
         </details>
 
         <section class="qin-panel qin-tela-panel qin-tela-privacy">
-            <div class="qin-tela-heading"><h3>隐私运行</h3><span class="qin-tela-status" data-el="privacy-status" role="status">读取设置中…</span></div>
+            <div class="qin-tela-heading"><h3>${tr("隐私运行", "Private execution")}</h3><span class="qin-tela-status" data-el="privacy-status" role="status">${tr("读取设置中…", "Loading settings…")}</span></div>
             <div class="qin-tela-actions">
-                <label class="qin-inline-row qin-tela-privacy-toggle"><input type="checkbox" data-el="privacy-enabled" /> 内存模式</label>
-                <label class="qin-inline-row">保留最近 <input class="qin-input mono" type="number" min="1" max="25" step="1" value="10" data-el="privacy-limit" aria-label="内存成片保留数量" /> 条成片</label>
-                ${action('save-privacy', '应用上限', 'save')}
-                ${action('clear-privacy', '清空内存素材', 'trash', 'qin-btn-xs is-danger')}
+                <label class="qin-inline-row qin-tela-privacy-toggle"><input type="checkbox" data-el="privacy-enabled" /> ${tr("内存模式", "In-memory mode")}</label>
+                <label class="qin-inline-row">${tr("保留最近", "Keep last")} <input class="qin-input mono" type="number" min="1" max="25" step="1" value="10" data-el="privacy-limit" aria-label="${tr("内存成片保留数量", "In-memory output retention")}" /> ${tr("条成片", "outputs")}</label>
+                ${action('save-privacy', tr('应用上限', "Apply limit"), 'save')}
+                ${action('clear-privacy', tr('清空内存素材', "Clear in-memory assets"), 'trash', 'qin-btn-xs is-danger')}
             </div>
-            <p class="qin-tela-note" data-el="privacy-note">内存模式用于 SSH 云算力，新上传素材及新成片保存在内存，达到上限自动清理最早的成片。</p>
+            <p class="qin-tela-note" data-el="privacy-note">${tr("内存模式用于 SSH 云算力，新上传素材及新成片保存在内存，达到上限自动清理最早的成片。", "In-memory mode for SSH compute stores newly uploaded assets and outputs in memory, automatically removing the oldest outputs at the limit.")}</p>
         </section>
 
         <div class="qin-tela-layout">
@@ -201,7 +255,7 @@ function viewMarkup() {
             <form class="qin-tela-settings" data-el="generation-form">
                 <section class="qin-panel qin-tela-panel">
                     <div class="qin-tela-heading">
-                        <h3 data-el="asset-title">首尾帧</h3>
+                        <h3 data-el="asset-title">${tr("首尾帧", "First/last frame")}</h3>
                         <span class="qin-tela-note" data-el="asset-summary"></span>
                     </div>
                     <div class="qin-tela-assets" data-el="assets"></div>
@@ -209,138 +263,138 @@ function viewMarkup() {
                     <div class="qin-tela-actions" data-el="library" hidden></div>
                     <p class="qin-tela-status" data-el="asset-status" role="status" hidden></p>
                     <input type="file" data-el="input-files" hidden />
-                    ${field('提示词', '<textarea class="qin-textarea" name="prompt" rows="4" placeholder="写下画面、动作、运镜和声音" required></textarea>')}
-                    <label class="qin-inline-row" data-el="auto-size-row" hidden><input type="checkbox" name="autoSize" checked /> 沿用输入素材的尺寸与帧数（帧数填 0）</label>
+                    ${field(tr('提示词', "Prompt"), ('<textarea class="qin-textarea" name="prompt" rows="4" placeholder="' + tr("写下画面、动作、运镜和声音", "Describe visuals, action, camera motion, and sound") + '" required></textarea>'))}
+                    <label class="qin-inline-row" data-el="auto-size-row" hidden><input type="checkbox" name="autoSize" checked /> ${tr("沿用输入素材的尺寸与帧数（帧数填 0）", "Reuse input dimensions and frame count (set frames to 0)")}</label>
                     <div class="qin-tela-measure">
-                        ${field('宽度', numberInput('width', 768, 'min="32" max="8192" step="32" required'))}
-                        ${field('高度', numberInput('height', 448, 'min="32" max="8192" step="32" required'))}
-                        ${field('帧数', numberInput('frames', 73, 'min="0" max="100000" required'), 'qin-tela-video-only')}
-                        ${field('音频', choiceInput('audio', [['generate', '生成音频'], ['none', '关闭'], ['forced', '沿用参考音频']]), 'qin-tela-video-only')}
+                        ${field(tr('宽度', "Width"), numberInput('width', 768, 'min="32" max="8192" step="32" required'))}
+                        ${field(tr('高度', "Height"), numberInput('height', 448, 'min="32" max="8192" step="32" required'))}
+                        ${field(tr('帧数', "Frames"), numberInput('frames', 73, 'min="0" max="100000" required'), 'qin-tela-video-only')}
+                        ${field(tr('音频', "Audio"), choiceInput('audio', [['generate', tr('生成音频', "Generate audio")], ['none', tr('关闭', "Off")], ['forced', tr('沿用参考音频', "Reuse reference audio")]]), 'qin-tela-video-only')}
                     </div>
                     <p class="qin-tela-note" data-el="duration"></p>
                     <div class="qin-tela-panel" data-el="remake-settings" hidden>
                         <div class="qin-tela-fields qin-tela-fields-wide">
-                            ${field('Remake 类型', choiceInput('remakeKind', [['swap', '角色替换（swap）'], ['edit', '外观编辑（edit）']]))}
-                            ${field('定位帧', textInput('pins', 'placeholder="如 0 或 0,45，留空不定位"'))}
-                            ${field('关键帧范围', numberInput('keyframeUntil', '', 'min="0" max="1" step="any" placeholder="预设 0.9"'))}
+                            ${field(tr('Remake 类型', "Remake type"), choiceInput('remakeKind', [['swap', tr('角色替换（swap）', "Character replacement (swap)")], ['edit', tr('外观编辑（edit）', "Appearance editing (edit)")]]))}
+                            ${field(tr('定位帧', "Anchor frames"), textInput('pins', tr('placeholder="如 0 或 0,45，留空不定位"', "placeholder=\"e.g. 0 or 0,45. Blank for no anchors\"")))}
+                            ${field(tr('关键帧范围', "Keyframe range"), numberInput('keyframeUntil', '', tr('min="0" max="1" step="any" placeholder="预设 0.9"', "min=\"0\" max=\"1\" step=\"any\" placeholder=\"Preset: 0.9\"")))}
                         </div>
-                        <label class="qin-inline-row"><input type="checkbox" name="samplingOverride" /> 覆盖预设的采样器、CFG 与步数</label>
-                        <p class="qin-tela-note">需要一段动作引导视频和至少一张角色图（或在进阶参数里用 RefMod 代替角色图）。预设已选好 Euler、CFG 1.0 和沿用引导视频音频，一般不必改。定位帧把对应序号的角色图固定在该帧。需要 Remake 主模型，没有时请先到算力机下载。</p>
+                        <label class="qin-inline-row"><input type="checkbox" name="samplingOverride" /> ${tr("覆盖预设的采样器、CFG 与步数", "Override preset sampler, CFG, and steps")}</label>
+                        <p class="qin-tela-note">${tr("需要一段动作引导视频和至少一张角色图（或在进阶参数里用 RefMod 代替角色图）。预设已选好 Euler、CFG 1.0 和沿用引导视频音频，一般不必改。定位帧把对应序号的角色图固定在该帧。需要 Remake 主模型，没有时请先到算力机下载。", "Requires a motion reference video and at least one character image (or a RefMod in advanced parameters). The preset uses Euler, CFG 1.0, and the reference video audio. Anchor frames fix matching character images to specified frames. Download the Remake base model on the compute server if needed.")}</p>
                     </div>
                     <div class="qin-tela-panel" data-el="inpaint-settings" hidden>
                         <div class="qin-tela-fields qin-tela-fields-wide">
-                            ${field('去噪强度', numberInput('denoise', 1, 'min="0.01" max="1" step="any"'))}
-                            ${field('差分扩散', choiceInput('diffDiffusion', [['auto', '自动'], ['on', '开启'], ['off', '关闭']]))}
-                            ${field('蒙版扩张 px', numberInput('maskGrow', 0, 'min="0" max="512" step="1"'))}
-                            ${field('蒙版羽化 px', numberInput('maskFeather', 0, 'min="0" max="512" step="1"'))}
+                            ${field(tr('去噪强度', "Denoise strength"), numberInput('denoise', 1, 'min="0.01" max="1" step="any"'))}
+                            ${field(tr('差分扩散', "Differential diffusion"), choiceInput('diffDiffusion', [['auto', tr('自动', "Auto")], ['on', tr('开启', "On")], ['off', tr('关闭', "Off")]]))}
+                            ${field(tr('蒙版扩张 px', "Mask expansion (px)"), numberInput('maskGrow', 0, 'min="0" max="512" step="1"'))}
+                            ${field(tr('蒙版羽化 px', "Mask feather (px)"), numberInput('maskFeather', 0, 'min="0" max="512" step="1"'))}
                         </div>
                         <div class="qin-tela-actions">
-                            <label class="qin-inline-row"><input type="checkbox" name="facefix" /> FaceFix 面部修复</label>
-                            <label class="qin-inline-row"><input type="checkbox" name="maskInvert" /> 反转蒙版</label>
+                            <label class="qin-inline-row"><input type="checkbox" name="facefix" /> ${tr("FaceFix 面部修复", "FaceFix")}</label>
+                            <label class="qin-inline-row"><input type="checkbox" name="maskInvert" /> ${tr("反转蒙版", "Invert mask")}</label>
                         </div>
-                        <p class="qin-tela-note">蒙版里白色重绘、黑色保留、灰色按比例羽化。去噪强度小于 1 时只在原画面基础上轻度修改。画布为图片时输出单张图片，画布为视频时输出视频。局部重绘无法沿用画布视频自带的音频，音频请选择生成、关闭或用参考音频。</p>
+                        <p class="qin-tela-note">${tr("蒙版里白色重绘、黑色保留、灰色按比例羽化。去噪强度小于 1 时只在原画面基础上轻度修改。画布为图片时输出单张图片，画布为视频时输出视频。局部重绘无法沿用画布视频自带的音频，音频请选择生成、关闭或用参考音频。", "White areas are redrawn, black areas preserved, and gray areas blended proportionally. Denoise below 1 makes subtle edits. An image canvas outputs an image, a video canvas outputs a video. Inpainting cannot reuse canvas video audio. Choose generated, muted, or reference audio.")}</p>
                     </div>
                 </section>
 
                 <section class="qin-panel qin-tela-panel">
-                    <div class="qin-tela-heading"><h3>模型与采样</h3>${action('connect-settings', '算力设置', 'sliders')}</div>
-                    ${field('主模型', '<select class="qin-select" name="checkpointSelect"></select>')}
-                    <div data-el="checkpoint-manual" hidden>${field('主模型路径', textInput('checkpoint', 'placeholder="相对于模型目录的 .safetensors 路径"'))}</div>
+                    <div class="qin-tela-heading"><h3>${tr("模型与采样", "Model and sampling")}</h3>${action('connect-settings', tr('算力设置', "Compute settings"), 'sliders')}</div>
+                    ${field(tr('主模型', "Base model"), '<select class="qin-select" name="checkpointSelect"></select>')}
+                    <div data-el="checkpoint-manual" hidden>${field(tr('主模型路径', "Base model path"), textInput('checkpoint', tr('placeholder="相对于模型目录的 .safetensors 路径"', "placeholder=\"Relative .safetensors path in models directory\"")))}</div>
                     <div class="qin-tela-fields qin-tela-fields-wide">
-                        ${field('采样器', choiceInput('sampler', [['lcm', 'LCM'], ['euler', 'Euler'], ['piflow', 'PiFlow']]))}
-                        ${field('步数', numberInput('steps', '', 'min="1" max="10000" placeholder="自动"'))}
+                        ${field(tr('采样器', "Sampler"), choiceInput('sampler', [['lcm', 'LCM'], ['euler', 'Euler'], ['piflow', 'PiFlow']]))}
+                        ${field(tr('步数', "Steps"), numberInput('steps', '', tr('min="1" max="10000" placeholder="自动"', "min=\"1\" max=\"10000\" placeholder=\"Auto\"")))}
                         ${field('CFG', numberInput('cfg', 1, 'min="0" max="100" step="any" required'))}
-                        ${field('Shift', textInput('shift', 'placeholder="自动，可填 12/3"'))}
+                        ${field('Shift', textInput('shift', tr('placeholder="自动，可填 12/3"', "placeholder=\"Auto, e.g. 12/3\"")))}
                     </div>
                     <div class="qin-tela-actions">
-                        ${field('随机种子', numberInput('seed', -1, 'min="-1" max="9007199254740991" required'))}
+                        ${field(tr('随机种子', "Random seed"), numberInput('seed', -1, 'min="-1" max="9007199254740991" required'))}
                     </div>
-                    <div class="qin-tela-heading"><h3>LoRA</h3>${action('lora', '添加 LoRA', 'plus')}</div>
+                    <div class="qin-tela-heading"><h3>LoRA</h3>${action('lora', tr('添加 LoRA', "Add LoRA"), 'plus')}</div>
                     <div class="qin-tela-settings" data-el="loras"></div>
                     <datalist data-el="lora-options"></datalist>
 
                     <details>
-                        <summary><strong>进阶参数</strong></summary>
+                        <summary><strong>${tr("进阶参数", "Advanced parameters")}</strong></summary>
                         <div class="qin-tela-panel">
                             <div class="qin-tela-fields qin-tela-fields-wide">
-                                ${field('Spark 稀疏注意力', choiceInput('spark', [['auto', '自动'], ['on', '开启'], ['off', '关闭']]))}
-                                ${field('滑窗帧数', numberInput('windowFrames', 0, 'min="0" max="100000" required'), 'qin-tela-video-only')}
+                                ${field(tr('Spark 稀疏注意力', "Spark sparse attention"), choiceInput('spark', [['auto', tr('自动', "Auto")], ['on', tr('开启', "On")], ['off', tr('关闭', "Off")]]))}
+                                ${field(tr('滑窗帧数', "Sliding window frames"), numberInput('windowFrames', 0, 'min="0" max="100000" required'), 'qin-tela-video-only')}
                                 ${field('MP4 CRF', numberInput('crf', 16, 'min="0" max="51" required'), 'qin-tela-video-only')}
-                                ${field('量化', choiceInput('quant', [['auto', '自动'], ['bf16', 'BF16'], ['int8', 'INT8'], ['w4a4', 'W4A4'], ['w4a8', 'W4A8'], ['nvfp4', 'NVFP4'], ['nvfp4a8', 'NVFP4A8']]))}
-                                ${field('注意力量化', choiceInput('attentionQuant', [['auto', '自动'], ['fp4', 'FP4（Blackwell）']]))}
+                                ${field(tr('量化', "Quantization"), choiceInput('quant', [['auto', tr('自动', "Auto")], ['bf16', 'BF16'], ['int8', 'INT8'], ['w4a4', 'W4A4'], ['w4a8', 'W4A8'], ['nvfp4', 'NVFP4'], ['nvfp4a8', 'NVFP4A8']]))}
+                                ${field(tr('注意力量化', "Attention quantization"), choiceInput('attentionQuant', [['auto', tr('自动', "Auto")], ['fp4', 'FP4（Blackwell）']]))}
                             </div>
-                            <p class="qin-tela-note qin-tela-video-only">滑窗填 0 时关闭。CRF 越低，压缩越轻、文件通常越大。</p>
-                            <p class="qin-tela-note">FP4 注意力需 Tela v0.4.11 及以上版本，并需要支持 sm_120/121 的 Blackwell GPU（如 RTX 5090），可与 Spark 搭配。</p>
+                            <p class="qin-tela-note qin-tela-video-only">${tr("滑窗填 0 时关闭。CRF 越低，压缩越轻、文件通常越大。", "Set sliding window to 0 to disable it. Lower CRF means less compression and usually larger files.")}</p>
+                            <p class="qin-tela-note">${tr("FP4 注意力需 Tela v0.4.11 及以上版本，并需要支持 sm_120/121 的 Blackwell GPU（如 RTX 5090），可与 Spark 搭配。", "FP4 attention requires Tela v0.4.11 or later and a Blackwell GPU supporting sm_120/121 (e.g. RTX 5090). Compatible with Spark.")}</p>
                             <div class="qin-tela-panel" data-el="ref-cache-settings" hidden>
-                                ${field('参考素材缓存', choiceInput('refCache', [['off', '关闭（默认）'], ['auto', '自动'], ['dna', '启用 DnA']]))}
-                                <p class="qin-tela-note">Tela v0.4.9 起支持。自动模式按可复用参考 token 比例决定是否启用，DnA 模式主动复用采样过程中的参考 KV，可与 Spark 搭配。</p>
+                                ${field(tr('参考素材缓存', "Reference asset cache"), choiceInput('refCache', [['off', tr('关闭（默认）', "Off (default)")], ['auto', tr('自动', "Auto")], ['dna', tr('启用 DnA', "Enable DnA")]]))}
+                                <p class="qin-tela-note">${tr("Tela v0.4.9 起支持。自动模式按可复用参考 token 比例决定是否启用，DnA 模式主动复用采样过程中的参考 KV，可与 Spark 搭配。", "Supported since Tela v0.4.9. Auto mode uses the share of reusable reference tokens; DnA reuses reference KV during sampling. Compatible with Spark.")}</p>
                             </div>
                             <div class="qin-tela-settings" data-el="extra-params"></div>
                             <div class="qin-tela-extra-add">
-                                ${field('可选参数', '<select class="qin-select" data-el="extra-param-picker"></select>')}
-                                ${action('add-extra-param', '添加参数', 'plus', 'qin-btn-xs', 'disabled')}
+                                ${field(tr('可选参数', "Optional parameter"), '<select class="qin-select" data-el="extra-param-picker"></select>')}
+                                ${action('add-extra-param', tr('添加参数', "Add parameter"), 'plus', 'qin-btn-xs', 'disabled')}
                             </div>
                         </div>
                     </details>
                     <div class="qin-tela-actions" data-el="render-preset-row">
-                        ${action('save-render-preset', '保存为分镜参数', 'save')}
+                        ${action('save-render-preset', tr('保存为分镜参数', "Save as storyboard settings"), 'save')}
                         <span class="qin-tela-status" data-el="render-preset-status" role="status"></span>
                     </div>
                 </section>
             </form>
 
             <section class="qin-panel qin-tela-panel" data-el="refmod-panel">
-                <div class="qin-tela-heading"><h3>RefMod 参考模块</h3><span class="qin-tela-note" data-el="refmod-count"></span></div>
-                <p class="qin-tela-note">把常用的角色图、场景图或声音预先编码成可复用的模块，之后出片只需在进阶参数里填名称，省去每次重复编码。</p>
+                <div class="qin-tela-heading"><h3>${tr("RefMod 参考模块", "RefMod reference modules")}</h3><span class="qin-tela-note" data-el="refmod-count"></span></div>
+                <p class="qin-tela-note">${tr("把常用的角色图、场景图或声音预先编码成可复用的模块，之后出片只需在进阶参数里填名称，省去每次重复编码。", "Pre-encode frequently used character, scene, or audio references as reusable modules. Enter the module name in advanced parameters to avoid re-encoding on each run.")}</p>
                 <div class="qin-tela-extra-add">
-                    ${field('已有模块', '<select class="qin-select" data-el="refmod-picker"></select>')}
-                    ${action('use-refmod', '加入进阶参数', 'plus', 'qin-btn-xs', 'disabled')}
+                    ${field(tr('已有模块', "Available modules"), '<select class="qin-select" data-el="refmod-picker"></select>')}
+                    ${action('use-refmod', tr('加入进阶参数', "Add to advanced parameters"), 'plus', 'qin-btn-xs', 'disabled')}
                 </div>
                 <details>
-                    <summary><strong>构建新的 RefMod</strong></summary>
+                    <summary><strong>${tr("构建新的 RefMod", "Build new RefMod")}</strong></summary>
                     <div class="qin-tela-panel">
                         <div class="qin-tela-fields">
-                            ${field('名称', '<input class="qin-input mono" type="text" data-refmod-field="name" maxlength="128" placeholder="如 dama，字母数字开头" autocomplete="off" />')}
-                            ${field('概念类型', '<input class="qin-input mono" type="text" data-refmod-field="concept" maxlength="40" placeholder="如 character，可留空" autocomplete="off" />')}
-                            ${field('保留强度', choiceInput('refmodRetention', [['', '默认'], ['fully_preserved', '完全保留'], ['partially_preserved', '部分保留'], ['attribute_transfer', '属性迁移'], ['weak_reference', '弱参考']]).replace('name="refmodRetention"', 'data-refmod-field="retention"'))}
-                            ${field('数据精度', choiceInput('refmodDtype', [['', '默认（f32）'], ['bf16', 'bf16'], ['f16', 'f16']]).replace('name="refmodDtype"', 'data-refmod-field="dtype"'))}
-                            ${field('描述', '<input class="qin-input" type="text" data-refmod-field="description" maxlength="500" placeholder="可选，写给自己看的备注" autocomplete="off" />', 'qin-tela-span-2')}
+                            ${field(tr('名称', "Name"), ('<input class="qin-input mono" type="text" data-refmod-field="name" maxlength="128" placeholder="' + tr("如 dama，字母数字开头", "e.g. dama, starts with a letter or digit") + '" autocomplete="off" />'))}
+                            ${field(tr('概念类型', "Concept type"), ('<input class="qin-input mono" type="text" data-refmod-field="concept" maxlength="40" placeholder="' + tr("如 character，可留空", "e.g. character, optional") + '" autocomplete="off" />'))}
+                            ${field(tr('保留强度', "Retention strength"), choiceInput('refmodRetention', [['', tr('默认', "Default")], ['fully_preserved', tr('完全保留', "Fully preserved")], ['partially_preserved', tr('部分保留', "Partially preserved")], ['attribute_transfer', tr('属性迁移', "Attribute transfer")], ['weak_reference', tr('弱参考', "Weak reference")]]).replace('name="refmodRetention"', 'data-refmod-field="retention"'))}
+                            ${field(tr('数据精度', "Data precision"), choiceInput('refmodDtype', [['', tr('默认（f32）', "Default (f32)")], ['bf16', 'bf16'], ['f16', 'f16']]).replace('name="refmodDtype"', 'data-refmod-field="dtype"'))}
+                            ${field(tr('描述', "Description"), ('<input class="qin-input" type="text" data-refmod-field="description" maxlength="500" placeholder="' + tr("可选，写给自己看的备注", "Optional note for yourself") + '" autocomplete="off" />'), 'qin-tela-span-2')}
                         </div>
                         <div class="qin-tela-private-history" data-el="refmod-assets"></div>
                         <div class="qin-tela-actions" data-el="refmod-actions"></div>
                         <div class="qin-tela-actions" data-el="refmod-library" hidden></div>
                         <div class="qin-tela-actions">
-                            ${action('build-refmod', '构建 RefMod', 'play', 'qin-btn qin-btn-soft')}
+                            ${action('build-refmod', tr('构建 RefMod', "Build RefMod"), 'play', 'qin-btn qin-btn-soft')}
                             <span class="qin-tela-status" data-el="refmod-status" role="status"></span>
                         </div>
-                        <p class="qin-tela-note">构建会占用显卡并先释放 Tela 与 ComfyUI 的显存，素材越多耗时越长。隐私运行下不能构建。</p>
+                        <p class="qin-tela-note">${tr("构建会占用显卡并先释放 Tela 与 ComfyUI 的显存，素材越多耗时越长。隐私运行下不能构建。", "Building uses the GPU and first frees Tela and ComfyUI VRAM. More assets take longer. Unavailable in private mode.")}</p>
                     </div>
                 </details>
             </section>
             </div>
 
-            <section class="qin-panel qin-tela-panel" aria-label="预览和执行结果">
+            <section class="qin-panel qin-tela-panel" aria-label="${tr("预览和执行结果", "Preview and results")}">
                 <div class="qin-tela-heading">
-                    <h3 data-el="stage-title">视频预览</h3>
-                    <span class="qin-tela-status" data-el="run-status" role="status">等待生成</span>
+                    <h3 data-el="stage-title">${tr("视频预览", "Video preview")}</h3>
+                    <span class="qin-tela-status" data-el="run-status" role="status">${tr("等待生成", "Waiting for generation")}</span>
                 </div>
                 <span class="qin-tela-status mono" data-el="render-time" hidden></span>
                 <div class="qin-tela-stage" data-el="stage">
-                    <div class="qin-tela-stage-blank" data-el="blank">${icon('film', 27)}<span>生成完成后在这里播放</span></div>
-                    <video data-el="video" controls playsinline preload="metadata" aria-label="Tela 生成视频" hidden></video>
-                    <img data-el="image" alt="Tela 生成图片" hidden />
+                    <div class="qin-tela-stage-blank" data-el="blank">${icon('film', 27)}<span>${tr("生成完成后在这里播放", "Outputs play here once generated")}</span></div>
+                    <video data-el="video" controls playsinline preload="metadata" aria-label="${tr("Tela 生成视频", "Generate Tela video")}" hidden></video>
+                    <img data-el="image" alt="${tr("Tela 生成图片", "Generate Tela image")}" hidden />
                 </div>
                 <div class="qin-tela-actions">
-                    <button type="button" class="qin-btn qin-btn-primary" data-action="generate">${icon('play', 13)} <span data-el="generate-label">生成视频</span></button>
-                    ${action('preview', '预览命令', 'eye', 'qin-btn')}
-                    <a class="qin-btn-xs" data-el="download" download hidden>${icon('download', 13)} 下载成品</a>
+                    <button type="button" class="qin-btn qin-btn-primary" data-action="generate">${icon('play', 13)} <span data-el="generate-label">${tr("生成视频", "Generate video")}</span></button>
+                    ${action('preview', tr('预览命令', "Preview command"), 'eye', 'qin-btn')}
+                    <a class="qin-btn-xs" data-el="download" download hidden>${icon('download', 13)} ${tr("下载成品", "Download output")}</a>
                 </div>
                 <section class="qin-tela-panel" data-el="private-history" hidden>
-                    <div class="qin-tela-heading"><h3>内存成片</h3><span class="qin-tela-note" data-el="private-count"></span></div>
+                    <div class="qin-tela-heading"><h3>${tr("内存成片", "In-memory outputs")}</h3><span class="qin-tela-note" data-el="private-count"></span></div>
                     <div class="qin-tela-private-history" data-el="private-list"></div>
                 </section>
-                ${codePanel('等效 Tela 命令', 'command', true)}
-                ${codePanel('运行日志', 'log')}
+                ${codePanel(tr('等效 Tela 命令', "Equivalent Tela command"), 'command', true)}
+                ${codePanel(tr('运行日志', "Run log"), 'log')}
             </section>
         </div>`;
 }
@@ -353,10 +407,10 @@ function renderMedia(asset, label, slot, token = '') {
     if (url && asset.kind === 'video') preview = `<video src="${url}" muted playsinline preload="metadata" aria-label="${name}"></video>`;
     return `<div class="qin-tela-card"${token ? '' : ` data-drop-slot="${slot}"`}>
         ${preview}
-        <div class="qin-tela-name" title="${name}">${name}${asset.ephemeral ? ' · 内存' : ''}</div>
+        <div class="qin-tela-name" title="${name}">${name}${asset.ephemeral ? tr(' · 内存', " · In memory") : ''}</div>
         <div class="qin-tela-card-meta">
-            ${token ? action('insert', escapeHtml(token), 'plus', 'qin-btn-xs', `data-token="${escapeHtml(token)}" title="插入提示词"`) : `<span class="qin-tela-card-label">${label}</span>`}
-            ${action('remove-asset', '', 'x', 'qin-btn-xs', `data-slot="${slot}" aria-label="移除${escapeHtml(token || label)}"`)}
+            ${token ? action('insert', escapeHtml(token), 'plus', 'qin-btn-xs', tr(`data-token="${escapeHtml(token)}" title="插入提示词"`, tr.format`data-token="${escapeHtml(token)}" title="Insert into prompt"`)) : `<span class="qin-tela-card-label">${label}</span>`}
+            ${action('remove-asset', '', 'x', 'qin-btn-xs', tr(`data-slot="${slot}" aria-label="移除${escapeHtml(token || label)}"`, tr.format`data-slot="${slot}" aria-label="Remove ${escapeHtml(token || label)}"`))}
         </div>
     </div>`;
 }
@@ -378,6 +432,21 @@ export function createTelaView({ workspaceId = '', comfyUrl = '', renderPresets 
     const form = el('generation-form');
     const fieldFor = name => form.elements.namedItem(name);
     const setting = name => connectionForm.elements.namedItem(name);
+    // 记录初始静态模板节点。语言改变时仅更新这一批原有文案，保留表单、播放器和运行状态。
+    function staticUiNodes(root) {
+        const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT);
+        const nodes = [];
+        while (walker.nextNode()) nodes.push(walker.currentNode);
+        return nodes;
+    }
+    const originalNodes = staticUiNodes(view);
+    const localizedAttributes = ['title', 'placeholder', 'aria-label'];
+    const snapshot = nodes => nodes.map(node => ({
+        text: node.nodeType === Node.TEXT_NODE ? node.nodeValue : null,
+        attrs: node.nodeType === Node.ELEMENT_NODE ? localizedAttributes.map(name => node.getAttribute(name)) : [],
+    }));
+    let staticCopy = snapshot(originalNodes);
+    let viewLanguage = getLanguage();
     const loraListId = `tela_loras_${++viewSequence}`;
     el('lora-options').id = loraListId;
     el('gpu-sharing-note').id = `tela_gpu_sharing_note_${viewSequence}`;
@@ -387,6 +456,7 @@ export function createTelaView({ workspaceId = '', comfyUrl = '', renderPresets 
     let frontendPort = DEFAULT_FRONTEND_PORT;
     let frontendEnabled = false;
     let connected = false;
+    let connectionSummary = [];
     let loading = true;
     let savedShareGpu = true;
     let savingShareGpu = false;
@@ -476,9 +546,9 @@ export function createTelaView({ workspaceId = '', comfyUrl = '', renderPresets 
         const checkpoints = Array.isArray(models.checkpoints) ? models.checkpoints : [];
         const loras = Array.isArray(models.loras) ? models.loras : [];
         modelSelect.replaceChildren(
-            new Option('使用 Tela 默认模型', ''),
+            new Option(tr('使用 Tela 默认模型', "Use Tela default model"), ''),
             ...checkpoints.map(model => new Option(model, model)),
-            new Option('手动填写路径', MODEL_MANUAL),
+            new Option(tr('手动填写路径', "Enter path manually"), MODEL_MANUAL),
         );
         modelSelect.value = current && !checkpoints.includes(current) ? MODEL_MANUAL : current;
         updateManualCheckpoint();
@@ -487,10 +557,10 @@ export function createTelaView({ workspaceId = '', comfyUrl = '', renderPresets 
         knownRefMods = Array.isArray(models.refmods) ? models.refmods : [];
         const picker = el('refmod-picker');
         const chosen = picker.value;
-        picker.replaceChildren(new Option(knownRefMods.length ? '选择已有 RefMod' : '算力机上还没有 RefMod', ''),
+        picker.replaceChildren(new Option(knownRefMods.length ? tr('选择已有 RefMod', "Select existing RefMod") : tr('算力机上还没有 RefMod', "No RefMods on compute server yet"), ''),
             ...knownRefMods.map(name => new Option(name, name)));
         picker.value = knownRefMods.includes(chosen) ? chosen : '';
-        el('refmod-count').textContent = knownRefMods.length ? `${knownRefMods.length} 个` : '';
+        el('refmod-count').textContent = knownRefMods.length ? tr(`${knownRefMods.length} 个`, tr.format`${knownRefMods.length} modules`) : '';
     }
 
     function updateManualCheckpoint() {
@@ -504,18 +574,18 @@ export function createTelaView({ workspaceId = '', comfyUrl = '', renderPresets 
         el('privacy-enabled').checked = privacy.enabled;
         el('privacy-limit').value = privacy.limit;
         const retained = privacy.retainedVideos || privacy.retainedAssets || privacy.enabled;
-        const usage = retained ? ` · ${privacy.retainedVideos || 0}/${privacy.limit} 条成片 · ${privacy.retainedAssets || 0} 个素材 · ${formatBytes(privacy.bytes || 0)}` : '';
-        setStatus('privacy-status', `${privacy.enabled ? '内存模式已开启' : '普通保存模式'}${usage}`, privacy.enabled ? 'ok' : '');
+        const usage = retained ? tr(` · ${privacy.retainedVideos || 0}/${privacy.limit} 条成片 · ${privacy.retainedAssets || 0} 个素材 · ${formatBytes(privacy.bytes || 0)}`, tr.format` · ${privacy.retainedVideos || 0}/${privacy.limit} outputs · ${privacy.retainedAssets || 0} assets · ${formatBytes(privacy.bytes || 0)}`) : '';
+        setStatus('privacy-status', `${privacy.enabled ? tr('内存模式已开启', "In-memory mode enabled") : tr('普通保存模式', "Standard storage mode")}${usage}`, privacy.enabled ? 'ok' : '');
         el('privacy-note').textContent = privacy.supported
-            ? '开启后，Tela 新上传素材与新成片只保存在内存。达到上限或内存预算时自动清理，已有落盘素材仍可从素材库读取。'
-            : '内存模式需要 SSH 云算力和远端内存文件系统。请先连接 SSH 云算力。';
+            ? tr('开启后，Tela 新上传素材与新成片只保存在内存。达到上限或内存预算时自动清理，已有落盘素材仍可从素材库读取。', "New Tela uploads and outputs are stored only in memory. The oldest are removed at the retention limit or memory budget. Saved assets remain available in the library.")
+            : tr('内存模式需要 SSH 云算力和远端内存文件系统。请先连接 SSH 云算力。', "In-memory mode requires SSH compute and a remote memory filesystem. Connect to SSH compute first.");
     }
 
     function renderPrivateHistory() {
         el('private-history').hidden = !privacy.enabled && !privateJobs.length;
-        el('private-count').textContent = `${privateJobs.length}/${privacy.limit} 条`;
+        el('private-count').textContent = tr(`${privateJobs.length}/${privacy.limit} 条`, tr.format`${privateJobs.length}/${privacy.limit} outputs`);
         const list = el('private-list');
-        const signature = privateJobs.map(item => item.id).join(',');
+        const signature = getLanguage() + ':' + privateJobs.map(item => item.id).join(',');
         if (list.dataset.signature === signature) return;
         list.dataset.signature = signature;
         list.innerHTML = privateJobs.map(item => {
@@ -523,7 +593,7 @@ export function createTelaView({ workspaceId = '', comfyUrl = '', renderPresets 
                 ${renderVideoThumbnail(item.result, icon('film', 20))}
                 <span>${escapeHtml(formatGenerationDuration(item.result?.durationMs ?? item.durationMs))}</span>
             </button>`;
-        }).join('') || '<span class="qin-tela-note">暂无内存成片</span>';
+        }).join('') || ('<span class="qin-tela-note">' + tr("暂无内存成片", "No in-memory outputs") + '</span>');
         if (view.isConnected) mountVideoThumbnails(list);
     }
 
@@ -565,10 +635,10 @@ export function createTelaView({ workspaceId = '', comfyUrl = '', renderPresets 
             el('privacy-limit').reportValidity();
             return;
         }
-        if (clear && !window.confirm('清空当前账号的所有内存素材和成片？')) return;
+        if (clear && !window.confirm(tr('清空当前账号的所有内存素材和成片？', "Clear all in-memory assets and outputs for this account?"))) return;
         savingPrivacy = true;
         updateButtons();
-        setStatus('privacy-status', clear ? '正在清理内存…' : '正在保存设置…');
+        setStatus('privacy-status', clear ? tr('正在清理内存…', "Clearing memory…") : tr('正在保存设置…', "Saving settings…"));
         try {
             const state = await api(clear ? '/privacy/clear' : '/privacy', {
                 method: clear ? 'POST' : 'PUT',
@@ -599,7 +669,8 @@ export function createTelaView({ workspaceId = '', comfyUrl = '', renderPresets 
         applyModels(state.models);
         const warning = typeof state.warning === 'string' ? state.warning : '';
         const gpu = state.health?.gpu?.name || state.health?.gpuName || '';
-        setStatus('connection', connected ? ['已连接', state.version, gpu].filter(Boolean).join(' · ') : '尚未连接', connected ? 'ok' : '');
+        connectionSummary = [state.version, gpu].filter(Boolean);
+        setStatus('connection', connected ? [tr('已连接', "Connected"), ...connectionSummary].join(' · ') : tr('尚未连接', "Disconnected"), connected ? 'ok' : '');
         setStatus('connection-details', warning, warning ? 'error' : '');
         el('connection-details').hidden = !warning;
         if (initial) {
@@ -623,8 +694,8 @@ export function createTelaView({ workspaceId = '', comfyUrl = '', renderPresets 
     function renderGpuSharing(shareGpu) {
         setting('shareGpu').value = String(shareGpu);
         el('gpu-sharing-note').textContent = shareGpu
-            ? '生成 Tela 视频前释放 ComfyUI 显存，提交 ComfyUI 任务前释放 Tela 显存。'
-            : '两个方向的自动显存释放均关闭。连接后仍可手动释放 Tela 显存。';
+            ? tr('生成 Tela 视频前释放 ComfyUI 显存，提交 ComfyUI 任务前释放 Tela 显存。', "Free ComfyUI VRAM before generating Tela video and free Tela VRAM before submitting ComfyUI tasks.")
+            : tr('两个方向的自动显存释放均关闭。连接后仍可手动释放 Tela 显存。', "Automatic VRAM release is disabled in both directions. You can still free Tela VRAM manually once connected.");
     }
 
     async function saveGpuSharing() {
@@ -638,14 +709,14 @@ export function createTelaView({ workspaceId = '', comfyUrl = '', renderPresets 
         savingShareGpu = true;
         updateButtons();
         renderGpuSharing(shareGpu);
-        setStatus('gpu-sharing-status', '正在保存部署关系…');
+        setStatus('gpu-sharing-status', tr('正在保存部署关系…', "Saving deployment arrangement…"));
         try {
             const state = await api('/gpu-sharing', { method: 'PUT', payload: { shareGpu } });
-            if (typeof state.shareGpu !== 'boolean') throw new Error('工作室未确认保存结果');
+            if (typeof state.shareGpu !== 'boolean') throw new Error(tr('工作室未确认保存结果', "The studio did not confirm the save"));
             savedShareGpu = state.shareGpu;
-            setStatus('gpu-sharing-status', '已保存', 'ok');
+            setStatus('gpu-sharing-status', tr('已保存', "Saved"), 'ok');
         } catch (error) {
-            setStatus('gpu-sharing-status', `保存失败，已恢复原设置。${error.message}`, 'error');
+            setStatus('gpu-sharing-status', tr(`保存失败，已恢复原设置。${error.message}`, tr.format`Save failed. Previous settings restored. ${error.message}`), 'error');
         } finally {
             renderGpuSharing(savedShareGpu);
             savingShareGpu = false;
@@ -661,25 +732,25 @@ export function createTelaView({ workspaceId = '', comfyUrl = '', renderPresets 
     function updateDuration() {
         const input = fieldFor('frames');
         const frames = Number(input.value);
-        input.setCustomValidity(frames > 0 && frames < 5 ? '帧数请填 0 或至少 5 帧。' : '');
+        input.setCustomValidity(frames > 0 && frames < 5 ? tr('帧数请填 0 或至少 5 帧。', "Enter 0 or at least 5 frames.") : '');
         if (outputKind() === 'image') {
-            el('duration').textContent = '输出单张图片。';
+            el('duration').textContent = tr('输出单张图片。', "Outputs a single image.");
             return;
         }
         if (!input.value || !input.validity.valid) {
-            el('duration').textContent = '填 0 自动选择时长，或填至少 5 帧。';
+            el('duration').textContent = tr('填 0 自动选择时长，或填至少 5 帧。', "Enter 0 for automatic duration, or at least 5 frames.");
             return;
         }
         if (frames === 0) {
             const guided = (mode === 'ref2va' || mode === 'remake') && selectedFiles.refs.some(asset => asset.kind === 'video');
-            el('duration').textContent = guided ? '按引导视频时长生成 · 24 fps'
-                : mode === 'inpaint' && selectedFiles.canvas?.kind === 'video' ? '按画布视频时长生成 · 24 fps'
-                    : '使用 Tela 默认帧数 · 24 fps';
+            el('duration').textContent = guided ? tr('按引导视频时长生成 · 24 fps', "Match motion reference duration · 24 fps")
+                : mode === 'inpaint' && selectedFiles.canvas?.kind === 'video' ? tr('按画布视频时长生成 · 24 fps', "Match canvas video duration · 24 fps")
+                    : tr('使用 Tela 默认帧数 · 24 fps', "Use Tela default frames · 24 fps");
             return;
         }
         const rounded = frames > 1 ? 17 * Math.max(0, Math.ceil((frames - 5) / 17)) + 5 : 1;
-        const duration = `${(rounded / 24).toFixed(2)} 秒 · 24 fps`;
-        el('duration').textContent = rounded === frames ? duration : `Tela 将对齐至 ${rounded} 帧 · ${duration}`;
+        const duration = tr(`${(rounded / 24).toFixed(2)} 秒 · 24 fps`, tr.format`${(rounded / 24).toFixed(2)} seconds · 24 fps`);
+        el('duration').textContent = rounded === frames ? duration : tr(`Tela 将对齐至 ${rounded} 帧 · ${duration}`, tr.format`Tela will align to ${rounded} frames · ${duration}`);
     }
 
     // ---- 素材槽：单图槽（首帧、尾帧、画布、蒙版）、参考素材槽、RefMod 素材槽 ----
@@ -701,27 +772,32 @@ export function createTelaView({ workspaceId = '', comfyUrl = '', renderPresets 
         return selectedFiles[slot]?.id === id;
     }
 
-    const SLOT_LABELS = { first: '首帧', last: '尾帧', canvas: '画布', mask: '蒙版' };
+    const SLOT_LABELS = {
+        get first() { return tr('首帧', "First frame"); },
+        get last() { return tr('尾帧', "Last frame"); },
+        get canvas() { return tr('画布', "Canvas"); },
+        get mask() { return tr('蒙版', "Mask"); },
+    };
 
     function libraryOptions(slot) {
         const eligible = library.filter(asset => slotKinds(slot).includes(asset.kind) && !slotSelected(slot, asset.id) && !slotFull(slot, asset.kind));
         if (!eligible.length) return '';
-        const label = isMultiSlot(slot) ? '添加已上传的素材' : `选已有${SLOT_LABELS[slot]}`;
+        const label = isMultiSlot(slot) ? tr('添加已上传的素材', "Add uploaded asset") : tr(`选已有${SLOT_LABELS[slot]}`, tr.format`Select existing ${SLOT_LABELS[slot]}`);
         const options = eligible.map(asset => `<option value="${escapeHtml(asset.id)}">${escapeHtml(asset.name)}</option>`).join('');
         return `<select class="qin-select" data-library-slot="${slot}" aria-label="${label}"><option value="">${label}</option>${options}</select>`;
     }
 
     function slotCard(slot) {
         return selectedFiles[slot] ? renderMedia(selectedFiles[slot], SLOT_LABELS[slot], slot)
-            : uploadButton(slot, `上传${SLOT_LABELS[slot]}`, uploading);
+            : uploadButton(slot, tr(`上传${SLOT_LABELS[slot]}`, tr.format`Upload ${SLOT_LABELS[slot]}`), uploading);
     }
 
     const MODE_ASSET_TEXT = {
-        fl2va: ['首尾帧', '首帧和尾帧可独立选择'],
-        ref2va: ['参考素材', '最多 5 张图片、16 段视频、1 段音频'],
-        remake: ['动作引导与角色图', '1 段动作引导视频，最多 5 张角色图（也可只用 RefMod）'],
-        inpaint: ['画布、蒙版与参考', '画布和蒙版可选图片或视频，另可加最多 5 张参考图、1 条音频'],
-        image: ['参考图（可选）', '不选则为文生图；选图后在提示词里用 <Picture 1> 引用，最多 5 张'],
+        get fl2va() { return [tr('首尾帧', "First/last frame"), tr('首帧和尾帧可独立选择', "Select first and last frames independently")]; },
+        get ref2va() { return [tr('参考素材', "Reference assets"), tr('最多 5 张图片、16 段视频、1 段音频', "Up to 5 images, 16 videos, and 1 audio clip")]; },
+        get remake() { return [tr('动作引导与角色图', "Motion reference and character images"), tr('1 段动作引导视频，最多 5 张角色图（也可只用 RefMod）', "1 motion reference video and up to 5 character images (or RefMod alone)")]; },
+        get inpaint() { return [tr('画布、蒙版与参考', "Canvas, mask and references"), tr('画布和蒙版可选图片或视频，另可加最多 5 张参考图、1 条音频', "Canvas and mask accept images or videos, with up to 5 reference images and 1 audio clip")]; },
+        get image() { return [tr('参考图（可选）', "Reference images (optional)"), tr('不选则为文生图；选图后在提示词里用 <Picture 1> 引用，最多 5 张', "Leave empty for text-to-image. Otherwise reference images as <Picture 1> in the prompt (up to 5).")]; },
     };
 
     // 参考素材卡：按种类编号，生成提示词里可引用的 <Picture n> / <Video n> / <Audio n>。
@@ -748,15 +824,15 @@ export function createTelaView({ workspaceId = '', comfyUrl = '', renderPresets 
         const pick = (slot, label) => action('pick-gallery', label, 'images', 'qin-btn-xs', `data-slot="${slot}"${uploading ? ' disabled' : ''}`);
         if (mode === 'fl2va') {
             canvas.innerHTML = slotCard('first') + slotCard('last');
-            galleryActions.innerHTML = pick('first', '素材库选首帧') + pick('last', '素材库选尾帧');
+            galleryActions.innerHTML = pick('first', tr('素材库选首帧', "First frame from library")) + pick('last', tr('素材库选尾帧', "Last frame from library"));
             libraryBox.innerHTML = libraryOptions('first') + libraryOptions('last');
         } else {
             const { cards, hasSpace } = refCards();
             const heads = mode === 'inpaint' ? [slotCard('canvas'), slotCard('mask')] : [];
-            if (hasSpace) cards.push(uploadButton('refs', mode === 'remake' ? '添加引导视频或角色图' : '添加素材', uploading));
+            if (hasSpace) cards.push(uploadButton('refs', mode === 'remake' ? tr('添加引导视频或角色图', "Add motion reference or character image") : tr('添加素材', "Add assets"), uploading));
             canvas.innerHTML = [...heads, ...cards].join('');
-            galleryActions.innerHTML = (mode === 'inpaint' ? pick('canvas', '素材库选画布') + pick('mask', '素材库选蒙版') : '') +
-                (hasSpace ? pick('refs', '从素材库添加') : '');
+            galleryActions.innerHTML = (mode === 'inpaint' ? pick('canvas', tr('素材库选画布', "Canvas from library")) + pick('mask', tr('素材库选蒙版', "Mask from library")) : '') +
+                (hasSpace ? pick('refs', tr('从素材库添加', "Add from library")) : '');
             libraryBox.innerHTML = (mode === 'inpaint' ? libraryOptions('canvas') + libraryOptions('mask') : '') + libraryOptions('refs');
         }
         galleryActions.hidden = !galleryActions.childElementCount;
@@ -794,8 +870,8 @@ export function createTelaView({ workspaceId = '', comfyUrl = '', renderPresets 
         const lockSampling = mode === 'remake' && !fieldFor('samplingOverride').checked;
         for (const name of ['sampler', 'steps', 'cfg']) fieldFor(name).disabled = lockSampling;
         el('render-preset-row').hidden = !['fl2va', 'ref2va'].includes(mode);
-        el('stage-title').textContent = image ? '图片预览' : '视频预览';
-        el('generate-label').textContent = image ? '生成图片' : '生成视频';
+        el('stage-title').textContent = image ? tr('图片预览', "Image preview") : tr('视频预览', "Video preview");
+        el('generate-label').textContent = image ? tr('生成图片', "Generate image") : tr('生成视频', "Generate video");
         for (const row of [...el('extra-params').children]) {
             const param = TELA_OPTIONAL_PARAMS.find(item => item.key === row.dataset.extraParamKey);
             if (param && !telaParamAvailable(param, mode, image)) row.remove();
@@ -813,7 +889,7 @@ export function createTelaView({ workspaceId = '', comfyUrl = '', renderPresets 
 
     async function postTelaAsset(file, kind, signal) {
         const asset = await uploadTelaAsset(file, file.name, { workspaceId, signal, ephemeral: privacy.enabled || el('privacy-enabled').checked });
-        if (asset.kind !== kind) throw new Error('服务未返回可用的素材');
+        if (asset.kind !== kind) throw new Error(tr('服务未返回可用的素材', "Service did not return a usable asset"));
         if (!library.some(item => item.id === asset.id)) library = [...library, asset];
         return asset;
     }
@@ -826,22 +902,22 @@ export function createTelaView({ workspaceId = '', comfyUrl = '', renderPresets 
     }
 
     async function pickGalleryAsset(slot, item, signal) {
-        if (store.auth.user?.userId !== workspaceId) throw new Error('工作区已切换，请重新打开素材库。');
-        if (!canPickGalleryAsset(slot, item)) throw new Error('该素材已选中、类型不适用，或同类素材已达上限。');
+        if (store.auth.user?.userId !== workspaceId) throw new Error(tr('工作区已切换，请重新打开素材库。', "Workspace changed. Reopen the asset library."));
+        if (!canPickGalleryAsset(slot, item)) throw new Error(tr('该素材已选中、类型不适用，或同类素材已达上限。', "The asset is already selected, incompatible, or the limit for this type has been reached."));
         const existing = importedGalleryAssets.get(item.id);
         if (existing) {
             selectAsset(slot, existing);
             return;
         }
-        if (item.sizeBytes > MAX_TELA_ASSET_BYTES) throw new Error('单个素材不能超过 256 MiB。');
+        if (item.sizeBytes > MAX_TELA_ASSET_BYTES) throw new Error(tr('单个素材不能超过 256 MiB。', "Each asset must be 256 MiB or smaller."));
         const response = await fetch(item.url, { credentials: 'same-origin', cache: 'no-store', redirect: 'error', signal });
-        if (!response.ok) throw new Error(`无法读取素材（${response.status}）`);
-        if (!matchesMediaMime(response.headers.get('Content-Type'), item.kind)) throw new Error('素材内容类型与所选类型不一致。');
-        if (Number(response.headers.get('Content-Length')) > MAX_TELA_ASSET_BYTES) throw new Error('单个素材不能超过 256 MiB。');
+        if (!response.ok) throw new Error(tr(`无法读取素材（${response.status}）`, tr.format`Unable to read asset (${response.status})`));
+        if (!matchesMediaMime(response.headers.get('Content-Type'), item.kind)) throw new Error(tr('素材内容类型与所选类型不一致。', "Asset content type differs from the selected type."));
+        if (Number(response.headers.get('Content-Length')) > MAX_TELA_ASSET_BYTES) throw new Error(tr('单个素材不能超过 256 MiB。', "Each asset must be 256 MiB or smaller."));
         const blob = await response.blob();
-        if (!blob.size) throw new Error('素材文件为空。');
-        if (blob.size > MAX_TELA_ASSET_BYTES) throw new Error('单个素材不能超过 256 MiB。');
-        if (store.auth.user?.userId !== workspaceId) throw new Error('工作区已切换，请重新打开素材库。');
+        if (!blob.size) throw new Error(tr('素材文件为空。', "The asset file is empty."));
+        if (blob.size > MAX_TELA_ASSET_BYTES) throw new Error(tr('单个素材不能超过 256 MiB。', "Each asset must be 256 MiB or smaller."));
+        if (store.auth.user?.userId !== workspaceId) throw new Error(tr('工作区已切换，请重新打开素材库。', "Workspace changed. Reopen the asset library."));
         const file = new File([blob], item.name, { type: blob.type });
         const asset = await postTelaAsset(file, item.kind, signal);
         signal.throwIfAborted();
@@ -852,20 +928,20 @@ export function createTelaView({ workspaceId = '', comfyUrl = '', renderPresets 
     async function openGalleryPicker(slot) {
         if (uploading) return;
         const controller = new AbortController();
-        const title = { first: '从素材库选择首帧', last: '从素材库选择尾帧', canvas: '从素材库选择画布', mask: '从素材库选择蒙版', refs: '从素材库添加参考素材', refmod: '从素材库添加 RefMod 素材' }[slot];
+        const title = { first: tr('从素材库选择首帧', "Select first frame from library"), last: tr('从素材库选择尾帧', "Select last frame from library"), canvas: tr('从素材库选择画布', "Select canvas from library"), mask: tr('从素材库选择蒙版', "Select mask from library"), refs: tr('从素材库添加参考素材', "Add reference assets from library"), refmod: tr('从素材库添加 RefMod 素材', "Add RefMod assets from library") }[slot];
         const dialog = document.createElement('dialog');
         dialog.className = 'qin-tela-gallery-dialog';
         dialog.setAttribute('aria-label', title);
         dialog.innerHTML = `<div class="qin-tela-heading"><h3>${title}</h3>
-            <button type="button" class="qin-icon-btn" data-gallery-close aria-label="关闭">${icon('x', 15)}</button></div>
+            <button type="button" class="qin-icon-btn" data-gallery-close aria-label="${tr("关闭", "Close")}">${icon('x', 15)}</button></div>
             <div class="qin-tela-gallery-tools">
-                <input type="search" class="qin-input" placeholder="搜索文件名" aria-label="搜索文件名" data-gallery-search />
-                ${slotKinds(slot).length > 1 ? `<select class="qin-select" aria-label="素材类型" data-gallery-kind><option value="">全部类型</option>
+                <input type="search" class="qin-input" placeholder="${tr("搜索文件名", "Search filenames")}" aria-label="${tr("搜索文件名", "Search filenames")}" data-gallery-search />
+                ${slotKinds(slot).length > 1 ? `<select class="qin-select" aria-label="${tr("素材类型", "Asset type")}" data-gallery-kind><option value="">${tr("全部类型", "All types")}</option>
                     ${slotKinds(slot).map(kind => `<option value="${kind}">${MEDIA_KINDS[kind].label}</option>`).join('')}</select>` : ''}
             </div>
-            <p class="qin-tela-status" data-gallery-status role="status">正在读取素材库…</p>
+            <p class="qin-tela-status" data-gallery-status role="status">${tr("正在读取素材库…", "Loading asset library…")}</p>
             <div class="qin-tela-gallery-grid" data-gallery-grid></div>
-            <button type="button" class="qin-btn-xs" data-gallery-more hidden>显示更多</button>`;
+            <button type="button" class="qin-btn-xs" data-gallery-more hidden>${tr("显示更多", "Show more")}</button>`;
         const search = dialog.querySelector('[data-gallery-search]');
         const type = dialog.querySelector('[data-gallery-kind]');
         const status = dialog.querySelector('[data-gallery-status]');
@@ -883,7 +959,7 @@ export function createTelaView({ workspaceId = '', comfyUrl = '', renderPresets 
                     <strong>${escapeHtml(item.name)}</strong><span>${label}</span></button>`;
             }).join('');
             more.hidden = visible.length <= limit;
-            status.textContent = visible.length ? `${visible.length} 个可用素材` : '暂无符合条件的素材，可上传本地文件。';
+            status.textContent = visible.length ? tr(`${visible.length} 个可用素材`, tr.format`${visible.length} available assets`) : tr('暂无符合条件的素材，可上传本地文件。', "No matching assets. Upload local files.");
         }
         dialog.querySelector('[data-gallery-close]').addEventListener('click', () => dialog.close());
         dialog.addEventListener('close', () => { controller.abort(); removeAfterExit(dialog); }, { once: true });
@@ -896,10 +972,10 @@ export function createTelaView({ workspaceId = '', comfyUrl = '', renderPresets 
             uploading = true;
             updateButtons();
             renderAssets();
-            status.textContent = '正在导入素材…';
+            status.textContent = tr('正在导入素材…', "Importing assets…");
             try {
                 await pickGalleryAsset(slot, item, controller.signal);
-                setStatus('asset-status', '已从工作室素材库添加。', 'ok');
+                setStatus('asset-status', tr('已从工作室素材库添加。', "Added from the studio asset library."), 'ok');
                 dialog.close();
             } catch (error) {
                 if (!controller.signal.aborted) status.textContent = error.message;
@@ -920,7 +996,7 @@ export function createTelaView({ workspaceId = '', comfyUrl = '', renderPresets 
                 .filter(item => item && canPickGalleryAsset(slot, item));
             render();
         } catch (error) {
-            if (dialog.open) status.textContent = `素材库读取失败。${error.message}`;
+            if (dialog.open) status.textContent = tr(`素材库读取失败。${error.message}`, tr.format`Failed to load asset library. ${error.message}`);
         }
     }
 
@@ -931,16 +1007,16 @@ export function createTelaView({ workspaceId = '', comfyUrl = '', renderPresets 
         uploading = true;
         updateButtons();
         renderAssets();
-        setStatus('asset-status', '正在保存素材到工作室…');
+        setStatus('asset-status', tr('正在保存素材到工作室…', "Saving assets to studio…"));
         try {
             for (const file of batch) {
                 const kind = fileKind(file);
                 if (!kind || !slotKinds(slot).includes(kind)) {
-                    errors.push(`${file.name} 的文件格式不适用于此位置`);
+                    errors.push(tr(`${file.name} 的文件格式不适用于此位置`, tr.format`${file.name} has an unsupported file type for this slot`));
                     continue;
                 }
                 if (slotFull(slot, kind)) {
-                    errors.push(`${MEDIA_KINDS[kind].label}已达到添加上限`);
+                    errors.push(tr(`${MEDIA_KINDS[kind].label}已达到添加上限`, tr.format`${MEDIA_KINDS[kind].label} reached the asset limit`));
                     continue;
                 }
                 try {
@@ -963,10 +1039,10 @@ export function createTelaView({ workspaceId = '', comfyUrl = '', renderPresets 
         const row = document.createElement('div');
         row.className = 'qin-tela-lora-row';
         row.innerHTML = `
-            ${field('LoRA 文件', textInput('loraPath', `list="${loraListId}" placeholder="选择或填写路径"`))}
-            ${field('权重', numberInput('loraWeight', 1, 'min="-100" max="100" step="any" required'))}
-            ${field('模式', choiceInput('loraMode', [['branch', 'Branch'], ['fold', 'Fold']]))}
-            ${action('remove-lora', '', 'x', 'qin-btn-xs', 'aria-label="删除 LoRA"')}`;
+            ${field(tr('LoRA 文件', "LoRA file"), textInput('loraPath', tr(`list="${loraListId}" placeholder="选择或填写路径"`, tr.format`list="${loraListId}" placeholder="Select or enter path"`)))}
+            ${field(tr('权重', "Weight"), numberInput('loraWeight', 1, 'min="-100" max="100" step="any" required'))}
+            ${field(tr('模式', "Mode"), choiceInput('loraMode', [['branch', 'Branch'], ['fold', 'Fold']]))}
+            ${action('remove-lora', '', 'x', 'qin-btn-xs', tr('aria-label="删除 LoRA"', "aria-label=\"Remove LoRA\""))}`;
         el('loras').append(row);
         if (existing) {
             row.querySelector('[name="loraPath"]').value = existing.path || '';
@@ -980,14 +1056,14 @@ export function createTelaView({ workspaceId = '', comfyUrl = '', renderPresets 
 
     function availableExtraParams() {
         const used = new Set([...el('extra-params').children].map(row => row.dataset.extraParamKey));
-        return TELA_OPTIONAL_PARAMS.filter(param => telaParamAvailable(param, mode, outputKind() === 'image') && !used.has(param.key));
+        return TELA_OPTIONAL_PARAMS.filter(param => telaParamAvailable(param, mode, outputKind() === 'image') && !used.has(param.key)).map(localizedExtraParam);
     }
 
     function updateExtraParamPicker() {
         const picker = el('extra-param-picker');
         const available = availableExtraParams();
         picker.replaceChildren(
-            new Option(available.length ? '选择需要添加的参数' : '已添加全部可选参数', ''),
+            new Option(available.length ? tr('选择需要添加的参数', "Select a parameter to add") : tr('已添加全部可选参数', "All optional parameters added"), ''),
             ...available.map(param => new Option(param.label, param.key)),
         );
         picker.disabled = !available.length;
@@ -1026,7 +1102,7 @@ export function createTelaView({ workspaceId = '', comfyUrl = '', renderPresets 
         title.textContent = param.label;
         label.append(title, control);
         row.append(label);
-        row.insertAdjacentHTML('beforeend', action('remove-extra-param', '', 'x', 'qin-btn-xs', `aria-label="移除 ${escapeHtml(param.label)}"`));
+        row.insertAdjacentHTML('beforeend', action('remove-extra-param', '', 'x', 'qin-btn-xs', tr(`aria-label="移除 ${escapeHtml(param.label)}"`, tr.format`aria-label="Remove ${escapeHtml(param.label)}"`)));
         if (param.description) {
             const note = document.createElement('p');
             note.className = 'qin-tela-note';
@@ -1091,12 +1167,12 @@ export function createTelaView({ workspaceId = '', comfyUrl = '', renderPresets 
         const shift = fieldFor('shift');
         const shiftValue = shift.value.trim();
         const validShift = !shiftValue || (/^\d+(?:\.\d+)?\/\d+(?:\.\d+)?$/.test(shiftValue) && shiftValue.split('/').every(value => Number(value) > 0));
-        shift.setCustomValidity(validShift ? '' : 'Shift 请填写用斜杠隔开的视频和音频正数，例如 12/3。');
+        shift.setCustomValidity(validShift ? '' : tr('Shift 请填写用斜杠隔开的视频和音频正数，例如 12/3。', "Enter positive video and audio Shift values separated by a slash, e.g. 12/3."));
         for (const input of form.querySelectorAll('[name="checkpoint"], [name="loraPath"]')) {
             const path = input.value.trim().replaceAll('\\', '/');
             const valid = !path || (/\.safetensors$/i.test(path) && !/[:@]/.test(path) &&
                 path.split('/').every(piece => piece && piece !== '.' && piece !== '..'));
-            input.setCustomValidity(valid ? '' : '请输入模型目录内的 .safetensors 相对路径。');
+            input.setCustomValidity(valid ? '' : tr('请输入模型目录内的 .safetensors 相对路径。', "Enter a relative .safetensors path in the models directory."));
         }
         const extraParams = [];
         for (const row of el('extra-params').children) {
@@ -1104,7 +1180,7 @@ export function createTelaView({ workspaceId = '', comfyUrl = '', renderPresets 
             const input = row.querySelector('[data-extra-param-value]');
             input.setCustomValidity('');
             if (!input.value.trim()) {
-                input.setCustomValidity('请填写可选参数的值，或移除该参数。');
+                input.setCustomValidity(tr('请填写可选参数的值，或移除该参数。', "Enter a value for the optional parameter or remove it."));
                 continue;
             }
             try {
@@ -1123,7 +1199,7 @@ export function createTelaView({ workspaceId = '', comfyUrl = '', renderPresets 
         const draft = captureRenderDraft();
         const loras = draft.loras.filter(lora => lora.path).map(lora => ({ ...lora, weight: Number(lora.weight) }));
         if (loras.length > 64) {
-            showToast('Tela 最多接受 64 项 LoRA。', 'warn');
+            showToast(tr('Tela 最多接受 64 项 LoRA。', "Tela accepts up to 64 LoRAs."), 'warn');
             return null;
         }
         const common = Object.fromEntries(Object.entries(draft).filter(([name]) => !MODE_ONLY_FIELDS.includes(name)));
@@ -1138,15 +1214,15 @@ export function createTelaView({ workspaceId = '', comfyUrl = '', renderPresets 
         const saveMode = mode;
         savingRenderPreset = true;
         updateButtons();
-        setStatus('render-preset-status', '正在保存分镜参数…');
+        setStatus('render-preset-status', tr('正在保存分镜参数…', "Saving storyboard settings…"));
         try {
             store.updateConfig(config => {
                 config.telaRenderPresets = { ...config.telaRenderPresets, [saveMode]: params };
             }, { immediate: true });
             await store.flushConfigSave();
-            if (mode === saveMode) setStatus('render-preset-status', `已保存 ${saveMode.toUpperCase()} 分镜参数`, 'ok');
+            if (mode === saveMode) setStatus('render-preset-status', tr(`已保存 ${saveMode.toUpperCase()} 分镜参数`, tr.format`Saved ${saveMode.toUpperCase()} storyboard settings`), 'ok');
         } catch (error) {
-            if (mode === saveMode) setStatus('render-preset-status', `分镜参数保存失败。${error.message}`, 'error');
+            if (mode === saveMode) setStatus('render-preset-status', tr(`分镜参数保存失败。${error.message}`, tr.format`Failed to save storyboard settings. ${error.message}`), 'error');
         } finally {
             savingRenderPreset = false;
             updateButtons();
@@ -1161,18 +1237,18 @@ export function createTelaView({ workspaceId = '', comfyUrl = '', renderPresets 
         const refs = mode === 'fl2va' ? [] : selectedFiles.refs;
         const hasRefMod = [...el('extra-params').children].some(row => row.dataset.extraParamKey === 'refmod' &&
             row.querySelector('[data-extra-param-value]').value.trim().toLowerCase() !== 'none');
-        if (mode === 'ref2va' && !refs.length) return fail('Ref2VA 需要至少一个参考素材。');
+        if (mode === 'ref2va' && !refs.length) return fail(tr('Ref2VA 需要至少一个参考素材。', "Ref2VA requires at least one reference asset."));
         if (mode === 'remake') {
-            if (refs.filter(asset => asset.kind === 'video').length !== 1) return fail('Remake 需要恰好 1 段动作引导视频。');
-            if (!refs.some(asset => asset.kind === 'image') && !hasRefMod) return fail('Remake 需要至少一张角色图，或在进阶参数里添加 RefMod。');
+            if (refs.filter(asset => asset.kind === 'video').length !== 1) return fail(tr('Remake 需要恰好 1 段动作引导视频。', "Remake requires exactly one motion reference video."));
+            if (!refs.some(asset => asset.kind === 'image') && !hasRefMod) return fail(tr('Remake 需要至少一张角色图，或在进阶参数里添加 RefMod。', "Remake requires at least one character image or a RefMod in advanced parameters."));
         }
-        if (mode === 'inpaint' && (!selectedFiles.canvas || !selectedFiles.mask)) return fail('局部重绘需要先选择画布和蒙版。');
+        if (mode === 'inpaint' && (!selectedFiles.canvas || !selectedFiles.mask)) return fail(tr('局部重绘需要先选择画布和蒙版。', "Inpainting requires a canvas and mask."));
         if (params.audio === 'forced' && !refs.some(asset => asset.kind === 'video' || asset.kind === 'audio')) {
-            return fail('沿用参考音频需要引导视频或参考音频。');
+            return fail(tr('沿用参考音频需要引导视频或参考音频。', "Reusing reference audio requires a motion reference video or reference audio."));
         }
         const slotAssets = mode === 'fl2va' ? [selectedFiles.first, selectedFiles.last] : [...refs, ...(mode === 'inpaint' ? [selectedFiles.canvas, selectedFiles.mask] : [])];
         const ephemeral = privacy.enabled || el('privacy-enabled').checked || slotAssets.some(asset => asset?.ephemeral);
-        if (ephemeral && outputKind() === 'image') return fail('隐私运行暂不支持图片输出，请先关闭隐私运行。');
+        if (ephemeral && outputKind() === 'image') return fail(tr('隐私运行暂不支持图片输出，请先关闭隐私运行。', "Private execution does not currently support image output. Disable it first."));
         const payload = {
             ...params,
             mode,
@@ -1203,7 +1279,7 @@ export function createTelaView({ workspaceId = '', comfyUrl = '', renderPresets 
         if (!connectionForm.reportValidity()) return;
         connecting = true;
         updateButtons();
-        setStatus('connection', restart ? '正在重启 Tela…' : '正在连接并扫描模型…');
+        setStatus('connection', restart ? tr('正在重启 Tela…', "Restarting Tela…") : tr('正在连接并扫描模型…', "Connecting and scanning models…"));
         const payload = Object.fromEntries(new FormData(connectionForm));
         for (const [key, value] of Object.entries(payload)) {
             if (key !== 'password') payload[key] = value.trim();
@@ -1239,7 +1315,7 @@ export function createTelaView({ workspaceId = '', comfyUrl = '', renderPresets 
             const port = Number(portForm.elements.namedItem('port').value);
             const state = await api('/frontend', { method: 'POST', payload: { port } });
             setFrontendPort(state.frontendPort);
-            setStatus('frontend-status', `已切换到 ${frontendPort}`, 'ok');
+            setStatus('frontend-status', tr(`已切换到 ${frontendPort}`, tr.format`Switched to ${frontendPort}`), 'ok');
             if (frontendPort !== previousPort && location.port === String(previousPort) && /^\/tela\/?$/.test(location.pathname)) {
                 const url = new URL(location.href);
                 url.port = frontendPort;
@@ -1258,7 +1334,7 @@ export function createTelaView({ workspaceId = '', comfyUrl = '', renderPresets 
         updateButtons();
         try {
             await api('/free', { method: 'POST', payload: {} });
-            showToast('Tela 显存已释放', 'success');
+            showToast(tr('Tela 显存已释放', "Tela VRAM released"), 'success');
         } catch (error) {
             setStatus('connection', error.message, 'error');
         } finally {
@@ -1269,7 +1345,7 @@ export function createTelaView({ workspaceId = '', comfyUrl = '', renderPresets 
 
     function showCommand(value) {
         command = value || '';
-        el('command').textContent = command || '预览或开始生成后显示';
+        el('command').textContent = command || tr('预览或开始生成后显示', "Shown after previewing or starting generation");
         updateButtons();
     }
 
@@ -1280,7 +1356,7 @@ export function createTelaView({ workspaceId = '', comfyUrl = '', renderPresets 
         if (job) showJob(job);
         else {
             showCommand('');
-            setStatus('run-status', '等待生成');
+            setStatus('run-status', tr('等待生成', "Waiting for generation"));
         }
     }
 
@@ -1320,13 +1396,13 @@ export function createTelaView({ workspaceId = '', comfyUrl = '', renderPresets 
         const log = el('log');
         const atEnd = log.scrollHeight - log.clientHeight - log.scrollTop < 30;
         const logText = Array.isArray(job.logs) ? job.logs.map(entry => typeof entry === 'string' ? entry : entry?.message || entry?.text || '').join('\n') : job.logs;
-        if (log.textContent !== (logText || '等待运行日志')) log.textContent = logText || '等待运行日志';
+        if (log.textContent !== (logText || tr('等待运行日志', "Waiting for run log"))) log.textContent = logText || tr('等待运行日志', "Waiting for run log");
         if (atEnd) log.scrollTop = log.scrollHeight;
-        const status = JOB_STATUS[job.status] || '等待状态更新';
+        const status = JOB_STATUS[job.status] || tr('等待状态更新', "Waiting for status update");
         setStatus('run-status', job.error ? `${status} · ${job.error}` : status, job.error ? 'error' : output ? 'ok' : '');
         const timing = el('render-time');
         timing.hidden = !job.result;
-        timing.textContent = `${formatGenerationDuration(job.result?.durationMs ?? job.durationMs)}${job.result?.ephemeral ? ' · 内存成片' : ''}`;
+        timing.textContent = `${formatGenerationDuration(job.result?.durationMs ?? job.durationMs)}${job.result?.ephemeral ? tr(' · 内存成片', " · In-memory output") : ''}`;
         el('private-list').querySelectorAll('[data-private-job]').forEach(control => control.classList.toggle('is-active', control.dataset.privateJob === job.id));
         updateButtons();
         if (justCompleted && data.result?.id) {
@@ -1348,7 +1424,7 @@ export function createTelaView({ workspaceId = '', comfyUrl = '', renderPresets 
                     showJob({ ...job, status: 'failed', error: error.message });
                     return;
                 }
-                setStatus('run-status', `正在重新连接日志 · ${error.message}`, 'error');
+                setStatus('run-status', tr(`正在重新连接日志 · ${error.message}`, tr.format`Reconnecting log · ${error.message}`), 'error');
                 schedulePoll(2500);
             }
         }, delay);
@@ -1367,11 +1443,11 @@ export function createTelaView({ workspaceId = '', comfyUrl = '', renderPresets 
     function renderRefMod() {
         const full = refmodRefs.length >= MAX_REFMOD_ASSETS;
         el('refmod-assets').innerHTML = refmodRefs.map((asset, index) => `<span class="qin-tela-card-label" title="${escapeHtml(asset.name)}">
-            ${icon(MEDIA_KINDS[asset.kind].icon, 13)} ${escapeHtml(asset.name)}${asset.ephemeral ? ' · 内存' : ''}
-            ${action('remove-refmod-asset', '', 'x', 'qin-btn-xs', `data-index="${index}" aria-label="移除 ${escapeHtml(asset.name)}"`)}</span>`).join('') ||
-            '<span class="qin-tela-note">还没有选择素材，可上传图片、视频或音频。</span>';
-        el('refmod-actions').innerHTML = full ? '' : action('choose-file', '上传素材', 'upload', 'qin-btn-xs', `data-slot="refmod"${uploading ? ' disabled' : ''}`) +
-            action('pick-gallery', '从素材库添加', 'images', 'qin-btn-xs', `data-slot="refmod"${uploading ? ' disabled' : ''}`);
+            ${icon(MEDIA_KINDS[asset.kind].icon, 13)} ${escapeHtml(asset.name)}${asset.ephemeral ? tr(' · 内存', " · In memory") : ''}
+            ${action('remove-refmod-asset', '', 'x', 'qin-btn-xs', tr(`data-index="${index}" aria-label="移除 ${escapeHtml(asset.name)}"`, tr.format`data-index="${index}" aria-label="Remove ${escapeHtml(asset.name)}"`))}</span>`).join('') ||
+            ('<span class="qin-tela-note">' + tr("还没有选择素材，可上传图片、视频或音频。", "No assets selected. Upload an image, video, or audio file.") + '</span>');
+        el('refmod-actions').innerHTML = full ? '' : action('choose-file', tr('上传素材', "Upload asset"), 'upload', 'qin-btn-xs', `data-slot="refmod"${uploading ? ' disabled' : ''}`) +
+            action('pick-gallery', tr('从素材库添加', "Add from library"), 'images', 'qin-btn-xs', `data-slot="refmod"${uploading ? ' disabled' : ''}`);
         const libraryBox = el('refmod-library');
         libraryBox.innerHTML = full ? '' : libraryOptions('refmod');
         libraryBox.hidden = !libraryBox.childElementCount;
@@ -1395,18 +1471,18 @@ export function createTelaView({ workspaceId = '', comfyUrl = '', renderPresets 
     async function buildRefMod() {
         const name = refmodField('name').value.trim();
         if (!/^[\p{L}\p{N}][\p{L}\p{N}._-]{0,127}$/u.test(name) || ['none', 'off'].includes(name.toLowerCase())) {
-            setStatus('refmod-status', '名称需以字母或数字开头，只含字母、数字、点、下划线和连字符。', 'error');
+            setStatus('refmod-status', tr('名称需以字母或数字开头，只含字母、数字、点、下划线和连字符。', "Name must start with a letter or digit and contain only letters, digits, dots, underscores, and hyphens."), 'error');
             return;
         }
         if (!refmodRefs.length) {
-            setStatus('refmod-status', '请先添加至少一个参考素材。', 'error');
+            setStatus('refmod-status', tr('请先添加至少一个参考素材。', "Add at least one reference asset first."), 'error');
             return;
         }
         const overwrite = knownRefMods.includes(name);
-        if (overwrite && !window.confirm(`RefMod「${name}」已存在，是否覆盖？`)) return;
+        if (overwrite && !window.confirm(tr(`RefMod「${name}」已存在，是否覆盖？`, tr.format`RefMod “${name}” already exists. Overwrite it?`))) return;
         const payload = { name, overwrite, refs: refmodRefs.map(asset => asset.id) };
         for (const key of ['concept', 'description', 'retention', 'dtype']) payload[key] = refmodField(key).value.trim();
-        setStatus('refmod-status', '正在提交…');
+        setStatus('refmod-status', tr('正在提交…', "Submitting…"));
         try {
             refmodJob = (await api('/refmods', { method: 'POST', payload })).job;
             updateButtons();
@@ -1423,7 +1499,7 @@ export function createTelaView({ workspaceId = '', comfyUrl = '', renderPresets 
             refmodJob = (await api(`/jobs/${encodeURIComponent(refmodJob.id)}`)).job;
         } catch (error) {
             if (![401, 403, 404, 409].includes(error.status)) {
-                setStatus('refmod-status', `正在重新连接 · ${error.message}`, 'error');
+                setStatus('refmod-status', tr(`正在重新连接 · ${error.message}`, tr.format`Reconnecting · ${error.message}`), 'error');
                 refmodTimer = window.setTimeout(pollRefMod, 2500);
                 return;
             }
@@ -1431,13 +1507,13 @@ export function createTelaView({ workspaceId = '', comfyUrl = '', renderPresets 
         }
         if (ACTIVE_STATUSES.has(refmodJob.status)) {
             const last = Array.isArray(refmodJob.logs) ? refmodJob.logs.at(-1) : '';
-            setStatus('refmod-status', `构建中${last ? ` · ${String(last).slice(0, 120)}` : ''}`);
+            setStatus('refmod-status', tr(`构建中${last ? ` · ${String(last).slice(0, 120)}` : ''}`, tr.format`Building${last ? ` · ${String(last).slice(0, 120)}` : ''}`));
             refmodTimer = window.setTimeout(pollRefMod, 1500);
         } else if (refmodJob.status === 'completed') {
-            setStatus('refmod-status', `已生成「${refmodJob.result?.name}」，可在上方选择使用。`, 'ok');
+            setStatus('refmod-status', tr(`已生成「${refmodJob.result?.name}」，可在上方选择使用。`, tr.format`Created “${refmodJob.result?.name}”. Select it above to use it.`), 'ok');
             try { applyModels((await api('/state')).models); } catch { /* 列表下次连接时刷新 */ }
         } else {
-            setStatus('refmod-status', refmodJob.error || '构建失败', 'error');
+            setStatus('refmod-status', refmodJob.error || tr('构建失败', "Build failed"), 'error');
         }
         updateButtons();
     }
@@ -1449,7 +1525,7 @@ export function createTelaView({ workspaceId = '', comfyUrl = '', renderPresets 
         if (generate) starting = true;
         else previewing = true;
         updateButtons();
-        setStatus('run-status', generate ? '正在提交任务…' : '正在预览命令…');
+        setStatus('run-status', generate ? tr('正在提交任务…', "Submitting task…") : tr('正在预览命令…', "Previewing command…"));
         try {
             const response = await api(generate ? '/jobs' : '/preview', { method: 'POST', payload });
             if (generate) {
@@ -1458,10 +1534,10 @@ export function createTelaView({ workspaceId = '', comfyUrl = '', renderPresets 
             } else if (requestedRevision === draftRevision) {
                 showCommand(response.command);
                 previewCommand = true;
-                setStatus('run-status', response.transport === 'serve' ? '预计使用常驻服务' : '命令已就绪');
+                setStatus('run-status', response.transport === 'serve' ? tr('预计使用常驻服务', "Expected to use persistent server") : tr('命令已就绪', "Command ready"));
             } else {
                 if (job) showJob(job);
-                else setStatus('run-status', '参数已更新，可重新预览命令');
+                else setStatus('run-status', tr('参数已更新，可重新预览命令', "Parameters updated. You can preview the command again."));
             }
         } catch (error) {
             setStatus('run-status', error.message, 'error');
@@ -1509,7 +1585,7 @@ export function createTelaView({ workspaceId = '', comfyUrl = '', renderPresets 
             const removed = pruneRefs();
             restoreRenderDraft(renderDrafts.get(mode) || renderPresets[mode]);
             clearPreview();
-            setStatus('asset-status', removed ? `已移除 ${removed} 个不适用于${MODE_LABEL[mode]}的参考素材` : '');
+            setStatus('asset-status', removed ? tr(`已移除 ${removed} 个不适用于${MODE_LABEL[mode]}的参考素材`, tr.format`Removed ${removed} reference assets incompatible with ${MODE_LABEL[mode]}`) : '');
             setStatus('render-preset-status', '');
             renderAssets();
             return;
@@ -1582,7 +1658,7 @@ export function createTelaView({ workspaceId = '', comfyUrl = '', renderPresets 
             case 'generate': void submit(true); break;
             case 'preview': void submit(false); break;
             case 'copy':
-                void copyTextToClipboard(command).then(ok => showToast(ok ? '已复制 Tela 命令' : '复制失败', ok ? 'success' : 'error'));
+                void copyTextToClipboard(command).then(ok => showToast(ok ? tr('已复制 Tela 命令', "Tela command copied") : tr('复制失败', "Copy failed"), ok ? 'success' : 'error'));
                 break;
         }
     });
@@ -1618,7 +1694,7 @@ export function createTelaView({ workspaceId = '', comfyUrl = '', renderPresets 
     renderAssets();
     renderRefMod();
     showCommand('');
-    el('log').textContent = '等待运行日志';
+    el('log').textContent = tr('等待运行日志', "Waiting for run log");
     void api('/state').then(state => applyState(state, true)).catch(error => {
         el('connection-settings').open = true;
         setStatus('connection', error.message, 'error');
@@ -1632,6 +1708,81 @@ export function createTelaView({ workspaceId = '', comfyUrl = '', renderPresets 
         return refreshMemoryState();
     };
     view.hasPrivateMedia = () => privacy.enabled || Boolean(privacy.retainedVideos || privacy.retainedAssets);
+    view.refreshLanguage = () => {
+        if (viewLanguage === getLanguage()) return;
+        viewLanguage = getLanguage();
+        const template = document.createElement('template');
+        template.innerHTML = viewMarkup();
+        const nextCopy = snapshot(staticUiNodes(template.content));
+        originalNodes.forEach((node, index) => {
+            const before = staticCopy[index];
+            const after = nextCopy[index];
+            if (!after || !view.contains(node)) return;
+            if (node.nodeType === Node.TEXT_NODE && before.text !== after.text && node.nodeValue === before.text) node.nodeValue = after.text;
+            if (node.nodeType === Node.ELEMENT_NODE) localizedAttributes.forEach((name, attr) => {
+                if (before.attrs[attr] !== after.attrs[attr] && node.getAttribute(name) === before.attrs[attr]) {
+                    if (after.attrs[attr] == null) node.removeAttribute(name);
+                    else node.setAttribute(name, after.attrs[attr]);
+                }
+            });
+        });
+        staticCopy = nextCopy;
+        // 下列控件由运行时状态填充，按原有渲染路径刷新文案。
+        const privacyEnabled = el('privacy-enabled').checked;
+        const privacyLimit = el('privacy-limit').value;
+        renderPrivacy();
+        el('privacy-enabled').checked = privacyEnabled;
+        el('privacy-limit').value = privacyLimit;
+        renderPrivateHistory();
+        renderGpuSharing(setting('shareGpu').value === 'true');
+        const extraChoice = el('extra-param-picker').value;
+        renderAssets();
+        renderRefMod();
+        const checkpointOptions = fieldFor('checkpointSelect').options;
+        for (const option of checkpointOptions) {
+            if (option.value === '') option.textContent = tr('使用 Tela 默认模型', "Use Tela default model");
+            if (option.value === MODEL_MANUAL) option.textContent = tr('手动填写路径', "Enter path manually");
+        }
+        const refmodPlaceholder = el('refmod-picker').querySelector('option[value=""]');
+        if (refmodPlaceholder) refmodPlaceholder.textContent = knownRefMods.length ? tr('选择已有 RefMod', "Select existing RefMod") : tr('算力机上还没有 RefMod', "No RefMods on compute server yet");
+        el('refmod-count').textContent = knownRefMods.length ? tr(`${knownRefMods.length} 个`, tr.format`${knownRefMods.length} modules`) : '';
+        if (extraChoice) {
+            el('extra-param-picker').value = extraChoice;
+            button('add-extra-param').disabled = !el('extra-param-picker').value;
+        }
+        view.querySelectorAll('.qin-tela-lora-row').forEach(row => {
+            const labels = row.querySelectorAll('label > span');
+            const translated = [tr('LoRA 文件', "LoRA file"), tr('权重', "Weight"), tr('模式', "Mode")];
+            labels.forEach((label, index) => { label.textContent = translated[index]; });
+            row.querySelector('[name="loraPath"]').placeholder = tr('选择或填写路径', "Select or enter path");
+            row.querySelector('[data-action="remove-lora"]').setAttribute('aria-label', tr('删除 LoRA', "Remove LoRA"));
+        });
+        view.querySelectorAll('[data-extra-param-key]').forEach(row => {
+            const source = TELA_OPTIONAL_PARAMS.find(param => param.key === row.dataset.extraParamKey);
+            if (!source) return;
+            const param = localizedExtraParam(source);
+            row.querySelector('label > span').textContent = param.label;
+            const control = row.querySelector('[data-extra-param-value]');
+            if (param.placeholder) control.placeholder = param.placeholder;
+            if (param.choices) {
+                const labels = new Map(param.choices);
+                for (const option of control.options) option.textContent = labels.get(option.value) || option.textContent;
+            }
+            const note = row.querySelector('.qin-tela-note');
+            if (note) note.textContent = param.description;
+            row.querySelector('[data-action="remove-extra-param"]').setAttribute('aria-label', tr(`移除 ${param.label}`, tr.format`Remove ${param.label}`));
+        });
+        if (!connecting && !loading && el('connection').dataset.level !== 'error') {
+            setStatus('connection', connected ? [tr('已连接', "Connected"), ...connectionSummary].join(' · ') : tr('尚未连接', "Disconnected"), connected ? 'ok' : '');
+        }
+        if (job && !previewCommand && !starting) showJob(job);
+        else if (!job && !previewCommand && !starting && !previewing) {
+            showCommand('');
+            setStatus('run-status', tr('等待生成', "Waiting for generation"));
+            el('log').textContent = tr('等待运行日志', "Waiting for run log");
+        }
+        updateButtons();
+    };
     return view;
 }
 
@@ -1655,6 +1806,7 @@ export function renderTelaView(root) {
         root.replaceChildren(mountedView);
         if (existingView) void mountedView.refreshMemoryState?.();
     }
+    mountedView.refreshLanguage?.();
     if (!privacyRefreshTimer) {
         privacyRefreshTimer = window.setInterval(() => {
             if (mountedView?.isConnected && mountedView.hasPrivateMedia?.() && !document.hidden) void mountedView.refreshMemoryState?.();

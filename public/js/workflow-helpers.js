@@ -14,18 +14,80 @@ import {
     isVideoOnlyWorkflow,
 } from './core/workflow-analyzer.js';
 import { ensureApiWorkflow } from './core/workflow-converter.js';
+import { t } from './i18n.js';
 import { escapeHtml } from './canvas-utils.js';
 import { icon } from './icons.js';
 import { store } from './state.js';
 import { imageComfyClient, videoComfyClient, syncClientUrls } from './queue-engine.js';
 
 export const PARAM_GROUP_META = [
-    { key: 'model', title: '主模型 / Diffusion 权重', ico: 'cpu' },
-    { key: 'lora_other', title: 'LoRA 与附加模块', ico: 'layers' },
-    { key: 'clip_vae', title: 'CLIP 编码器与 VAE', ico: 'sliders' },
-    { key: 'sampler', title: '采样器 / 步数 / CFG', ico: 'zap' },
-    { key: 'advanced', title: '高级与动态节点参数', ico: 'workflow' },
+    { key: 'model', get title() { return t('主模型 / Diffusion 权重', 'Checkpoint / diffusion weights'); }, ico: 'cpu' },
+    { key: 'lora_other', get title() { return t('LoRA 与附加模块', 'LoRA & additional modules'); }, ico: 'layers' },
+    { key: 'clip_vae', get title() { return t('CLIP 编码器与 VAE', 'CLIP encoders & VAE'); }, ico: 'sliders' },
+    { key: 'sampler', get title() { return t('采样器 / 步数 / CFG', 'Sampler / steps / CFG'); }, ico: 'zap' },
+    { key: 'advanced', get title() { return t('高级与动态节点参数', 'Advanced & dynamic node parameters'); }, ico: 'workflow' },
 ];
+
+const PARAM_LABELS_EN = {
+    ckpt_name: 'Checkpoint',
+    unet_name: 'Diffusion model (UNET)',
+    diffusion_name: 'Diffusion model',
+    model_name: 'Model file',
+    weight_dtype: 'Model precision (dtype)',
+    vae_name: 'VAE decoder',
+    clip_name: 'CLIP text encoder',
+    clip_name1: 'CLIP encoder 1',
+    clip_name2: 'CLIP encoder 2',
+    clip_name3: 'CLIP encoder 3',
+    clip_name4: 'CLIP encoder 4',
+    type: 'Encoder architecture',
+    device: 'Execution device',
+    lora_name: 'LoRA model',
+    strength_model: 'LoRA model strength',
+    strength_clip: 'LoRA CLIP strength',
+    sampler_name: 'Sampler',
+    scheduler: 'Scheduler',
+    steps: 'Sampling steps',
+    cfg: 'CFG strength',
+    guidance: 'Flux guidance',
+    denoise: 'Denoise strength',
+    shift: 'Sampling shift',
+    seed: 'Seed',
+    noise_seed: 'Noise seed',
+    start_at_step: 'Start step',
+    end_at_step: 'End step',
+    add_noise: 'Add noise',
+    return_with_leftover_noise: 'Return leftover noise',
+    stop_at_clip_layer: 'CLIP skip',
+    batch_size: 'Batch size',
+    filename_prefix: 'Output filename prefix',
+};
+
+const PIPELINE_STAGE_EN = {
+    loader: '1. Model & encoder loading',
+    conditioning: '2. Prompt & conditioning',
+    latent: '3. Latent canvas',
+    sampler: '4. K sampling',
+    output: '5. VAE decoding & output',
+};
+
+const SLOT_ROLE_EN = {
+    '疑似正向提示词': 'Likely positive prompt',
+    '疑似负向提示词': 'Likely negative prompt',
+    '其他文本框': 'Other text field',
+    '旧节点文本框': 'Previous node text field',
+    '旧负向提示词': 'Previous negative prompt',
+};
+
+export function displayWorkflowSlotRole(slot) {
+    return t(slot.roleLabel, Object.hasOwn(SLOT_ROLE_EN, slot.roleLabel) ? SLOT_ROLE_EN[slot.roleLabel] : slot.roleLabel);
+}
+
+export function displayWorkflowFlowTarget(target) {
+    return String(target ?? '')
+        .replace(/(#\d+) 正向(?= \/ |$)/g, (match, id) => t(match, t.format`${id} positive`))
+        .replace(/(#\d+) 负向(?= \/ |$)/g, (match, id) => t(match, t.format`${id} negative`));
+}
 
 /**
  * 统一将捕获或手动导入的原始工作流（UI 或 API）对齐并写入生图端或视频端配置
@@ -65,7 +127,7 @@ export async function applyWorkflowToStore(target, rawWorkflow, meta = {}) {
             objectInfo = existingSchemas;
             bypassedLoraNodes = conv.bypassedLoraNodes || [];
             objectInfoSynced = false;
-            objectInfoError = '当前未连接到 ComfyUI，已使用离线模式解析（连接后可点“同步节点定义”）';
+            objectInfoError = t('当前未连接到 ComfyUI，已使用离线模式解析（连接后可点“同步节点定义”）', 'ComfyUI is disconnected. Parsed in offline mode (synchronize node definitions after reconnecting).');
         }
     }
 
@@ -77,7 +139,7 @@ export async function applyWorkflowToStore(target, rawWorkflow, meta = {}) {
     const mergedSchemas = { ...existingSchemas, ...pickedSchemas };
 
     if (target === 'image' && isVideoOnlyWorkflow(apiPrompt, mergedSchemas)) {
-        throw new Error('这个工作流输出视频，请到「视频」页捕获或导入。');
+        throw new Error(t('这个工作流输出视频，请到「视频」页捕获或导入。', 'This workflow outputs video. Capture or import it on the Video page.'));
     }
 
     healMissingRequiredDefaults(apiPrompt, mergedSchemas);
@@ -180,7 +242,7 @@ export async function applyWorkflowToStore(target, rawWorkflow, meta = {}) {
  */
 export function renderPipelineHtml(pipelineStages = []) {
     if (!Array.isArray(pipelineStages) || pipelineStages.length === 0) {
-        return `<div class="qin-empty-mini">暂无可展示的工作流拓扑链路，请先捕获或导入工作流。</div>`;
+        return `<div class="qin-empty-mini">${t('暂无可展示的工作流拓扑链路，请先捕获或导入工作流。', 'No workflow pipeline to display. Capture or import a workflow first.')}</div>`;
     }
     return `
         <div class="qin-pipeline-track">
@@ -188,7 +250,7 @@ export function renderPipelineHtml(pipelineStages = []) {
                 .map(
                     (stage, idx) => `
                 <div class="qin-pipe-stage">
-                    <div class="qin-pipe-stage-title">${escapeHtml(stage.title)}</div>
+                    <div class="qin-pipe-stage-title">${escapeHtml(t(stage.title, PIPELINE_STAGE_EN[stage.stage]))}</div>
                     <div class="qin-pipe-nodes">
                         ${stage.nodes
                             .map(
@@ -201,7 +263,7 @@ export function renderPipelineHtml(pipelineStages = []) {
                                 ${
                                     n.highlights?.length
                                         ? `<div class="qin-pipe-tags">${n.highlights
-                                              .map(h => `<span class="qin-pipe-tag">${escapeHtml(h)}</span>`)
+                                              .map(h => `<span class="qin-pipe-tag">${escapeHtml(stage.stage === 'sampler' ? h.replace(/^(\d+(?:\.\d+)?)步$/, (match, count) => t(match, t.format`${count} steps`)) : h)}</span>`)
                                               .join('')}</div>`
                                         : ''
                                 }
@@ -227,7 +289,7 @@ export function renderPipelineHtml(pipelineStages = []) {
 export function mountParamGroupsEditor(container, opts) {
     const { apiPrompt, nodeSchemas, textSlotsMeta, paramOverrides = {}, onOverrideChange } = opts;
     if (!apiPrompt) {
-        container.innerHTML = `<div class="qin-empty-mini">导入或捕获工作流后，此处将自动解析主模型、LoRA、CLIP/VAE、采样器及动态节点参数。</div>`;
+        container.innerHTML = `<div class="qin-empty-mini">${t('导入或捕获工作流后，此处将自动解析主模型、LoRA、CLIP/VAE、采样器及动态节点参数。', 'Import or capture a workflow to automatically detect the checkpoint, LoRA, CLIP/VAE, sampler and dynamic node parameters.')}</div>`;
         return;
     }
 
@@ -242,7 +304,7 @@ export function mountParamGroupsEditor(container, opts) {
             <details class="qin-param-group" ${openByDefault ? 'open' : ''}>
                 <summary class="qin-param-group-head">
                     <span>${icon(gMeta.ico, 14)} ${gMeta.title}</span>
-                    <span class="qin-badge">${items.length} 项</span>
+                    <span class="qin-badge">${t(`${items.length} 项`, t.format`${items.length} items`)}</span>
                 </summary>
                 <div class="qin-param-grid">
                     ${items
@@ -254,12 +316,12 @@ export function mountParamGroupsEditor(container, opts) {
                                 <div class="qin-param-card ${hasOverride ? 'is-modified' : ''}" data-param-slot="${escapeHtml(item.slotId)}">
                                     <div class="qin-param-card-top">
                                         <div>
-                                            <div class="qin-param-label">${escapeHtml(item.labelZh)}</div>
+                                            <div class="qin-param-label">${escapeHtml(t(item.labelZh, Object.hasOwn(PARAM_LABELS_EN, item.inputKey) ? PARAM_LABELS_EN[item.inputKey] : item.labelZh))}</div>
                                             <div class="qin-param-sub">#${escapeHtml(item.nodeId)} ${escapeHtml(item.nodeTitle)} · <code>${escapeHtml(item.inputKey)}</code></div>
                                         </div>
                                         ${
                                             hasOverride
-                                                ? `<button type="button" class="qin-btn-xs" data-reset-param="${escapeHtml(item.slotId)}" title="恢复工作流默认值">↺ 还原</button>`
+                                                ? `<button type="button" class="qin-btn-xs" data-reset-param="${escapeHtml(item.slotId)}" title="${t('恢复工作流默认值', 'Restore workflow default')}">↺ ${t('还原', 'Reset')}</button>`
                                                 : ''
                                         }
                                     </div>
@@ -275,7 +337,7 @@ export function mountParamGroupsEditor(container, opts) {
         .filter(Boolean)
         .join('');
 
-    container.innerHTML = sectionsHtml || `<div class="qin-empty-mini">该工作流中未检测到可调标量参数。</div>`;
+    container.innerHTML = sectionsHtml || `<div class="qin-empty-mini">${t('该工作流中未检测到可调标量参数。', 'No adjustable scalar parameters detected in this workflow.')}</div>`;
 
     container.onchange = e => {
         const ctrl = e.target.closest('[data-param-input]');
@@ -324,7 +386,7 @@ function renderParamControl(item, currentVal) {
         return `
             <label class="qin-switch-inline">
                 <input type="checkbox" ${slotAttr} ${currentVal ? 'checked' : ''} />
-                <span>${currentVal ? '已开启 (true)' : '已关闭 (false)'}</span>
+                <span>${currentVal ? t('已开启 (true)', 'Enabled (true)') : t('已关闭 (false)', 'Disabled (false)')}</span>
             </label>
         `;
     }

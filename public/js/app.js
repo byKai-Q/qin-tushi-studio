@@ -11,7 +11,7 @@ import {
 } from './core/workflow-analyzer.js';
 import { store } from './state.js';
 import { studioApi } from './api.js';
-import { queueEngine, imageComfyClient, syncClientUrls } from './queue-engine.js';
+import { queueEngine, imageComfyClient, syncClientUrls, formatQueueStageText, formatQueueTaskTitle } from './queue-engine.js';
 import {
     escapeHtml,
     inspectAndResizeImage,
@@ -32,6 +32,8 @@ import {
     openThemeStudioModal,
 } from './theme-engine.js';
 import { applyWorkflowToStore } from './workflow-helpers.js';
+import { applyDocumentLanguage, t } from './i18n.js';
+import { renderLanguageView } from './views/language-view.js';
 
 import { renderStudioView } from './views/studio-view.js';
 import { renderDirectorView, loadImageIntoDirectorBase } from './views/director-view.js';
@@ -47,37 +49,39 @@ import { maybeShowOnboarding, openOnboarding } from './onboarding.js';
 import { renderWorkshopView } from './views/workshop-view.js';
 
 const VIEWS = [
-    { id: 'storyboard', label: '分镜对话', ico: 'bookOpen', group: 'create', fullbleed: true, render: renderStoryboardView },
-    { id: 'studio', label: '生成', ico: 'aperture', group: 'create', render: renderStudioView },
-    { id: 'director', label: '局部精修', ico: 'crosshair', group: 'create', fullbleed: true, render: renderDirectorView },
-    { id: 'video', label: '视频', ico: 'film', group: 'create', render: renderVideoView },
-    { id: 'tela', label: 'Tela 视频画布', ico: 'clapper', group: 'create', render: renderTelaView },
-    { id: 'workshop', label: '节点工坊', ico: 'cpu', group: 'create', fullbleed: true, render: renderWorkshopView },
-    { id: 'gallery', label: '素材库', ico: 'images', group: 'create', render: renderGalleryView },
-    { id: 'workflow', label: '工作流', ico: 'workflow', group: 'config', render: renderWorkflowView },
-    { id: 'prompts', label: '提示词', ico: 'type', group: 'config', render: renderPromptsView },
-    { id: 'refimages', label: '角色参考', ico: 'users', group: 'config', render: renderRefImagesView },
-    { id: 'engines', label: '连接', ico: 'plug', group: 'config', render: renderEnginesView },
+    { id: 'storyboard', get label() { return t('分镜对话', 'Storyboard'); }, ico: 'bookOpen', group: 'create', fullbleed: true, render: renderStoryboardView },
+    { id: 'studio', get label() { return t('生成', 'Generate'); }, ico: 'aperture', group: 'create', render: renderStudioView },
+    { id: 'director', get label() { return t('局部精修', 'Refine'); }, ico: 'crosshair', group: 'create', fullbleed: true, render: renderDirectorView },
+    { id: 'video', get label() { return t('视频', 'Video'); }, ico: 'film', group: 'create', render: renderVideoView },
+    { id: 'tela', get label() { return t('Tela 视频画布', 'Tela Canvas'); }, ico: 'clapper', group: 'create', render: renderTelaView },
+    { id: 'workshop', get label() { return t('节点工坊', 'Node Workshop'); }, ico: 'cpu', group: 'create', fullbleed: true, render: renderWorkshopView },
+    { id: 'gallery', get label() { return t('素材库', 'Gallery'); }, ico: 'images', group: 'create', render: renderGalleryView },
+    { id: 'workflow', get label() { return t('工作流', 'Workflows'); }, ico: 'workflow', group: 'config', render: renderWorkflowView },
+    { id: 'prompts', get label() { return t('提示词', 'Prompts'); }, ico: 'type', group: 'config', render: renderPromptsView },
+    { id: 'refimages', get label() { return t('角色参考', 'References'); }, ico: 'users', group: 'config', render: renderRefImagesView },
+    { id: 'engines', get label() { return t('连接', 'Connections'); }, ico: 'plug', group: 'config', render: renderEnginesView },
+    { id: 'language', get label() { return t('语言', 'Language'); }, ico: 'globe', group: 'config', render: renderLanguageView },
 ];
 
 // 手机底部导航：最常用的四个页面直达，其余收进「更多」面板
 const TABBAR_VIEWS = ['storyboard', 'studio', 'video', 'gallery'];
 const SHORT_LABELS = {
-    storyboard: '分镜',
-    studio: '生成',
-    video: '视频',
-    gallery: '素材',
-    director: '精修',
+    get storyboard() { return t('分镜', 'Shots'); },
+    get studio() { return t('生成', 'Create'); },
+    get video() { return t('视频', 'Video'); },
+    get gallery() { return t('素材', 'Gallery'); },
+    get director() { return t('精修', 'Refine'); },
     tela: 'Tela',
-    workshop: '工坊',
-    workflow: '工作流',
-    prompts: '提示词',
-    refimages: '角色',
-    engines: '连接',
+    get workshop() { return t('工坊', 'Nodes'); },
+    get workflow() { return t('工作流', 'Flows'); },
+    get prompts() { return t('提示词', 'Prompts'); },
+    get refimages() { return t('角色', 'Refs'); },
+    get engines() { return t('连接', 'Connect'); },
+    get language() { return t('语言', 'Language'); },
 };
 const MORE_GROUPS = [
-    { label: '创作', ids: ['director', 'tela', 'workshop'] },
-    { label: '设置', ids: ['workflow', 'prompts', 'refimages', 'engines'] },
+    { get label() { return t('创作', 'Create'); }, ids: ['director', 'tela', 'workshop'] },
+    { get label() { return t('设置', 'Settings'); }, ids: ['workflow', 'prompts', 'refimages', 'engines', 'language'] },
 ];
 const SIDEBAR_COLLAPSED_KEY = 'qin_sidebar_collapsed';
 const THEME_INTRO_KEY = 'qin_theme_intro_v1';
@@ -171,12 +175,12 @@ const ctx = {
             onImportPreset: raw => ctx.importPresetBundleObject(raw),
             onLoadImageWorkflow: async (wf, filename) => {
                 const res = await applyWorkflowToStore('image', wf, { sourceLabel: filename || '透视镜导入' });
-                showToast(`已载入生图工作流：${filename}（识别 ${res.analysis.textSlots.length} 个文本框）`, 'success');
+                showToast(t(`已载入生图工作流：${filename}（识别 ${res.analysis.textSlots.length} 个文本框）`, t.format`Loaded image workflow: ${filename} (${res.analysis.textSlots.length} text fields detected)`), 'success');
                 ctx.navigate('workflow');
             },
             onLoadVideoWorkflow: async (wf, filename) => {
                 const res = await applyWorkflowToStore('video', wf, { sourceLabel: filename || '透视镜视频流' });
-                showToast(`已载入图生视频工作流：${filename}（识别 ${res.analysis.textSlots.length} 个文本框）`, 'success');
+                showToast(t(`已载入图生视频工作流：${filename}（识别 ${res.analysis.textSlots.length} 个文本框）`, t.format`Loaded image-to-video workflow: ${filename} (${res.analysis.textSlots.length} text fields detected)`), 'success');
                 ctx.navigate('video');
             },
             onUsePrompt: (pos, neg) => {
@@ -184,12 +188,12 @@ const ctx = {
                     c.studioDraft.prompt = pos || '';
                     if (neg) c.novelai.negativePrompt = neg;
                 });
-                showToast('提示词已填进「生成」页', 'success');
+                showToast(t('提示词已填进「生成」页', 'Prompt added to Generate'), 'success');
                 ctx.navigate('studio');
             },
             onUseAsDirectorBase: async (file, previewUrl) => {
                 await loadImageIntoDirectorBase(previewUrl, file.name);
-                showToast(`已把 ${file.name} 送进「局部精修」`, 'success');
+                showToast(t(`已把 ${file.name} 送进「局部精修」`, t.format`Sent ${file.name} to Refine`), 'success');
                 ctx.navigate('director');
             },
             onUseAsVideoFrame: async (file, previewUrl) => {
@@ -202,7 +206,7 @@ const ctx = {
                     itemId: '',
                     label: file.name,
                 };
-                showToast(`已设为图生视频首帧 (${info.naturalWidth}×${info.naturalHeight})`, 'success');
+                showToast(t(`已设为图生视频首帧 (${info.naturalWidth}×${info.naturalHeight})`, t.format`Set as the first video frame (${info.naturalWidth}×${info.naturalHeight})`), 'success');
                 ctx.navigate('video');
             },
         });
@@ -216,41 +220,41 @@ const ctx = {
                 return;
             }
             if (!info.workflow) {
-                throw new Error('该文件中未检测到 ComfyUI 工作流数据');
+                throw new Error(t('该文件中未检测到 ComfyUI 工作流数据', 'No ComfyUI workflow data found in this file'));
             }
             const res = await applyWorkflowToStore(target, info.workflow, { sourceLabel: info.filename });
             showToast(
-                `已导入${target === 'video' ? '视频' : '生图'}工作流：${info.filename}（${res.analysis.textSlots.length} 文本框${res.objectInfoSynced ? ' · 已同步节点定义' : ' · 离线解析'}）`,
+                t(`已导入${target === 'video' ? '视频' : '生图'}工作流：${info.filename}（${res.analysis.textSlots.length} 文本框${res.objectInfoSynced ? ' · 已同步节点定义' : ' · 离线解析'}）`, t.format`Imported ${target === 'video' ? 'video' : 'image'} workflow: ${info.filename} (${res.analysis.textSlots.length} text fields${res.objectInfoSynced ? ' · Node definitions synced' : ' · Parsed offline'})`),
                 'success',
             );
         } catch (err) {
-            showToast(err?.message || '导入工作流失败', 'error', 5000);
+            showToast(err?.message || t('导入工作流失败', 'Workflow import failed'), 'error', 5000);
         }
     },
 
     async importPresetBundleObject(rawJson) {
         const parsed = parseWorkflowPresetBundle(rawJson);
         if (!parsed.ok) {
-            showToast(parsed.error || '预设包格式无效', 'error');
+            showToast(parsed.error || t('预设包格式无效', 'Invalid preset format'), 'error');
             return;
         }
         const { name, preset } = parsed;
         if (isVideoOnlyWorkflow(preset.workflowApiPrompt, preset.workflowNodeSchemas)) {
-            showToast('该预设包含视频工作流，请在「视频」页载入工作流', 'warn', 5000);
+            showToast(t('该预设包含视频工作流，请在「视频」页载入工作流', 'This preset contains a video workflow. Use the Video page to load it.'), 'warn', 5000);
             return;
         }
         store.updateConfig(c => {
             c.presets[name] = preset;
         }, { immediate: true });
         ctx.applyWorkflowPreset(name);
-        showToast(`已成功导入 STLP 通用预设包「${name}」`, 'success');
+        showToast(t(`已成功导入 STLP 通用预设包「${name}」`, t.format`Imported STLP preset “${name}”`), 'success');
     },
 
     saveCurrentAsWorkflowPreset(name) {
         const c = store.config;
-        if (!c.workflowApiPrompt) return showToast('当前尚未载入工作流', 'warn');
+        if (!c.workflowApiPrompt) return showToast(t('当前尚未载入工作流', 'No workflow loaded'), 'warn');
         if (isVideoOnlyWorkflow(c.workflowApiPrompt, c.workflowNodeSchemas)) {
-            return showToast('当前是视频工作流，请先载入生图工作流', 'warn');
+            return showToast(t('当前是视频工作流，请先载入生图工作流', 'The current workflow is for video. Load an image workflow first.'), 'warn');
         }
         const snapshot = {
             workflowApiPrompt: JSON.parse(JSON.stringify(c.workflowApiPrompt)),
@@ -274,14 +278,14 @@ const ctx = {
             cfg.presets[name] = snapshot;
             cfg.activePreset = name;
         }, { immediate: true });
-        showToast(`工作流预设「${name}」已保存`, 'success');
+        showToast(t(`工作流预设「${name}」已保存`, t.format`Workflow preset “${name}” saved`), 'success');
     },
 
     applyWorkflowPreset(name) {
         const preset = store.config.presets?.[name];
         if (!preset) return;
         if (isVideoOnlyWorkflow(preset.workflowApiPrompt, preset.workflowNodeSchemas)) {
-            return showToast('该预设包含视频工作流，请在「视频」页载入工作流', 'warn', 5000);
+            return showToast(t('该预设包含视频工作流，请在「视频」页载入工作流', 'This preset contains a video workflow. Use the Video page to load it.'), 'warn', 5000);
         }
         const cloned = JSON.parse(JSON.stringify(preset.workflowApiPrompt));
         healMissingRequiredDefaults(cloned, preset.workflowNodeSchemas || {});
@@ -302,7 +306,7 @@ const ctx = {
             if (preset.height) c.height = preset.height;
             if (preset.align64 !== undefined) c.align64 = preset.align64;
         }, { immediate: true });
-        showToast(`已切换工作流预设「${name}」`, 'success');
+        showToast(t(`已切换工作流预设「${name}」`, t.format`Switched to workflow preset “${name}”`), 'success');
     },
 
     applyPromptPreset(name, kind = 'image') {
@@ -332,7 +336,7 @@ const ctx = {
                 };
             }
         }, { immediate: true });
-        showToast(`已套用${isVideo ? '视频' : '图片'}提示词套装「${name}」`, 'success');
+        showToast(t(`已套用${isVideo ? '视频' : '图片'}提示词套装「${name}」`, t.format`Applied ${isVideo ? 'video' : 'image'} prompt preset “${name}”`), 'success');
     },
 
     attachDirectorResultToStoryboard,
@@ -347,10 +351,10 @@ const ctx = {
                 itemId: item.id,
                 storyboardSource,
             });
-            showToast('已送进「局部精修」，可以直接打图钉或框选要改的地方', 'success');
+            showToast(t('已送进「局部精修」，可以直接打图钉或框选要改的地方', 'Sent to Refine. Use pins or boxes to mark the areas to edit.'), 'success');
             ctx.navigate('director');
         } catch (err) {
-            showToast(`送去局部精修失败：${err?.message || err}`, 'error');
+            showToast(t(`送去局部精修失败：${err?.message || err}`, t.format`Could not send to Refine: ${err?.message || err}`), 'error');
         }
     },
 
@@ -377,7 +381,7 @@ const ctx = {
             label: item.filename || '图库作品',
         };
         if (!opts.staySilent) {
-            showToast(`已送入图生视频工坊 (${w}×${h})，自动按 32 倍数计算分辨率`, 'success');
+            showToast(t(`已送入图生视频工坊 (${w}×${h})，自动按 32 倍数计算分辨率`, t.format`Sent to Video (${w}×${h}); output size aligns to multiples of 32.`), 'success');
             ctx.navigate('video');
         } else {
             store.emit('video_source');
@@ -400,7 +404,7 @@ const ctx = {
                 c.imageEngine = item.engine;
             }
         });
-        showToast(`已复刻作品提示词、尺寸与种子 (${item.seed ?? '随机'})`, 'success');
+        showToast(t(`已复刻作品提示词、尺寸与种子 (${item.seed ?? '随机'})`, t.format`Reused prompt, size and seed (${item.seed ?? 'random'})`), 'success');
         ctx.navigate('studio');
     },
 
@@ -410,9 +414,9 @@ const ctx = {
             const res = await studioApi.patchMedia(item.id, { favorite: !item.favorite });
             item.favorite = res.item.favorite;
             store.emit('gallery');
-            showToast(item.favorite ? '已加入收藏' : '已取消收藏', 'info', 1600);
+            showToast(item.favorite ? t('已加入收藏', 'Added to favorites') : t('已取消收藏', 'Removed from favorites'), 'info', 1600);
         } catch (err) {
-            showToast(err?.message || '操作失败', 'error');
+            showToast(err?.message || t('操作失败', 'Operation failed'), 'error');
         }
     },
 
@@ -420,7 +424,7 @@ const ctx = {
         if (!item?.url) return;
         syncClientUrls();
         try {
-            showToast('正在上传成品至 ComfyUI 参考图目录...', 'info');
+            showToast(t('正在上传成品至 ComfyUI 参考图目录...', 'Uploading output to the ComfyUI reference image folder...'), 'info');
             const resp = await fetch(item.url);
             const blob = await resp.blob();
             const sub = store.config.refSubfolder || 'st_refs';
@@ -443,9 +447,9 @@ const ctx = {
                     },
                 ];
             }, { immediate: true });
-            showToast(`已上传至 ${comfyPath} 并建立 Picture ${nextNum} 规则`, 'success');
+            showToast(t(`已上传至 ${comfyPath} 并建立 Picture ${nextNum} 规则`, t.format`Uploaded to ${comfyPath} and created the Picture ${nextNum} rule`), 'success');
         } catch (err) {
-            showToast(`上传参考图失败：${err?.message || err}`, 'error', 5000);
+            showToast(t(`上传参考图失败：${err?.message || err}`, t.format`Reference upload failed: ${err?.message || err}`), 'error', 5000);
         }
     },
 };
@@ -467,6 +471,11 @@ function renderSidebar() {
     const galCount = store.gallery.length;
     // 收成图标栏时文字看不见，用 title 提示页面名
     const rail = document.querySelector('.qin-sidebar')?.classList.contains('is-rail');
+    const toggle = document.getElementById('qin_sidebar_toggle');
+    if (toggle) {
+        toggle.title = toggle.getAttribute('aria-pressed') === 'true' ? t('展开侧栏', 'Expand sidebar') : t('收起侧栏', 'Collapse sidebar');
+        toggle.setAttribute('aria-label', toggle.title);
+    }
 
     const itemHtml = v => {
         const active = store.activeView === v.id;
@@ -480,9 +489,9 @@ function renderSidebar() {
     };
 
     const markup = `
-        <div class="qin-nav-group-label">创作</div>
+        <div class="qin-nav-group-label">${t('创作', 'Create')}</div>
         ${createViews.map(itemHtml).join('')}
-        <div class="qin-nav-group-label" style="margin-top:8px;">设置</div>
+        <div class="qin-nav-group-label" style="margin-top:8px;">${t('设置', 'Settings')}</div>
         ${configViews.map(itemHtml).join('')}
     `;
     // 内容没变就不替换节点：悬停底色和按下回弹不会被重绘打断
@@ -517,24 +526,25 @@ function renderTabbar() {
         bar.innerHTML = `<span class="qin-tabbar-thumb" aria-hidden="true"></span>${TABBAR_VIEWS.map(id => {
             const v = VIEWS.find(x => x.id === id);
             return tab(`data-tab="${id}"`, v.ico, SHORT_LABELS[id]);
-        }).join('')}${tab('data-tab-more aria-haspopup="dialog" aria-expanded="false"', 'grid', '更多')}`;
+        }).join('')}${tab('data-tab-more aria-haspopup="dialog" aria-expanded="false"', 'grid', t('更多', 'More'))}`;
     }
     const active = store.activeView;
     const inMore = !TABBAR_VIEWS.includes(active);
     for (const tab of bar.querySelectorAll('[data-tab]')) {
         const on = tab.dataset.tab === active;
+        tab.querySelector('.qin-tab-label').textContent = SHORT_LABELS[tab.dataset.tab];
         tab.classList.toggle('is-active', on);
         if (on) tab.setAttribute('aria-current', 'page');
         else tab.removeAttribute('aria-current');
     }
     // 当前页在「更多」里时，第五格显示它的名字，一眼知道自己在哪
     const more = bar.querySelector('[data-tab-more]');
-    const label = inMore ? SHORT_LABELS[active] || '更多' : '更多';
+    const label = inMore ? SHORT_LABELS[active] || t('更多', 'More') : t('更多', 'More');
     more.classList.toggle('is-active', inMore);
     if (inMore) more.setAttribute('aria-current', 'page');
     else more.removeAttribute('aria-current');
     more.querySelector('.qin-tab-label').textContent = label;
-    more.setAttribute('aria-label', inMore ? `更多页面，当前：${VIEWS.find(v => v.id === active)?.label || label}` : '更多页面');
+    more.setAttribute('aria-label', inMore ? t(`更多页面，当前：${VIEWS.find(v => v.id === active)?.label || label}`, t.format`More pages, current: ${VIEWS.find(v => v.id === active)?.label || label}`) : t('更多页面', 'More pages'));
     syncTabbarThumb();
 }
 
@@ -565,7 +575,7 @@ function openMoreSheet() {
     };
     layer.innerHTML = `
         <div class="qin-sheet-scrim" data-sheet-close></div>
-        <section class="qin-more-sheet" role="dialog" aria-modal="true" aria-label="更多页面">
+        <section class="qin-more-sheet" role="dialog" aria-modal="true" aria-label="${t('更多页面', 'More pages')}">
             <div class="qin-sheet-grabber" data-sheet-drag aria-hidden="true"></div>
             ${MORE_GROUPS.map(g => `<h4>${g.label}</h4><div class="qin-more-grid">${g.ids.map(tile).join('')}</div>`).join('')}
             <div class="qin-more-foot">${escapeHtml(document.getElementById('qin_app_version')?.textContent || '')}</div>
@@ -630,7 +640,7 @@ function setupSidebarRail() {
         sidebar.classList.toggle('is-rail', forced || collapsed);
         sidebar.classList.toggle('is-rail-forced', forced);
         toggle.setAttribute('aria-pressed', String(collapsed));
-        toggle.title = collapsed ? '展开侧栏' : '收起侧栏';
+        toggle.title = collapsed ? t('展开侧栏', 'Expand sidebar') : t('收起侧栏', 'Collapse sidebar');
         toggle.setAttribute('aria-label', toggle.title);
         renderSidebar();
     };
@@ -689,8 +699,8 @@ function maybeAnnounceSignatureThemes() {
     const cur = getActiveThemeProfile();
     if (cur.signature || (cur.scene?.kind && cur.scene.kind !== 'none')) return;
     setTimeout(() => {
-        showToast('新增两套招牌主题「暗房极光」「白瓷晨雾」：流动光斑 + 磨砂玻璃。', 'info', 9000, {
-            action: { label: '去看看', run: () => ctx.openThemeStudio() },
+        showToast(t('新增两套招牌主题「暗房极光」「白瓷晨雾」：流动光斑 + 磨砂玻璃。', 'Two new signature themes: Darkroom Aurora and Porcelain Mist, with flowing light and frosted glass.'), 'info', 9000, {
+            action: { label: t('去看看', 'Explore'), run: () => ctx.openThemeStudio() },
         });
     }, 1200);
 }
@@ -707,17 +717,17 @@ function renderTopbar() {
     const runningCount = snap.runningTasks.length;
     // 百分比单独放进等宽数字槽，进度跳动只改这一小段文字，顶栏其余部分不重绘
     const percentText = runningCount === 1 ? `${snap.runningTasks[0].progress}%` : '';
-    const queueLabel = runningCount > 1 ? `并发渲染中 ${runningCount} 项`
-        : runningCount === 1 ? '渲染中 <span class="qin-num-slot" data-topbar-percent></span>'
-        : snap.paused ? '已暂停' : '任务队列';
+    const queueLabel = runningCount > 1 ? t(`并发渲染中 ${runningCount} 项`, t.format`${runningCount} rendering`)
+        : runningCount === 1 ? `${t('渲染中', 'Rendering')} <span class="qin-num-slot" data-topbar-percent></span>`
+        : snap.paused ? t('已暂停', 'Paused') : t('任务队列', 'Queue');
     const imgStat = store.comfyStats.image || {};
     const isDark = getActiveThemeProfile().baseMode === 'dark';
 
-    let gpuLabel = 'ComfyUI 离线';
+    let gpuLabel = t('ComfyUI 离线', 'ComfyUI offline');
     let dotCls = 'is-off';
     if (cfg.imageEngine === 'cloud_api') {
         const cp = store.getActiveCloudImageProfile();
-        gpuLabel = `云端 API · ${cp?.model || '未配模型'}`;
+        gpuLabel = `${t('云端 API', 'Cloud API')} · ${cp?.model || t('未配模型', 'No model')}`;
         dotCls = 'is-accent';
     } else if (cfg.imageEngine === 'novelai') {
         gpuLabel = `NovelAI · ${(cfg.novelai?.model || 'V5').replace('nai-diffusion-', 'V')}`;
@@ -726,7 +736,7 @@ function renderTopbar() {
         const dev = imgStat.device;
         const used = dev ? Math.max(0, dev.vramTotal - dev.vramFree) : 0;
         const vramText = dev && dev.vramTotal > 0 ? ` · ${formatBytes(used)}/${formatBytes(dev.vramTotal)}` : '';
-        gpuLabel = `ComfyUI 在线${vramText}`;
+        gpuLabel = `${t('ComfyUI 在线', 'ComfyUI online')}${vramText}`;
         dotCls = 'is-on';
     }
 
@@ -737,28 +747,28 @@ function renderTopbar() {
                 <span>${queueLabel}</span>
                 ${snap.activeCount > 0 ? `<span class="qin-badge is-accent">${snap.activeCount}</span>` : ''}
             </button>
-            <button type="button" class="qin-queue-mini-btn" id="top_queue_pause" title="${snap.paused ? '恢复队列' : '暂停队列'}">${icon(snap.paused ? 'play' : 'pause', 12)}</button>
-            ${snap.tasks.some(task => queueEngine.canCancelTask(task)) ? `<button type="button" class="qin-queue-mini-btn is-danger" id="top_queue_stop_all" title="停止可取消的任务">${icon('square', 11)}</button>` : ''}
+            <button type="button" class="qin-queue-mini-btn" id="top_queue_pause" title="${snap.paused ? t('恢复队列', 'Resume queue') : t('暂停队列', 'Pause queue')}">${icon(snap.paused ? 'play' : 'pause', 12)}</button>
+            ${snap.tasks.some(task => queueEngine.canCancelTask(task)) ? `<button type="button" class="qin-queue-mini-btn is-danger" id="top_queue_stop_all" title="${t('停止可取消的任务', 'Stop cancellable tasks')}">${icon('square', 11)}</button>` : ''}
         </div>
 
-        <div class="qin-topbar-actions" id="qin_topbar_actions" role="group" aria-label="工作室工具">
-            <button type="button" class="qin-status-pill" id="top_gpu_pill" title="${cfg.imageEngine === 'cloud_api' || cfg.imageEngine === 'novelai' ? '打开生图引擎设置' : '刷新 ComfyUI 状态'}">
+        <div class="qin-topbar-actions" id="qin_topbar_actions" role="group" aria-label="${t('工作室工具', 'Studio tools')}">
+            <button type="button" class="qin-status-pill" id="top_gpu_pill" title="${cfg.imageEngine === 'cloud_api' || cfg.imageEngine === 'novelai' ? t('打开生图引擎设置', 'Open image engine settings') : t('刷新 ComfyUI 状态', 'Refresh ComfyUI status')}">
                 <span class="qin-dot ${dotCls}"></span>
                 <span>${escapeHtml(gpuLabel)}</span>
             </button>
-            <button type="button" class="qin-btn qin-btn-sm" id="top_inspector_btn" title="拖入 PNG 或 JSON 透视工作流">${icon('scan', 14)} 透视镜</button>
-            <button type="button" class="qin-icon-btn" id="top_onboarding_btn" title="新手引导：几分钟上手的最短路线">
-                ${icon('sparkles', 15)}<span class="qin-mobile-action-label">新手引导</span>
+            <button type="button" class="qin-btn qin-btn-sm" id="top_inspector_btn" title="${t('拖入 PNG 或 JSON 透视工作流', 'Drop a PNG or JSON to inspect a workflow')}">${icon('scan', 14)} ${t('透视镜', 'Inspector')}</button>
+            <button type="button" class="qin-icon-btn" id="top_onboarding_btn" title="${t('新手引导：几分钟上手的最短路线', 'Quick start guide')}">
+                ${icon('sparkles', 15)}<span class="qin-mobile-action-label">${t('新手引导', 'Quick start')}</span>
             </button>
-            <button type="button" class="qin-status-pill" id="top_account_btn" title="管理本地/多端隔离账号与安全模式">
+            <button type="button" class="qin-status-pill" id="top_account_btn" title="${t('管理本地/多端隔离账号与安全模式', 'Manage accounts and access mode')}">
                 ${icon(store.auth.system?.authMode === 'multi_account' ? 'shield' : 'user', 13)}
-                <span>${escapeHtml(store.auth.user?.displayName || '本地账号')}</span>
+                <span>${escapeHtml(store.auth.user?.displayName || t('本地账号', 'Local account'))}</span>
             </button>
-            <button type="button" class="qin-icon-btn" id="top_theme_studio_btn" title="外观与主题">
-                ${icon('palette', 15)}<span class="qin-mobile-action-label">外观与主题</span>
+            <button type="button" class="qin-icon-btn" id="top_theme_studio_btn" title="${t('外观与主题', 'Appearance and themes')}">
+                ${icon('palette', 15)}<span class="qin-mobile-action-label">${t('外观与主题', 'Appearance and themes')}</span>
             </button>
-            <button type="button" class="qin-icon-btn" id="top_theme_btn" title="${isDark ? '快速切换至浅色主题' : '快速切换至暗夜主题'}">
-                ${icon(isDark ? 'sun' : 'moon', 15)}<span class="qin-mobile-action-label">${isDark ? '切换至浅色' : '切换至深色'}</span>
+            <button type="button" class="qin-icon-btn" id="top_theme_btn" title="${isDark ? t('快速切换至浅色主题', 'Switch to light theme') : t('快速切换至暗夜主题', 'Switch to dark theme')}">
+                ${icon(isDark ? 'sun' : 'moon', 15)}<span class="qin-mobile-action-label">${isDark ? t('切换至浅色', 'Light theme') : t('切换至深色', 'Dark theme')}</span>
             </button>
         </div>
     `;
@@ -776,7 +786,7 @@ function renderTopbar() {
     bar.querySelector('#top_gpu_pill')?.addEventListener('click', async () => {
         if (store.config.imageEngine === 'cloud_api') return ctx.navigateEnginesTab('cloud');
         if (store.config.imageEngine === 'novelai') return ctx.navigateEnginesTab('novelai');
-        showToast('正在刷新 ComfyUI 节点心跳...', 'info', 1400);
+        showToast(t('正在刷新 ComfyUI 节点心跳...', 'Refreshing ComfyUI status...'), 'info', 1400);
         await store.refreshComfyStats();
     });
 
@@ -787,12 +797,12 @@ function renderTopbar() {
 
     bar.querySelector('#top_queue_pause')?.addEventListener('click', () => {
         queueEngine.togglePause();
-        showToast(queueEngine.paused ? '已全局暂停任务队列' : '已恢复任务队列执行', 'info');
+        showToast(queueEngine.paused ? t('已全局暂停任务队列', 'Queue paused') : t('已恢复任务队列执行', 'Queue resumed'), 'info');
     });
 
     bar.querySelector('#top_queue_stop_all')?.addEventListener('click', () => {
         queueEngine.cancelAll();
-        showToast('已向可取消的任务发送停止指令', 'warn');
+        showToast(t('已向可取消的任务发送停止指令', 'Stop requested for cancellable tasks'), 'warn');
     });
 
     bar.querySelector('#top_inspector_btn')?.addEventListener('click', () => ctx.openInspector());
@@ -826,7 +836,8 @@ function refreshTaskProgress(root, snap) {
         const task = running.get(block.dataset.liveTask);
         if (!task) continue;
         const stage = block.querySelector('[data-live-stage]');
-        if (stage && stage.textContent !== task.stageText) stage.textContent = task.stageText;
+        const stageText = formatQueueStageText(task);
+        if (stage && stage.textContent !== stageText) stage.textContent = stageText;
         const percent = block.querySelector('[data-live-percent]');
         if (percent && percent.textContent !== `${task.progress}%`) percent.textContent = `${task.progress}%`;
         const fill = block.querySelector('.qin-progress-fill');
@@ -845,54 +856,54 @@ function renderQueueDrawer() {
     drawer.innerHTML = `
         <div class="qin-drawer-head">
             <div style="min-width:0;">
-                <h3>任务队列</h3>
-                <span class="qin-meta-dim">活跃 ${snap.activeCount} / 历史 ${snap.tasks.length}</span>
+                <h3>${t('任务队列', 'Task queue')}</h3>
+                <span class="qin-meta-dim">${t('活跃', 'Active')} ${snap.activeCount} / ${t('历史', 'History')} ${snap.tasks.length}</span>
             </div>
             <div class="qin-btn-group" style="flex-wrap:nowrap;flex-shrink:0;">
-                <button type="button" class="qin-btn-xs" id="qd_pause">${icon(snap.paused ? 'play' : 'pause', 11)} ${snap.paused ? '恢复' : '暂停'}</button>
-                <button type="button" class="qin-btn-xs is-danger" id="qd_stop_all">${icon('square', 11)} 全停</button>
-                <button type="button" class="qin-btn-xs" id="qd_clear">清历史</button>
-                <button type="button" class="qin-icon-btn" id="qd_close" title="关闭">${icon('x', 14)}</button>
+                <button type="button" class="qin-btn-xs" id="qd_pause">${icon(snap.paused ? 'play' : 'pause', 11)} ${snap.paused ? t('恢复', 'Resume') : t('暂停', 'Pause')}</button>
+                <button type="button" class="qin-btn-xs is-danger" id="qd_stop_all">${icon('square', 11)} ${t('全停', 'Stop all')}</button>
+                <button type="button" class="qin-btn-xs" id="qd_clear">${t('清历史', 'Clear history')}</button>
+                <button type="button" class="qin-icon-btn" id="qd_close" title="${t('关闭', 'Close')}">${icon('x', 14)}</button>
             </div>
         </div>
         <div class="qin-drawer-body">
             ${snap.tasks.length > 0
             ? snap.tasks
-                .map(t => {
+                .map(task => {
                     const statusMap = {
-                        running: ['渲染中', 'is-accent'],
-                        queued: ['排队中', ''],
-                        done: ['已完成', 'is-ok'],
-                        error: ['失败', 'is-danger'],
-                        cancelled: ['已取消', ''],
+                        running: [t('渲染中', 'Rendering'), 'is-accent'],
+                        queued: [t('排队中', 'Queued'), ''],
+                        done: [t('已完成', 'Completed'), 'is-ok'],
+                        error: [t('失败', 'Failed'), 'is-danger'],
+                        cancelled: [t('已取消', 'Cancelled'), ''],
                     };
-                    const [sLabel, sCls] = statusMap[t.status] || [t.status, ''];
+                    const [sLabel, sCls] = statusMap[task.status] || [task.status, ''];
                     return `
-                                <div class="qin-q-card is-${t.status}" data-live-task="${escapeHtml(t.id)}">
+                                <div class="qin-q-card is-${task.status}" data-live-task="${escapeHtml(task.id)}">
                                     <div class="qin-q-card-top">
                                         <div class="qin-inline-row" style="gap:6px;">
                                             <span class="qin-badge ${sCls}">${sLabel}</span>
-                                            <strong style="font-size:12.5px;">${escapeHtml(t.title)}</strong>
+                                            <strong style="font-size:12.5px;">${escapeHtml(formatQueueTaskTitle(task))}</strong>
                                         </div>
-                                        <span class="qin-meta-dim">${formatTimeAgo(t.createdAt)}</span>
+                                        <span class="qin-meta-dim">${formatTimeAgo(task.createdAt)}</span>
                                     </div>
-                                    <div class="qin-q-prompt">${escapeHtml(t.prompt || '（默认提示词）')}</div>
-                                    <div class="qin-q-stage" data-live-stage>${escapeHtml(t.stageText)}</div>
-                                    ${t.status === 'running'
-                            ? `<div class="qin-progress-track" style="margin-top:6px;"><div class="qin-progress-fill" style="width:${Math.max(4, t.progress)}%"></div></div>`
+                                    <div class="qin-q-prompt">${escapeHtml(task.prompt || t('（默认提示词）', '(Default prompt)'))}</div>
+                                    <div class="qin-q-stage" data-live-stage>${escapeHtml(formatQueueStageText(task))}</div>
+                                    ${task.status === 'running'
+                            ? `<div class="qin-progress-track" style="margin-top:6px;"><div class="qin-progress-fill" style="width:${Math.max(4, task.progress)}%"></div></div>`
                             : ''
                         }
-                                    ${t.errorDetails
-                            ? `<details class="qin-error-details" data-error-key="queue:${escapeHtml(t.id)}"><summary>查看错误详情</summary><pre>${escapeHtml(t.errorDetails)}</pre></details>`
+                                    ${task.errorDetails
+                            ? `<details class="qin-error-details" data-error-key="queue:${escapeHtml(task.id)}"><summary>${t('查看错误详情', 'View error details')}</summary><pre>${escapeHtml(task.errorDetails)}</pre></details>`
                             : ''
                         }
                                     <div class="qin-q-acts">
-                                        ${queueEngine.canCancelTask(t)
-                            ? `<button type="button" class="qin-btn-xs is-danger" data-q-cancel="${escapeHtml(t.id)}">${icon('square', 11)} 停止</button>`
+                                        ${queueEngine.canCancelTask(task)
+                            ? `<button type="button" class="qin-btn-xs is-danger" data-q-cancel="${escapeHtml(task.id)}">${icon('square', 11)} ${t('停止', 'Stop')}</button>`
                             : ''
                         }
-                                        ${(t.status === 'error' || t.status === 'cancelled') && !t.telaSubmissionUnknown
-                            ? `<button type="button" class="qin-btn-xs qin-btn-accent" data-q-retry="${escapeHtml(t.id)}">${icon(t.remoteTaskId || t.telaJobId ? 'download' : 'refresh', 11)} ${t.remoteTaskId || t.telaJobId ? '取回成品' : '重试'}</button>`
+                                        ${(task.status === 'error' || task.status === 'cancelled') && !task.telaSubmissionUnknown
+                            ? `<button type="button" class="qin-btn-xs qin-btn-accent" data-q-retry="${escapeHtml(task.id)}">${icon(task.remoteTaskId || task.telaJobId ? 'download' : 'refresh', 11)} ${task.remoteTaskId || task.telaJobId ? t('取回成品', 'Retrieve result') : t('重试', 'Retry')}</button>`
                             : ''
                         }
                                     </div>
@@ -900,7 +911,7 @@ function renderQueueDrawer() {
                               `;
                 })
                 .join('')
-            : `<div class="qin-empty-mini" style="margin-top:32px;">队列为空</div>`
+            : `<div class="qin-empty-mini" style="margin-top:32px;">${t('队列为空', 'Queue is empty')}</div>`
         }
         </div>
     `;
@@ -939,12 +950,27 @@ function renderActiveView() {
 }
 
 function renderApp() {
+    renderShellLanguage();
     applyActiveTheme();
     renderSidebar();
     renderTabbar();
     renderTopbar();
     renderActiveView();
     renderQueueDrawer();
+}
+
+function renderShellLanguage() {
+    applyDocumentLanguage();
+    document.querySelector('.qin-brand-title').textContent = t('Qin 图视工作室', 'Qin Vision Studio');
+    document.getElementById('qin_sidebar_nav').setAttribute('aria-label', t('主导航', 'Main navigation'));
+    document.getElementById('qin_tabbar').setAttribute('aria-label', t('底部导航', 'Bottom navigation'));
+    document.getElementById('qin_queue_drawer').setAttribute('aria-label', t('任务队列', 'Task queue'));
+    const tools = document.getElementById('qin_mobile_tools');
+    tools.title = t('工具', 'Tools');
+    const label = tools.querySelector('.qin-sr-only');
+    if (label) label.textContent = tools.title;
+    const loading = document.querySelector('.qin-loading-boot');
+    if (loading) loading.textContent = t('加载中…', 'Loading…');
 }
 
 function scheduleRender(topic) {
@@ -961,6 +987,7 @@ function scheduleRender(topic) {
         const main = document.getElementById('qin_view_root');
         const queueChanged = topics.includes('queue');
         const progressChanged = topics.includes('queue_progress');
+        if (topics.includes('language')) renderShellLanguage();
         const viewChanged = topics.some(t => {
             if (t === 'theme' || t === 'queue_progress') return false;
             if (t === 'stats') return view === 'engines';
@@ -986,6 +1013,7 @@ function scheduleRender(topic) {
 }
 
 async function bootstrap() {
+    renderShellLanguage();
     // 统一动效层：弹窗入场定格、等待态循环动画跨重绘保持相位
     installMotion();
     // 立即按本地缓存主题防闪烁（支持完整自定义主题快照）
@@ -1033,7 +1061,7 @@ async function bootstrap() {
 
     const toolsToggle = document.getElementById('qin_mobile_tools');
     const header = toolsToggle.closest('.qin-topbar');
-    toolsToggle.innerHTML = `${icon('sliders', 18)}<span class="qin-sr-only">工具</span>`;
+    toolsToggle.innerHTML = `${icon('sliders', 18)}<span class="qin-sr-only">${t('工具', 'Tools')}</span>`;
     function setToolsOpen(open) {
         header.classList.toggle('is-tools-open', open);
         toolsToggle.setAttribute('aria-expanded', String(open));
@@ -1074,7 +1102,7 @@ async function bootstrap() {
         reader.onload = async () => {
             await loadImageIntoDirectorBase(String(reader.result), `剪贴板截图_${Date.now()}.png`);
             store.emit('director');
-            showToast('已把剪贴板图片设为局部精修的底图', 'success');
+            showToast(t('已把剪贴板图片设为局部精修的底图', 'Clipboard image set as the Refine base image'), 'success');
         };
         reader.readAsDataURL(file);
     });
@@ -1092,7 +1120,7 @@ async function bootstrap() {
                 await ctx.importWorkflowFile(file, store.activeView === 'video' ? 'video' : 'image');
             } else {
                 ctx.openInspector();
-                showToast('请将 PNG 原图拖入透视镜框中预览或导入', 'info');
+                showToast(t('请将 PNG 原图拖入透视镜框中预览或导入', 'Drop the original PNG into Inspector to preview or import it'), 'info');
             }
         }
     });
@@ -1125,5 +1153,5 @@ async function bootstrap() {
 
 bootstrap().catch(err => {
     console.error('[Qin图视工作室 启动异常]', err);
-    showToast(`初始化异常：${err?.message || err}`, 'error', 6000);
+    showToast(t(`初始化异常：${err?.message || err}`, t.format`Initialization failed: ${err?.message || err}`), 'error', 6000);
 });

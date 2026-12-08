@@ -3,10 +3,12 @@
  * 负责从 AI 角色扮演输出文本中识别用户配置的标签包裹内容，并进行清洗与词缀拼接。
  */
 
+import { t as tr } from '../i18n.js';
+
 /** 内置常用包裹标签预设 */
 export const TAG_PRESETS = {
     xml_image: {
-        label: '<image>...</image>（默认推荐）',
+        get label() { return tr("<image>...</image>（默认推荐）", "<image>...</image> (recommended)"); },
         mode: 'tag_pair',
         startTag: '<image>',
         endTag: '</image>',
@@ -48,7 +50,7 @@ export const TAG_PRESETS = {
         endTag: '```',
     },
     custom: {
-        label: '自定义起止标签 / 正则表达式',
+        get label() { return tr("自定义起止标签 / 正则表达式", "Custom tags / regex"); },
         mode: 'tag_pair',
         startTag: '<image>',
         endTag: '</image>',
@@ -710,8 +712,8 @@ export function assembleFullImagePrompts(options = {}) {
         const suffix = preservePromptLines(useGlobal ? options.positiveSuffix || '' : nai.positiveSuffix || '');
 
         const positive = composePositivePrompt(effectiveCore, prefix, suffix);
-        const posLabels = [prefix ? '前缀' : null, effectiveCore ? '标签内' : null, suffix ? '后缀' : null].filter(Boolean);
-        const positiveSummary = posLabels.length > 0 ? `NovelAI：${posLabels.join(' + ')}` : 'NovelAI 正面';
+        const posLabels = [prefix ? tr("前缀", "Prefix") : null, effectiveCore ? tr("标签内", "Tagged prompt") : null, suffix ? tr("后缀", "Suffix") : null].filter(Boolean);
+        const positiveSummary = posLabels.length > 0 ? tr(`NovelAI：${posLabels.join(' + ')}`, tr.format`NovelAI: ${posLabels.join(' + ')}`) : tr("NovelAI 正面", "NovelAI positive prompt");
 
         const negative = preservePromptLines(nai.negativePrompt || '');
         return {
@@ -719,7 +721,7 @@ export function assembleFullImagePrompts(options = {}) {
             positiveSummary,
             negative,
             negativeSlotCount: negative ? 1 : 0,
-            negativeSummary: negative ? 'NovelAI 负面提示词' : '当前未填写 NovelAI 负面提示词',
+            negativeSummary: negative ? tr("NovelAI 负面提示词", "NovelAI negative prompt") : tr("当前未填写 NovelAI 负面提示词", "No NovelAI negative prompt set"),
         };
     }
 
@@ -756,18 +758,18 @@ export function assembleFullImagePrompts(options = {}) {
 
     const positive = mergePromptSegments([mainPositive, ...extraPosTexts], { deduplicate: true });
     const posLabels = [
-        prefix ? '前缀' : null,
-        effectiveCore ? '标签内' : null,
-        suffix ? '后缀' : null,
+        prefix ? tr("前缀", "Prefix") : null,
+        effectiveCore ? tr("标签内", "Tagged prompt") : null,
+        suffix ? tr("后缀", "Suffix") : null,
     ].filter(Boolean);
     const dedupExtraPosCount =
         extraPosTexts.length > 0
             ? extraPosTexts.filter(t => cleanPromptText(t) && cleanPromptText(t) !== cleanPromptText(mainPositive)).length
             : 0;
     if (dedupExtraPosCount > 0) {
-        posLabels.push(`${dedupExtraPosCount} 个副正面节点`);
+        posLabels.push(tr(`${dedupExtraPosCount} 个副正面节点`, tr.format`${dedupExtraPosCount} extra positive nodes`));
     }
-    const positiveSummary = posLabels.length > 0 ? posLabels.join(' + ') : '正面提示词';
+    const positiveSummary = posLabels.length > 0 ? posLabels.join(' + ') : tr("正面提示词", "Positive prompt");
 
     const uniqueNegList = [];
     const seenNeg = new Set();
@@ -781,10 +783,10 @@ export function assembleFullImagePrompts(options = {}) {
     const negativeSlotCount = uniqueNegList.length;
     const negativeSummary =
         negativeSlotCount > 1
-            ? `已合并 ${negativeSlotCount} 个负向分节点`
+            ? tr(`已合并 ${negativeSlotCount} 个负向分节点`, tr.format`Merged ${negativeSlotCount} negative nodes`)
             : negativeSlotCount === 1
-              ? 'ComfyUI 负向提示词'
-              : '当前工作流未配置负向提示词';
+              ? tr("ComfyUI 负向提示词", "ComfyUI negative prompt")
+              : tr("当前工作流未配置负向提示词", "No negative prompt configured in the current workflow");
 
     return {
         positive,

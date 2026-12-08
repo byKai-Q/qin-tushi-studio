@@ -934,6 +934,17 @@ export function createStudioServer(options = {}) {
                 return sendJson(res, 200, { ok: true, ...result });
             }
 
+            const chatBranchMatch = /^\/api\/studio\/rp\/characters\/([^/]+)\/chats\/([^/]+)\/branch$/.exec(pathname);
+            if (chatBranchMatch && method === 'POST') {
+                const { messageId, title } = (await readJsonBody(req)) || {};
+                if (typeof messageId !== 'string' || !messageId || (title != null && typeof title !== 'string')) {
+                    return sendJson(res, 400, { error: '分支消息或标题无效' });
+                }
+                const chat = await storage.branchChat(uid, chatBranchMatch[1], chatBranchMatch[2], { messageId, title });
+                if (!chat) return sendJson(res, 404, { error: '原对话或分支消息不存在' });
+                return sendJson(res, 200, { ok: true, chat });
+            }
+
             const charChatsMatch = /^\/api\/studio\/rp\/characters\/([^/]+)\/chats(?:\/([^/]+))?$/.exec(pathname);
             if (charChatsMatch) {
                 const charId = charChatsMatch[1];

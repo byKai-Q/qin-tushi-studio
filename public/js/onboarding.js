@@ -6,6 +6,7 @@ import { store, createDefaultConfig } from './state.js';
 import { escapeHtml } from './canvas-utils.js';
 import { icon } from './icons.js';
 import { removeAfterExit } from './motion.js';
+import { t } from './i18n.js';
 
 const DEFAULT_COMFY_URL = 'http://127.0.0.1:8188';
 const seenKey = userId => `qin_onboarding_seen:${userId || 'local'}`;
@@ -46,24 +47,24 @@ export function shouldAutoShow(status, seen) {
 
 const ROUTES = [
     {
-        id: 'cloud', tab: 'cloud', title: '我有云端 API Key（最省事）',
-        steps: '打开「连接 → 云端图视中转」，选一个一键模板，填入 API Key，保存。然后去「生成」页写提示词出图。',
-        ready: status => status.cloud, action: '去配置云端中转',
+        id: 'cloud', tab: 'cloud', get title() { return t('我有云端 API Key（最省事）', 'I have a cloud API key (easiest)'); },
+        get steps() { return t('打开「连接 → 云端图视中转」，选一个一键模板，填入 API Key，保存。然后去「生成」页写提示词出图。', 'Open Connections → Cloud API, choose a template, enter your API key and save. Then go to Generate and enter a prompt.'); },
+        ready: status => status.cloud, get action() { return t('去配置云端中转', 'Configure cloud API'); },
     },
     {
-        id: 'comfy', tab: 'comfy', title: '我有 ComfyUI（本机或云机）',
-        steps: '打开「连接 → ComfyUI」，填写 ComfyUI 地址（默认 http://127.0.0.1:8188），点「探测 GPU 与队列」。再到「生成」页点「捕获工作流」，不用手动上传文件。',
-        ready: status => status.comfy, action: '去填 ComfyUI 地址',
+        id: 'comfy', tab: 'comfy', get title() { return t('我有 ComfyUI（本机或云机）', 'I have ComfyUI (local or cloud)'); },
+        get steps() { return t('打开「连接 → ComfyUI」，填写 ComfyUI 地址（默认 http://127.0.0.1:8188），点「探测 GPU 与队列」。再到「生成」页点「捕获工作流」，不用手动上传文件。', 'Open Connections → ComfyUI, enter its address (default http://127.0.0.1:8188) and check the GPU and queue. Then use Capture workflow on the Generate page.'); },
+        ready: status => status.comfy, get action() { return t('去填 ComfyUI 地址', 'Configure ComfyUI'); },
     },
     {
-        id: 'private', tab: 'comfy', title: '我用云机，并且不想在云机硬盘上留数据',
-        steps: '在「连接 → ComfyUI」页的「隐私实例」里填 SSH 信息和云机上 ComfyUI 的目录，点「启动隐私实例」。参考图、成品、临时文件只存在云机内存里，停止后自动清除。',
-        ready: () => false, action: '去看隐私实例', hint: '需要云机的 /dev/shm 足够大',
+        id: 'private', tab: 'comfy', get title() { return t('我用云机，并且不想在云机硬盘上留数据', 'I use a cloud GPU and want memory-only storage'); },
+        get steps() { return t('在「连接 → ComfyUI」页的「隐私实例」里填 SSH 信息和云机上 ComfyUI 的目录，点「启动隐私实例」。参考图、成品、临时文件只存在云机内存里，停止后自动清除。', 'Under Connections → ComfyUI → Private instance, enter SSH information and the ComfyUI directory, then start the instance. Reference images, outputs and temporary files are stored in memory and cleared on shutdown.'); },
+        ready: () => false, get action() { return t('去看隐私实例', 'View private instance'); }, get hint() { return t('需要云机的 /dev/shm 足够大', 'Requires sufficient /dev/shm space'); },
     },
     {
-        id: 'llm', tab: 'llm', title: '我想用对话 / 剧本分镜 / AI 伙伴',
-        steps: '打开「连接 → AI 大语言模型 API」，填入 OpenAI 兼容或 Gemini 的 Key，点拉取模型。之后在「分镜对话」里新建角色开始。',
-        ready: status => status.llm, action: '去配置对话模型',
+        id: 'llm', tab: 'llm', get title() { return t('我想用对话 / 剧本分镜 / AI 伙伴', 'I want chat, storyboards or an AI partner'); },
+        get steps() { return t('打开「连接 → AI 大语言模型 API」，填入 OpenAI 兼容或 Gemini 的 Key，点拉取模型。之后在「分镜对话」里新建角色开始。', 'Open Connections → LLM API, enter an OpenAI-compatible or Gemini key and fetch models. Then create a character in Storyboard.'); },
+        ready: status => status.llm, get action() { return t('去配置对话模型', 'Configure chat models'); },
     },
 ];
 
@@ -78,10 +79,10 @@ export function openOnboarding(ctx, { auto = false } = {}) {
     dialog.innerHTML = `
         <header class="qin-modal-header">
             <div>
-                <h3 id="qin_onboarding_title">${icon('sparkles', 16)} 欢迎使用 Qin图视工作室</h3>
-                <span class="qin-meta-dim">不用全配。选一条适合你手头资源的路线，几分钟就能出第一张图。</span>
+                <h3 id="qin_onboarding_title">${icon('sparkles', 16)} ${t('欢迎使用 Qin图视工作室', 'Welcome to Qin Vision Studio')}</h3>
+                <span class="qin-meta-dim">${t('不用全配。选一条适合你手头资源的路线，几分钟就能出第一张图。', 'Choose a route that matches your resources and generate your first image in minutes.')}</span>
             </div>
-            <button type="button" class="qin-icon-btn" data-ob-close aria-label="关闭">${icon('x', 15)}</button>
+            <button type="button" class="qin-icon-btn" data-ob-close aria-label="${t('关闭', 'Close')}">${icon('x', 15)}</button>
         </header>
         <div class="qin-onboarding-routes">
             ${ROUTES.map(route => {
@@ -89,7 +90,7 @@ export function openOnboarding(ctx, { auto = false } = {}) {
                 return `<section class="qin-onboarding-card ${ready ? 'is-ready' : ''}">
                     <div class="qin-onboarding-head">
                         <strong>${escapeHtml(route.title)}</strong>
-                        <span class="qin-onboarding-badge">${ready ? '已就绪' : '待配置'}</span>
+                        <span class="qin-onboarding-badge">${ready ? t('已就绪', 'Ready') : t('待配置', 'Setup needed')}</span>
                     </div>
                     <p>${escapeHtml(route.steps)}</p>
                     ${route.hint ? `<p class="qin-meta-dim">${escapeHtml(route.hint)}</p>` : ''}
@@ -98,8 +99,8 @@ export function openOnboarding(ctx, { auto = false } = {}) {
             }).join('')}
         </div>
         <footer class="qin-onboarding-foot">
-            <span class="qin-meta-dim">之后想再看，点顶栏的「新手引导」。所有数据只保存在你自己的电脑上（data 目录）。</span>
-            <button type="button" class="qin-btn qin-btn-primary" data-ob-close>开始使用</button>
+            <span class="qin-meta-dim">${t('之后想再看，点顶栏的「新手引导」。所有数据只保存在你自己的电脑上（data 目录）。', 'Reopen this guide from the top bar. All your data is stored on your own computer in the data directory.')}</span>
+            <button type="button" class="qin-btn qin-btn-primary" data-ob-close>${t('开始使用', 'Get started')}</button>
         </footer>`;
     const close = () => dialog.close();
     dialog.querySelectorAll('[data-ob-close]').forEach(button => button.addEventListener('click', close));

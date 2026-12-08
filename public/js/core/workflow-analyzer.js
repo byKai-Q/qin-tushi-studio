@@ -7,28 +7,30 @@
  * 4. 在提交生图时，将 AI 输出写入主正向框、将用户保存的文本写入剩余文本框，并按需注入分辨率与随机种子
  */
 
+import { t } from '../i18n.js';
+
 /** 常用 64 倍率分辨率预设 */
 export const RESOLUTION_PRESETS = {
-    portrait_2_3: { label: '竖图 2:3 (832 × 1216 · 13×19)', width: 832, height: 1216, group: '竖图' },
-    portrait_3_4: { label: '竖图 3:4 (768 × 1024 · 12×16)', width: 768, height: 1024, group: '竖图' },
-    portrait_9_16: { label: '竖图 9:16 (768 × 1344 · 12×21)', width: 768, height: 1344, group: '竖图' },
-    square_1024: { label: '正方形 1:1 (1024 × 1024 · 16×16)', width: 1024, height: 1024, group: '正方形' },
-    square_768: { label: '正方形 1:1 (768 × 768 · 12×12)', width: 768, height: 768, group: '正方形' },
-    square_512: { label: '正方形 1:1 (512 × 512 · 8×8 · SD1.5)', width: 512, height: 512, group: '正方形' },
-    landscape_3_2: { label: '横图 3:2 (1216 × 832 · 19×13)', width: 1216, height: 832, group: '横图' },
-    landscape_4_3: { label: '横图 4:3 (1024 × 768 · 16×12)', width: 1024, height: 768, group: '横图' },
-    landscape_16_9: { label: '横图 16:9 (1344 × 768 · 21×12)', width: 1344, height: 768, group: '横图' },
+    portrait_2_3: { get label() { return t('竖图 2:3 (832 × 1216 · 13×19)', 'Portrait 2:3 (832 × 1216 · 13×19)'); }, width: 832, height: 1216, group: '竖图' },
+    portrait_3_4: { get label() { return t('竖图 3:4 (768 × 1024 · 12×16)', 'Portrait 3:4 (768 × 1024 · 12×16)'); }, width: 768, height: 1024, group: '竖图' },
+    portrait_9_16: { get label() { return t('竖图 9:16 (768 × 1344 · 12×21)', 'Portrait 9:16 (768 × 1344 · 12×21)'); }, width: 768, height: 1344, group: '竖图' },
+    square_1024: { get label() { return t('正方形 1:1 (1024 × 1024 · 16×16)', 'Square 1:1 (1024 × 1024 · 16×16)'); }, width: 1024, height: 1024, group: '正方形' },
+    square_768: { get label() { return t('正方形 1:1 (768 × 768 · 12×12)', 'Square 1:1 (768 × 768 · 12×12)'); }, width: 768, height: 768, group: '正方形' },
+    square_512: { get label() { return t('正方形 1:1 (512 × 512 · 8×8 · SD1.5)', 'Square 1:1 (512 × 512 · 8×8 · SD1.5)'); }, width: 512, height: 512, group: '正方形' },
+    landscape_3_2: { get label() { return t('横图 3:2 (1216 × 832 · 19×13)', 'Landscape 3:2 (1216 × 832 · 19×13)'); }, width: 1216, height: 832, group: '横图' },
+    landscape_4_3: { get label() { return t('横图 4:3 (1024 × 768 · 16×12)', 'Landscape 4:3 (1024 × 768 · 16×12)'); }, width: 1024, height: 768, group: '横图' },
+    landscape_16_9: { get label() { return t('横图 16:9 (1344 × 768 · 21×12)', 'Landscape 16:9 (1344 × 768 · 21×12)'); }, width: 1344, height: 768, group: '横图' },
 };
 
 /** 常用 32 倍率视频分辨率预设（严格对齐 32 倍数，适配 Wan2.1 / Wan2.2 / Hunyuan / LTX / CogVideoX 等时空 VAE 模型） */
 export const VIDEO_RESOLUTION_PRESETS = {
-    video_portrait_480: { label: '竖屏 480×832（15×26 · 32倍率推荐）', width: 480, height: 832, group: '竖屏' },
-    video_portrait_544: { label: '竖屏 544×960（17×30 · 高清）', width: 544, height: 960, group: '竖屏' },
-    video_portrait_704: { label: '竖屏 704×1280（22×40 · 720P级）', width: 704, height: 1280, group: '竖屏' },
-    video_square_640: { label: '方图 640×640（20×20）', width: 640, height: 640, group: '正方形' },
-    video_landscape_480: { label: '横屏 832×480（26×15 · 32倍率推荐）', width: 832, height: 480, group: '横屏' },
-    video_landscape_544: { label: '横屏 960×544（30×17 · 高清）', width: 960, height: 544, group: '横屏' },
-    video_landscape_704: { label: '横屏 1280×704（40×22 · 720P级）', width: 1280, height: 704, group: '横屏' },
+    video_portrait_480: { get label() { return t('竖屏 480×832（15×26 · 32倍率推荐）', 'Portrait 480×832 (15×26 · recommended)'); }, width: 480, height: 832, group: '竖屏' },
+    video_portrait_544: { get label() { return t('竖屏 544×960（17×30 · 高清）', 'Portrait 544×960 (17×30 · HD)'); }, width: 544, height: 960, group: '竖屏' },
+    video_portrait_704: { get label() { return t('竖屏 704×1280（22×40 · 720P级）', 'Portrait 704×1280 (22×40 · 720p)'); }, width: 704, height: 1280, group: '竖屏' },
+    video_square_640: { get label() { return t('方图 640×640（20×20）', 'Square 640×640 (20×20)'); }, width: 640, height: 640, group: '正方形' },
+    video_landscape_480: { get label() { return t('横屏 832×480（26×15 · 32倍率推荐）', 'Landscape 832×480 (26×15 · recommended)'); }, width: 832, height: 480, group: '横屏' },
+    video_landscape_544: { get label() { return t('横屏 960×544（30×17 · 高清）', 'Landscape 960×544 (30×17 · HD)'); }, width: 960, height: 544, group: '横屏' },
+    video_landscape_704: { get label() { return t('横屏 1280×704（40×22 · 720P级）', 'Landscape 1280×704 (40×22 · 720p)'); }, width: 1280, height: 704, group: '横屏' },
 };
 
 /**

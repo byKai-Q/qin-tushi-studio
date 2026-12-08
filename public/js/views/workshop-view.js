@@ -1,3 +1,4 @@
+import { getLanguage, t as tr } from '../i18n.js';
 /**
  * 视图：节点工坊（ComfyUI 可视化节点画布 + 实时 AI 工作流伙伴）
  * - 直接读取本地 / 云端 ComfyUI 的 /object_info，新建画布、搜索添加任意已安装节点、拖线连接、编辑参数
@@ -127,12 +128,12 @@ function comfyUrlOptions() {
         const u = String(url || '').trim();
         if (u && !list.some(x => x.url === u)) list.push({ url: u, label });
     };
-    push(store.config.comfyUrl, '生图端');
-    push(store.getEffectiveVideoComfyUrl(), '视频端');
-    push(store.getEffectiveDirectorComfyUrl(), '精修端');
+    push(store.config.comfyUrl, tr('生图端', "Image endpoint"));
+    push(store.getEffectiveVideoComfyUrl(), tr('视频端', "Video endpoint"));
+    push(store.getEffectiveDirectorComfyUrl(), tr('精修端', "Refine endpoint"));
     for (const ep of store.config.endpoints || []) push(ep.url, ep.name);
-    if (store.config.agent?.customComfyUrl) push(store.config.agent.customComfyUrl, '自定义');
-    if (wk.comfyUrl) push(wk.comfyUrl, '当前');
+    if (store.config.agent?.customComfyUrl) push(store.config.agent.customComfyUrl, tr('自定义', "Custom"));
+    if (wk.comfyUrl) push(wk.comfyUrl, tr('当前', "Current"));
     return list;
 }
 
@@ -387,32 +388,32 @@ function menuGroups() {
     return [
         {
             items: [
-                { act: 'new', ico: 'plus', label: '新建画布' },
-                { act: 'import', ico: 'upload', label: '导入 JSON / PNG' },
-                { act: 'save', ico: 'save', label: '保存到本地库' },
-                { act: 'undo', ico: 'undo', label: '撤销', disabled: !wk.history.length },
-                { act: 'redo', ico: 'undo', flip: true, label: '重做', disabled: !wk.future.length },
-                { act: 'layout', ico: 'workflow', label: '自动排版' },
-                { act: 'validate', ico: errCount ? 'alert' : 'check', label: errCount ? `校验（${errCount} 个问题）` : '校验', danger: errCount > 0 },
+                { act: 'new', ico: 'plus', label: tr('新建画布', "New canvas") },
+                { act: 'import', ico: 'upload', label: tr('导入 JSON / PNG', "Import JSON / PNG") },
+                { act: 'save', ico: 'save', label: tr('保存到本地库', "Save to local library") },
+                { act: 'undo', ico: 'undo', label: tr('撤销', "Undo"), disabled: !wk.history.length },
+                { act: 'redo', ico: 'undo', flip: true, label: tr('重做', "Redo"), disabled: !wk.future.length },
+                { act: 'layout', ico: 'workflow', label: tr('自动排版', "Auto layout") },
+                { act: 'validate', ico: errCount ? 'alert' : 'check', label: errCount ? tr(`校验（${errCount} 个问题）`, tr.format`Validate (${errCount} issues)`) : tr('校验', "Validate"), danger: errCount > 0 },
             ],
         },
         {
-            label: '工作流',
+            label: tr('工作流', "Workflow"),
             items: [
-                { act: 'load_image_cfg', ico: 'layers', label: `载入当前生图工作流（${cfg.workflowSourceLabel || '未载入'}）`, disabled: !cfg.workflowApiPrompt },
-                { act: 'load_video_cfg', ico: 'film', label: `载入当前视频工作流（${cfg.video?.workflowSourceLabel || '未载入'}）`, disabled: !cfg.video?.workflowApiPrompt },
-                { act: 'apply_image_cfg', ico: 'aperture', label: '把画布应用为「生成」页工作流' },
-                { act: 'apply_video_cfg', ico: 'film', label: '把画布应用为「视频」页工作流' },
-                { act: 'export_api', ico: 'download', label: '导出 API 格式 JSON' },
-                { act: 'export_ui', ico: 'download', label: '导出 ComfyUI 画布 JSON' },
+                { act: 'load_image_cfg', ico: 'layers', label: tr(`载入当前生图工作流（${cfg.workflowSourceLabel || tr('未载入', "Not loaded")}）`, tr.format`Load current image workflow (${cfg.workflowSourceLabel || tr('未载入', "Not loaded")})`), disabled: !cfg.workflowApiPrompt },
+                { act: 'load_video_cfg', ico: 'film', label: tr(`载入当前视频工作流（${cfg.video?.workflowSourceLabel || tr('未载入', "Not loaded")}）`, tr.format`Load current video workflow (${cfg.video?.workflowSourceLabel || tr('未载入', "Not loaded")})`), disabled: !cfg.video?.workflowApiPrompt },
+                { act: 'apply_image_cfg', ico: 'aperture', label: tr('把画布应用为「生成」页工作流', "Apply canvas to Generate page") },
+                { act: 'apply_video_cfg', ico: 'film', label: tr('把画布应用为「视频」页工作流', "Apply canvas to Video page") },
+                { act: 'export_api', ico: 'download', label: tr('导出 API 格式 JSON', "Export API JSON") },
+                { act: 'export_ui', ico: 'download', label: tr('导出 ComfyUI 画布 JSON', "Export ComfyUI canvas JSON") },
             ],
         },
         {
-            label: 'ComfyUI 连接',
+            label: tr('ComfyUI 连接', "ComfyUI connection"),
             items: [
                 ...comfyUrlOptions().map(u => ({ url: u.url, ico: u.url === cur ? 'check' : 'link', label: u.label, sub: u.url.replace(/^https?:\/\//, ''), checked: u.url === cur })),
-                { act: 'custom_url', ico: 'plus', label: '其他地址…' },
-                { act: 'sync', ico: 'refresh', label: '重新读取节点定义' },
+                { act: 'custom_url', ico: 'plus', label: tr('其他地址…', "Other address…") },
+                { act: 'sync', ico: 'refresh', label: tr('重新读取节点定义', "Refresh node definitions") },
             ],
         },
     ];
@@ -439,7 +440,7 @@ function openMenu() {
     pop.className = 'qin-wk-menu-pop';
     pop.id = 'wk_menu';
     pop.setAttribute('role', 'menu');
-    pop.setAttribute('aria-label', '节点工坊操作');
+    pop.setAttribute('aria-label', tr('节点工坊操作', "Node workshop actions"));
     pop.style.top = `${toolbar.offsetTop + toolbar.offsetHeight + 6}px`;
     pop.innerHTML = menuGroups()
         .map(
@@ -476,7 +477,7 @@ function closeMenu() {
 function changeComfyUrl(value) {
     let url = value;
     if (url === '__custom') {
-        url = (prompt('输入 ComfyUI 地址（本地或云端隧道，如 http://127.0.0.1:8288）', 'http://127.0.0.1:8188') || '').trim();
+        url = (prompt(tr('输入 ComfyUI 地址（本地或云端隧道，如 http://127.0.0.1:8288）', "Enter a ComfyUI URL (local or remote tunnel, e.g. http://127.0.0.1:8288)"), 'http://127.0.0.1:8188') || '').trim();
         if (!url) return renderToolbar();
         store.updateConfig(c => (c.agent.customComfyUrl = url), { topic: 'agent_silent' });
     }
@@ -492,7 +493,20 @@ export function renderWorkshopView(root, ctx) {
     const chat = getWorkshopChat();
     // 已挂载：全局 store 事件（素材库新增、配置变化等）只局部刷新画布/工具栏，
     // 不重建 AI 对话面板与视口，避免打断拖拽、输入和正在流式输出的对话
-    if (root.querySelector('#wk_root')) {
+    const shell = root.querySelector('#wk_root');
+    if (shell) {
+        if (shell.dataset.language !== getLanguage()) {
+            shell.dataset.language = getLanguage();
+            shell.querySelector('#wk_left_panel').setAttribute('aria-label', tr('节点与工作流库', 'Nodes and workflow library'));
+            shell.querySelector('#wk_right').setAttribute('aria-label', tr('AI 工作流伙伴', 'AI workflow assistant'));
+            const add = shell.querySelector('.qin-wk-fab');
+            add.title = tr('添加节点（也可以双击或长按画布空白处）', 'Add node (or double-click/long-press empty canvas)');
+            add.querySelector('span').textContent = tr('添加节点', 'Add node');
+            shell.querySelector('[data-wk="zoom_out"]').title = tr('缩小', 'Zoom out');
+            shell.querySelector('[data-wk="zoom_in"]').title = tr('放大', 'Zoom in');
+            shell.querySelector('[data-wk="fit"]').title = tr('适应画布', 'Fit canvas');
+            chat.render();
+        }
         renderShellParts();
         return;
     }
@@ -502,10 +516,10 @@ export function renderWorkshopView(root, ctx) {
     wk.menuOpen = false;
     wk.interaction = null;
     root.innerHTML = `
-        <div class="qin-wk-shell" id="wk_root">
+        <div class="qin-wk-shell" id="wk_root" data-language="${getLanguage()}">
             <div class="qin-wk-toolbar" id="wk_toolbar"></div>
             <div class="qin-wk-body">
-                <aside class="qin-wk-left" id="wk_left_panel" aria-label="节点与工作流库">
+                <aside class="qin-wk-left" id="wk_left_panel" aria-label="${tr("节点与工作流库", "Nodes and workflow library")}">
                     <div class="qin-wk-sheet-grab" data-wk-grab="left" aria-hidden="true"></div>
                     <div class="qin-wk-panel-body" id="wk_left"></div>
                 </aside>
@@ -517,17 +531,17 @@ export function renderWorkshopView(root, ctx) {
                         </div>
                         <div id="wk_datalists" hidden></div>
                         <div class="qin-wk-linkbar" id="wk_linkbar" role="status" hidden></div>
-                        <button type="button" class="qin-wk-fab" data-wk="add_node" title="添加节点（也可以双击或长按画布空白处）">${icon('plus', 18)}<span>添加节点</span></button>
+                        <button type="button" class="qin-wk-fab" data-wk="add_node" title="${tr("添加节点（也可以双击或长按画布空白处）", "Add node (or double-click/long-press empty canvas)")}">${icon('plus', 18)}<span>${tr("添加节点", "Add node")}</span></button>
                         <div class="qin-wk-zoom-hud">
-                            <button type="button" class="qin-icon-btn is-sm" data-wk="zoom_out" title="缩小">−</button>
+                            <button type="button" class="qin-icon-btn is-sm" data-wk="zoom_out" title="${tr("缩小", "Zoom out")}">−</button>
                             <span id="wk_zoom_text">${Math.round(wk.zoom * 100)}%</span>
-                            <button type="button" class="qin-icon-btn is-sm" data-wk="zoom_in" title="放大">+</button>
-                            <button type="button" class="qin-icon-btn is-sm" data-wk="fit" title="适应画布">${icon('expand', 12)}</button>
+                            <button type="button" class="qin-icon-btn is-sm" data-wk="zoom_in" title="${tr("放大", "Zoom in")}">+</button>
+                            <button type="button" class="qin-icon-btn is-sm" data-wk="fit" title="${tr("适应画布", "Fit canvas")}">${icon('expand', 12)}</button>
                         </div>
                     </div>
                     <div class="qin-wk-status" id="wk_status"></div>
                 </section>
-                <aside class="qin-wk-right" id="wk_right" aria-label="AI 工作流伙伴">
+                <aside class="qin-wk-right" id="wk_right" aria-label="${tr("AI 工作流伙伴", "AI workflow assistant")}">
                     <div class="qin-wk-sheet-grab" data-wk-grab="right" aria-hidden="true"></div>
                     <div id="wk_agent_chat" class="qin-wk-agent"></div>
                 </aside>
@@ -582,49 +596,49 @@ function renderToolbar() {
     const rightOpen = overlay ? wk.sheet === 'right' : wk.panels.right;
     el.innerHTML = `
         <div class="qin-wk-tb-main">
-            <button type="button" class="qin-wk-tb-toggle" data-wk="toggle_left" aria-pressed="${leftOpen}" aria-controls="wk_left_panel" title="节点 / 工作流库 / 运行记录">${icon('sidebarLeft', 15)}</button>
-            <input class="qin-input qin-wk-name" id="wk_name" value="${escapeHtml(wk.name)}" title="工作流名称" aria-label="工作流名称" />
+            <button type="button" class="qin-wk-tb-toggle" data-wk="toggle_left" aria-pressed="${leftOpen}" aria-controls="wk_left_panel" title="${tr("节点 / 工作流库 / 运行记录", "Nodes / Workflow Library / Runs")}">${icon('sidebarLeft', 15)}</button>
+            <input class="qin-input qin-wk-name" id="wk_name" value="${escapeHtml(wk.name)}" title="${tr("工作流名称", "Workflow name")}" aria-label="${tr("工作流名称", "Workflow name")}" />
             <input type="file" id="wk_import_file" accept=".json,.png,application/json,image/png" hidden />
             <div class="qin-wk-tb-tools">
-            <button type="button" class="qin-btn-xs" data-wk="new">${icon('plus', 12)} 新建画布</button>
-            <button type="button" class="qin-btn-xs" data-wk="import">${icon('upload', 12)} 导入 JSON/PNG</button>
+            <button type="button" class="qin-btn-xs" data-wk="new">${icon('plus', 12)} ${tr("新建画布", "New canvas")}</button>
+            <button type="button" class="qin-btn-xs" data-wk="import">${icon('upload', 12)} ${tr("导入 JSON/PNG", "Import JSON/PNG")}</button>
             <div class="qin-wk-dd">
-                <button type="button" class="qin-btn-xs" data-wk="from_cfg">${icon('layers', 12)} 载入生图/视频工作流 ${icon('chevronDown', 11)}</button>
+                <button type="button" class="qin-btn-xs" data-wk="from_cfg">${icon('layers', 12)} ${tr('载入生图/视频工作流', 'Load image/video workflow')} ${icon('chevronDown', 11)}</button>
                 <div class="qin-wk-dd-menu">
-                    <button type="button" data-wk="load_image_cfg" ${store.config.workflowApiPrompt ? '' : 'disabled'}>当前生图工作流（${escapeHtml(store.config.workflowSourceLabel || '未载入')}）</button>
-                    <button type="button" data-wk="load_video_cfg" ${store.config.video?.workflowApiPrompt ? '' : 'disabled'}>当前视频工作流（${escapeHtml(store.config.video?.workflowSourceLabel || '未载入')}）</button>
-                    <button type="button" data-wk="apply_image_cfg">把画布应用为「生成」页工作流</button>
-                    <button type="button" data-wk="apply_video_cfg">把画布应用为「视频」页工作流</button>
+                    <button type="button" data-wk="load_image_cfg" ${store.config.workflowApiPrompt ? '' : 'disabled'}>${tr("当前生图工作流（", "Current image workflow (")}${escapeHtml(store.config.workflowSourceLabel || tr('未载入', "Not loaded"))}）</button>
+                    <button type="button" data-wk="load_video_cfg" ${store.config.video?.workflowApiPrompt ? '' : 'disabled'}>${tr("当前视频工作流（", "Current video workflow (")}${escapeHtml(store.config.video?.workflowSourceLabel || tr('未载入', "Not loaded"))}）</button>
+                    <button type="button" data-wk="apply_image_cfg">${tr("把画布应用为「生成」页工作流", "Apply canvas to Generate page")}</button>
+                    <button type="button" data-wk="apply_video_cfg">${tr("把画布应用为「视频」页工作流", "Apply canvas to Video page")}</button>
                 </div>
             </div>
-            <button type="button" class="qin-btn-xs" data-wk="save">${icon('save', 12)} 保存到本地库</button>
+            <button type="button" class="qin-btn-xs" data-wk="save">${icon('save', 12)} ${tr("保存到本地库", "Save to local library")}</button>
             <div class="qin-wk-dd">
-                <button type="button" class="qin-btn-xs">${icon('download', 12)} 导出 ${icon('chevronDown', 11)}</button>
+                <button type="button" class="qin-btn-xs">${icon('download', 12)} ${tr('导出', 'Export')} ${icon('chevronDown', 11)}</button>
                 <div class="qin-wk-dd-menu">
-                    <button type="button" data-wk="export_api">导出 API 格式 JSON</button>
-                    <button type="button" data-wk="export_ui">导出 ComfyUI 画布 JSON（可拖进 ComfyUI）</button>
+                    <button type="button" data-wk="export_api">${tr("导出 API 格式 JSON", "Export API JSON")}</button>
+                    <button type="button" data-wk="export_ui">${tr("导出 ComfyUI 画布 JSON（可拖进 ComfyUI）", "Export ComfyUI canvas JSON (drag into ComfyUI)")}</button>
                 </div>
             </div>
-            <button type="button" class="qin-btn-xs" data-wk="layout">${icon('workflow', 12)} 自动排版</button>
-            <button type="button" class="qin-btn-xs" data-wk="undo" ${wk.history.length ? '' : 'disabled'} title="撤销（Ctrl+Z）">${icon('undo', 12)}</button>
+            <button type="button" class="qin-btn-xs" data-wk="layout">${icon('workflow', 12)} ${tr("自动排版", "Auto layout")}</button>
+            <button type="button" class="qin-btn-xs" data-wk="undo" ${wk.history.length ? '' : 'disabled'} title="${tr("撤销（Ctrl+Z）", "Undo (Ctrl+Z)")}">${icon('undo', 12)}</button>
             </div>
         </div>
         <div class="qin-wk-tb-run">
             <div class="qin-wk-tb-url">
-                <select class="qin-select" id="wk_comfy_url" title="节点工坊连接的 ComfyUI（本地或云端隧道）" aria-label="连接的 ComfyUI">
+                <select class="qin-select" id="wk_comfy_url" title="${tr("节点工坊连接的 ComfyUI（本地或云端隧道）", "ComfyUI endpoint for node workshop (local or cloud tunnel)")}" aria-label="${tr("连接的 ComfyUI", "Connected ComfyUI")}">
                     ${urls.map(u => `<option value="${escapeHtml(u.url)}" ${u.url === cur ? 'selected' : ''}>${escapeHtml(u.label)} · ${escapeHtml(u.url.replace(/^https?:\/\//, ''))}</option>`).join('')}
-                    <option value="__custom">＋ 其他地址…</option>
+                    <option value="__custom">${tr("＋ 其他地址…", "＋ Other address…")}</option>
                 </select>
-                <button type="button" class="qin-icon-btn is-sm" data-wk="sync" title="重新读取 ComfyUI 节点定义">${icon('refresh', 13)}</button>
+                <button type="button" class="qin-icon-btn is-sm" data-wk="sync" title="${tr("重新读取 ComfyUI 节点定义", "Refresh ComfyUI node definitions")}">${icon('refresh', 13)}</button>
             </div>
-            <button type="button" class="qin-btn-xs qin-wk-validate ${errCount ? 'is-danger' : ''}" data-wk="validate">${icon(errCount ? 'alert' : 'check', 12)} 校验${errCount ? `（${errCount}）` : ''}</button>
+            <button type="button" class="qin-btn-xs qin-wk-validate ${errCount ? 'is-danger' : ''}" data-wk="validate">${icon(errCount ? 'alert' : 'check', 12)} ${tr('校验', 'Validate')}${errCount ? tr(`（${errCount}）`, tr.format` (${errCount})`) : ''}</button>
             ${
                 wk.running
-                    ? `<button type="button" class="qin-btn is-danger" data-wk="stop">${icon('square', 13)} 停止</button>`
-                    : `<button type="button" class="qin-btn qin-btn-primary" data-wk="run" ${Object.keys(wk.graph).length ? '' : 'disabled'}>${icon('play', 13)} 运行</button>`
+                    ? `<button type="button" class="qin-btn is-danger" data-wk="stop">${icon('square', 13)} ${tr("停止", "Stop")}</button>`
+                    : `<button type="button" class="qin-btn qin-btn-primary" data-wk="run" ${Object.keys(wk.graph).length ? '' : 'disabled'}>${icon('play', 13)} ${tr("运行", "Run")}</button>`
             }
-            <button type="button" class="qin-wk-tb-toggle qin-wk-tb-more" data-wk="menu" aria-haspopup="menu" aria-expanded="${wk.menuOpen}" title="更多操作">${icon('more', 16)}</button>
-            <button type="button" class="qin-wk-tb-toggle" data-wk="toggle_right" aria-pressed="${rightOpen}" aria-controls="wk_right" title="AI 工作流伙伴">${icon('bot', 15)}</button>
+            <button type="button" class="qin-wk-tb-toggle qin-wk-tb-more" data-wk="menu" aria-haspopup="menu" aria-expanded="${wk.menuOpen}" title="${tr("更多操作", "More actions")}">${icon('more', 16)}</button>
+            <button type="button" class="qin-wk-tb-toggle" data-wk="toggle_right" aria-pressed="${rightOpen}" aria-controls="wk_right" title="${tr("AI 工作流伙伴", "AI workflow assistant")}">${icon('bot', 15)}</button>
         </div>`;
 
     el.querySelector('#wk_name')?.addEventListener('change', e => {
@@ -640,7 +654,7 @@ function renderToolbar() {
 async function onToolbarAction(act) {
     switch (act) {
         case 'new':
-            if (Object.keys(wk.graph).length && !confirm('新建空白画布？当前画布可通过撤销（Ctrl+Z）找回。')) return;
+            if (Object.keys(wk.graph).length && !confirm(tr('新建空白画布？当前画布可通过撤销（Ctrl+Z）找回。', "Create an empty canvas? You can recover the current canvas using Undo (Ctrl+Z)."))) return;
             loadGraph({}, { name: '未命名工作流', workflowId: '' });
             break;
         case 'import':
@@ -654,13 +668,13 @@ async function onToolbarAction(act) {
             break;
         case 'apply_image_cfg':
         case 'apply_video_cfg': {
-            if (!Object.keys(wk.graph).length) return showToast('画布为空', 'warn');
+            if (!Object.keys(wk.graph).length) return showToast(tr('画布为空', "Canvas is empty"), 'warn');
             const target = act === 'apply_video_cfg' ? 'video' : 'image';
             try {
                 await applyWorkflowToStore(target, cloneGraph(wk.graph), { sourceLabel: `节点工坊 · ${wk.name}`, objectInfo: wk.objectInfo || undefined });
-                showToast(`已应用为「${target === 'video' ? '视频' : '生成'}」页工作流`, 'success');
+                showToast(tr(`已应用为「${target === 'video' ? tr('视频', "Video") : tr('生成', "Generate")}」页工作流`, tr.format`Applied as the ${target === 'video' ? tr('视频', "Video") : tr('生成', "Generate")} page workflow`), 'success');
             } catch (err) {
-                showToast(err?.message || '应用失败', 'error');
+                showToast(err?.message || tr('应用失败', "Apply failed"), 'error');
             }
             break;
         }
@@ -674,7 +688,7 @@ async function onToolbarAction(act) {
             try {
                 downloadTextFile(`${wk.name || 'workflow'}.json`, JSON.stringify(convertApiWorkflowToUi(wk.graph, wk.objectInfo || {}), null, 2));
             } catch (err) {
-                showToast(err?.message || '导出失败', 'error');
+                showToast(err?.message || tr('导出失败', "Export failed"), 'error');
             }
             break;
         case 'layout':
@@ -690,14 +704,14 @@ async function onToolbarAction(act) {
             break;
         case 'sync':
             await ensureObjectInfo(true);
-            showToast(wk.objectInfoError ? `读取失败：${wk.objectInfoError}` : `已同步 ${Object.keys(wk.objectInfo || {}).length} 个节点定义`, wk.objectInfoError ? 'error' : 'success', 5000);
+            showToast(wk.objectInfoError ? tr(`读取失败：${wk.objectInfoError}`, tr.format`Failed to load: ${wk.objectInfoError}`) : tr(`已同步 ${Object.keys(wk.objectInfo || {}).length} 个节点定义`, tr.format`Synced ${Object.keys(wk.objectInfo || {}).length} node definitions`), wk.objectInfoError ? 'error' : 'success', 5000);
             break;
         case 'validate': {
             await ensureObjectInfo();
             validateNow();
             renderShellParts();
             const n = wk.issues.filter(i => i.level === 'error').length;
-            showToast(n ? `发现 ${n} 个问题，已在画布标红` : '校验通过，可以运行', n ? 'warn' : 'success');
+            showToast(n ? tr(`发现 ${n} 个问题，已在画布标红`, tr.format`Found ${n} issues, highlighted on canvas`) : tr('校验通过，可以运行', "Validation passed. Ready to run."), n ? 'warn' : 'success');
             wk.statusOpen = true;
             renderStatus();
             break;
@@ -750,31 +764,31 @@ async function importFile(file) {
     try {
         const info = await inspectDroppedFile(file);
         const raw = info.workflow || info.raw;
-        if (!raw) throw new Error('文件中没有找到 ComfyUI 工作流');
+        if (!raw) throw new Error(tr('文件中没有找到 ComfyUI 工作流', "No ComfyUI workflow found in the file"));
         await ensureObjectInfo();
         const conv = ensureApiWorkflow(raw, wk.objectInfo || {});
         loadGraph(conv.apiPrompt, { name: file.name.replace(/\.(json|png)$/i, ''), workflowId: '' });
-        showToast(`已导入 ${conv.nodeCount} 个节点${conv.warnings?.length ? `（${conv.warnings.length} 条提示）` : ''}`, 'success');
+        showToast(tr(`已导入 ${conv.nodeCount} 个节点${conv.warnings?.length ? tr(`（${conv.warnings.length} 条提示）`, tr.format` (${conv.warnings.length} warnings)`) : ''}`, tr.format`Imported ${conv.nodeCount} nodes${conv.warnings?.length ? tr(`（${conv.warnings.length} 条提示）`, tr.format` (${conv.warnings.length} warnings)`) : ''}`), 'success');
     } catch (err) {
-        showToast(err?.message || '导入失败', 'error', 5000);
+        showToast(err?.message || tr('导入失败', "Import failed"), 'error', 5000);
     }
 }
 
 async function saveToLibrary() {
-    if (!Object.keys(wk.graph).length) return showToast('画布为空', 'warn');
-    const name = prompt('保存到本地工作流库，名称：', wk.name) ?? null;
+    if (!Object.keys(wk.graph).length) return showToast(tr('画布为空', "Canvas is empty"), 'warn');
+    const name = prompt(tr('保存到本地工作流库，名称：', "Save to local workflow library. Name:"), wk.name) ?? null;
     if (name === null) return;
     wk.name = name.trim() || wk.name;
     const hasVideo = Object.values(wk.graph).some(n => /video|wan|ltx|hunyuan|animate/i.test(n.class_type));
     try {
         const res = await studioApi.agentSaveWorkflow({ id: wk.workflowId, name: wk.name, kind: hasVideo ? 'video' : 'image', graph: wk.graph, layout: wk.layout, note: '手动保存' });
         wk.workflowId = res.workflow.id;
-        showToast(`已保存「${wk.name}」（历史版本 ${res.workflow.revisionCount} 个）`, 'success');
+        showToast(tr(`已保存「${wk.name}」（历史版本 ${res.workflow.revisionCount} 个）`, tr.format`Saved “${wk.name}” (${res.workflow.revisionCount} revisions)`), 'success');
         scheduleSave();
         if (wk.leftTab === 'library') refreshLibrary();
         renderToolbar();
     } catch (err) {
-        showToast(err?.message || '保存失败', 'error');
+        showToast(err?.message || tr('保存失败', "Save failed"), 'error');
     }
 }
 
@@ -787,13 +801,13 @@ function renderLeft() {
     if (tab === 'nodes') {
         const hits = wk.objectInfo ? searchNodeTypes(wk.nodeQuery, 80) : [];
         body = `
-            <input class="qin-input" id="wk_node_q" placeholder="搜索节点（名称 / 分类）" value="${escapeHtml(wk.nodeQuery)}" />
+            <input class="qin-input" id="wk_node_q" placeholder="${tr("搜索节点（名称 / 分类）", "Search nodes (name / category)")}" value="${escapeHtml(wk.nodeQuery)}" />
             <div class="qin-meta-dim" style="font-size:11px;">${
                 wk.objectInfoLoading
-                    ? '正在读取 ComfyUI 节点定义...'
+                    ? tr('正在读取 ComfyUI 节点定义...', "Loading ComfyUI node definitions...")
                     : wk.objectInfo
-                      ? `${Object.keys(wk.objectInfo).length} 个节点可用 · 点击添加到画布，或${matchMedia('(pointer: coarse)').matches ? '长按' : '双击'}画布空白处搜索`
-                      : `未连接 ComfyUI：${escapeHtml(wk.objectInfoError || '')}`
+                      ? tr(`${Object.keys(wk.objectInfo).length} 个节点可用 · 点击添加到画布，或${matchMedia('(pointer: coarse)').matches ? tr('长按', "long-press") : tr('双击', "double-click")}画布空白处搜索`, tr.format`${Object.keys(wk.objectInfo).length} nodes available · click to add, or ${matchMedia('(pointer: coarse)').matches ? tr('长按', "long-press") : tr('双击', "double-click")} an empty canvas area to search`)
+                      : tr(`未连接 ComfyUI：${escapeHtml(wk.objectInfoError || '')}`, tr.format`ComfyUI disconnected: ${escapeHtml(wk.objectInfoError || '')}`)
             }</div>
             <div class="qin-wk-nodelist">
                 ${hits
@@ -807,7 +821,7 @@ function renderLeft() {
             </div>`;
     } else if (tab === 'library') {
         body = `
-            <div class="qin-btn-group"><button type="button" class="qin-btn-xs" data-left="refresh_lib">${icon('refresh', 12)} 刷新</button></div>
+            <div class="qin-btn-group"><button type="button" class="qin-btn-xs" data-left="refresh_lib">${icon('refresh', 12)} ${tr("刷新", "Refresh")}</button></div>
             <div class="qin-wk-list">
                 ${
                     wk.workflows.length
@@ -816,30 +830,30 @@ function renderLeft() {
                                   w => `<div class="qin-wk-listitem ${w.id === wk.workflowId ? 'is-active' : ''}">
                                     <div class="qin-wk-listmain" data-open-wf="${escapeHtml(w.id)}">
                                         <strong>${escapeHtml(w.name)}</strong>
-                                        <span>${w.kind === 'video' ? '视频' : w.kind === 'edit' ? '精修' : '生图'} · ${w.nodeCount} 节点 · ${escapeHtml(formatTimeAgo(w.updatedAt))}</span>
+                                        <span>${w.kind === 'video' ? tr('视频', "Video") : w.kind === 'edit' ? tr('精修', "Refine") : tr('生图', "Image")} · ${w.nodeCount} ${tr('节点', 'nodes')} · ${escapeHtml(formatTimeAgo(w.updatedAt))}</span>
                                     </div>
                                     <div class="qin-btn-group">
-                                        <button type="button" class="qin-icon-btn is-sm" data-rev-wf="${escapeHtml(w.id)}" title="历史版本（${w.revisionCount}）">${icon('clock', 12)}</button>
-                                        <button type="button" class="qin-icon-btn is-sm" data-del-wf="${escapeHtml(w.id)}" title="删除">${icon('trash', 12)}</button>
+                                        <button type="button" class="qin-icon-btn is-sm" data-rev-wf="${escapeHtml(w.id)}" title="${tr(`历史版本（${w.revisionCount}）`, tr.format`Historical revisions (${w.revisionCount})`)}">${icon('clock', 12)}</button>
+                                        <button type="button" class="qin-icon-btn is-sm" data-del-wf="${escapeHtml(w.id)}" title="${tr("删除", "Delete")}">${icon('trash', 12)}</button>
                                     </div>
                                 </div>
                                 ${
                                     wk.revisionsFor === w.id
                                         ? `<div class="qin-wk-revs">${
                                               wk.revisions.length
-                                                  ? wk.revisions.map((r, i) => `<button type="button" data-load-rev="${i}">${escapeHtml(new Date(r.savedAt).toLocaleString())} · ${Object.keys(r.graph || {}).length} 节点</button>`).join('')
-                                                  : '<span class="qin-meta-dim">暂无历史版本</span>'
+                                                  ? wk.revisions.map((r, i) => `<button type="button" data-load-rev="${i}">${escapeHtml(new Date(r.savedAt).toLocaleString(getLanguage()))} · ${Object.keys(r.graph || {}).length} ${tr("节点", "Nodes")}</button>`).join('')
+                                                  : ('<span class="qin-meta-dim">' + tr("暂无历史版本", "No revision history") + '</span>')
                                           }</div>`
                                         : ''
                                 }`,
                               )
                               .join('')
-                        : '<div class="qin-meta-dim">本地工作流库为空。画布上点「保存到本地库」，或让 AI 帮你保存。</div>'
+                        : ('<div class="qin-meta-dim">' + tr("本地工作流库为空。画布上点「保存到本地库」，或让 AI 帮你保存。", "The local workflow library is empty. Click Save to Local Library or ask AI to save it.") + '</div>')
                 }
             </div>`;
     } else {
         body = `
-            <div class="qin-btn-group"><button type="button" class="qin-btn-xs" data-left="refresh_runs">${icon('refresh', 12)} 刷新</button></div>
+            <div class="qin-btn-group"><button type="button" class="qin-btn-xs" data-left="refresh_runs">${icon('refresh', 12)} ${tr("刷新", "Refresh")}</button></div>
             <div class="qin-wk-list">
                 ${
                     wk.runs.length
@@ -847,23 +861,23 @@ function renderLeft() {
                               .map(
                                   r => `<div class="qin-wk-listitem">
                                     <div class="qin-wk-listmain">
-                                        <strong><span class="qin-wk-dot ${r.ok ? 'is-ok' : 'is-fail'}"></span>${escapeHtml(r.note || r.source || '运行')}</strong>
-                                        <span>${escapeHtml(formatTimeAgo(r.createdAt))} · ${Math.round((r.durationMs || 0) / 1000)}s · ${r.nodeCount} 节点${r.outputIds?.length ? ` · ${r.outputIds.length} 个产出` : ''}</span>
+                                        <strong><span class="qin-wk-dot ${r.ok ? 'is-ok' : 'is-fail'}"></span>${escapeHtml(r.note || r.source || tr('运行', "Run"))}</strong>
+                                        <span>${escapeHtml(formatTimeAgo(r.createdAt))} · ${Math.round((r.durationMs || 0) / 1000)}s · ${r.nodeCount} ${tr('节点', 'nodes')}${r.outputIds?.length ? tr(` · ${r.outputIds.length} 个产出`, tr.format` · ${r.outputIds.length} outputs`) : ''}</span>
                                         ${r.error ? `<span class="qin-wk-err-line">${escapeHtml(String(r.error).slice(0, 120))}</span>` : ''}
                                     </div>
-                                    <button type="button" class="qin-icon-btn is-sm" data-restore-run="${escapeHtml(r.id)}" title="把画布恢复为这次运行的工作流快照">${icon('undo', 12)}</button>
+                                    <button type="button" class="qin-icon-btn is-sm" data-restore-run="${escapeHtml(r.id)}" title="${tr("把画布恢复为这次运行的工作流快照", "Restore canvas from this run's workflow snapshot")}">${icon('undo', 12)}</button>
                                 </div>`,
                               )
                               .join('')
-                        : '<div class="qin-meta-dim">还没有运行记录。每次运行（手动或 AI）都会保存工作流快照，可随时回溯。</div>'
+                        : ('<div class="qin-meta-dim">' + tr("还没有运行记录。每次运行（手动或 AI）都会保存工作流快照，可随时回溯。", "No runs yet. Every run (manual or AI) saves a workflow snapshot for later restoration.") + '</div>')
                 }
             </div>`;
     }
     el.innerHTML = `
         <div class="qin-wk-tabs">
-            <button type="button" class="${tab === 'nodes' ? 'is-active' : ''}" data-ltab="nodes">节点</button>
-            <button type="button" class="${tab === 'library' ? 'is-active' : ''}" data-ltab="library">工作流库</button>
-            <button type="button" class="${tab === 'runs' ? 'is-active' : ''}" data-ltab="runs">运行记录</button>
+            <button type="button" class="${tab === 'nodes' ? 'is-active' : ''}" data-ltab="nodes">${tr("节点", "Nodes")}</button>
+            <button type="button" class="${tab === 'library' ? 'is-active' : ''}" data-ltab="library">${tr("工作流库", "Workflow library")}</button>
+            <button type="button" class="${tab === 'runs' ? 'is-active' : ''}" data-ltab="runs">${tr("运行记录", "Run history")}</button>
         </div>
         <div class="qin-wk-left-body">${body}</div>`;
 
@@ -890,7 +904,7 @@ function renderLeft() {
             if (!id) return;
             rememberRecentNode(b.dataset.addNode);
             revealNode(id);
-            afterOverlayPick(`已添加「${b.querySelector('strong')?.textContent || b.dataset.addNode}」`);
+            afterOverlayPick(tr(`已添加「${b.querySelector('strong')?.textContent || b.dataset.addNode}」`, tr.format`Added “${b.querySelector('strong')?.textContent || b.dataset.addNode}”`));
         }),
     );
     el.querySelector('[data-left="refresh_lib"]')?.addEventListener('click', refreshLibrary);
@@ -901,13 +915,13 @@ function renderLeft() {
             if (res?.workflow) {
                 loadGraph(res.workflow.graph, { name: res.workflow.name, workflowId: res.workflow.id, layout: res.workflow.layout });
                 afterOverlayPick();
-                showToast(`已打开「${res.workflow.name}」`, 'success');
+                showToast(tr(`已打开「${res.workflow.name}」`, tr.format`Opened “${res.workflow.name}”`), 'success');
             }
         }),
     );
     el.querySelectorAll('[data-del-wf]').forEach(b =>
         b.addEventListener('click', async () => {
-            if (!confirm('从本地工作流库删除？')) return;
+            if (!confirm(tr('从本地工作流库删除？', "Delete from local workflow library?"))) return;
             await studioApi.agentDeleteWorkflow(b.dataset.delWf).catch(() => {});
             if (wk.workflowId === b.dataset.delWf) wk.workflowId = '';
             refreshLibrary();
@@ -931,7 +945,7 @@ function renderLeft() {
             if (r) {
                 loadGraph(r.graph, { keepName: true, workflowId: wk.revisionsFor });
                 afterOverlayPick();
-                showToast('已载入历史版本（保存后成为最新版本）', 'info');
+                showToast(tr('已载入历史版本（保存后成为最新版本）', "Loaded historical revision (saving makes it the latest version)"), 'info');
             }
         }),
     );
@@ -941,7 +955,7 @@ function renderLeft() {
             if (res?.graph) {
                 loadGraph(res.graph, { keepName: true });
                 afterOverlayPick();
-                showToast('已恢复该次运行的工作流快照', 'success');
+                showToast(tr('已恢复该次运行的工作流快照', "Restored workflow snapshot from this run"), 'success');
             }
         }),
     );
@@ -992,7 +1006,7 @@ function renderWidget(id, inp, value) {
         return `<input class="qin-wk-in" ${attrs} value="${escapeHtml(String(v))}" />`;
     }
     const isSeed = /seed/i.test(inp.name);
-    return `<span class="qin-wk-num"><input type="number" class="qin-wk-in" ${attrs} value="${escapeHtml(String(v))}" ${inp.step !== undefined ? `step="${inp.step}"` : inp.type === 'FLOAT' ? 'step="any"' : ''} />${isSeed ? `<button type="button" class="qin-wk-dice" data-dice="${escapeHtml(id)}|${escapeHtml(inp.name)}" title="随机种子">⚄</button>` : ''}</span>`;
+    return `<span class="qin-wk-num"><input type="number" class="qin-wk-in" ${attrs} value="${escapeHtml(String(v))}" ${inp.step !== undefined ? `step="${inp.step}"` : inp.type === 'FLOAT' ? 'step="any"' : ''} />${isSeed ? `<button type="button" class="qin-wk-dice" data-dice="${escapeHtml(id)}|${escapeHtml(inp.name)}" title="${tr("随机种子", "Random seed")}">⚄</button>` : ''}</span>`;
 }
 
 function renderNodeCard(id) {
@@ -1013,7 +1027,7 @@ function renderNodeCard(id) {
         if (!inp.isWidget || linked) {
             const srcTitle = linked ? wk.graph[String(v[0])]?._meta?.title || wk.graph[String(v[0])]?.class_type || `#${v[0]}` : '';
             rows.push(`<div class="qin-wk-row is-port ${errHere ? 'is-err' : ''}" data-in-port="${escapeHtml(id)}|${escapeHtml(inp.name)}" data-in-type="${escapeHtml(inp.type)}">
-                <span class="qin-wk-port is-in ${linked ? 'is-linked' : ''}" style="--pc:${wireColor(inp.type)}" data-port-in="${escapeHtml(id)}|${escapeHtml(inp.name)}" title="${linked ? '点击断开' : '把输出拖到这里连接'}"></span>
+                <span class="qin-wk-port is-in ${linked ? 'is-linked' : ''}" style="--pc:${wireColor(inp.type)}" data-port-in="${escapeHtml(id)}|${escapeHtml(inp.name)}" title="${linked ? tr('点击断开', "Click to disconnect") : tr('把输出拖到这里连接', "Drag an output here to connect")}"></span>
                 <span class="qin-wk-pname">${escapeHtml(inp.name)}${inp.required ? '' : '<i>?</i>'}</span>
                 <span class="qin-wk-ptype">${linked ? `← ${escapeHtml(srcTitle)}` : escapeHtml(inp.type)}</span>
             </div>`);
@@ -1040,7 +1054,7 @@ function renderNodeCard(id) {
             (o, idx) => `<div class="qin-wk-row is-out">
                 <span class="qin-wk-ptype">${escapeHtml(o.type)}</span>
                 <span class="qin-wk-pname">${escapeHtml(o.name)}</span>
-                <span class="qin-wk-port is-out" style="--pc:${wireColor(o.type)}" data-port-out="${escapeHtml(id)}|${idx}" data-out-type="${escapeHtml(o.type)}" title="拖出连线"></span>
+                <span class="qin-wk-port is-out" style="--pc:${wireColor(o.type)}" data-port-out="${escapeHtml(id)}|${idx}" data-out-type="${escapeHtml(o.type)}" title="${tr("拖出连线", "Drag a connection")}"></span>
             </div>`,
         )
         .join('');
@@ -1058,8 +1072,8 @@ function renderNodeCard(id) {
         <div class="qin-wk-node-head" data-drag="${escapeHtml(id)}">
             <span class="qin-wk-node-id">#${escapeHtml(id)}</span>
             <span class="qin-wk-node-title" title="${escapeHtml(node.class_type)}">${escapeHtml(node._meta?.title || spec?.displayName || node.class_type)}</span>
-            <button type="button" class="qin-wk-node-btn" data-node-act="dup" data-id="${escapeHtml(id)}" title="复制节点">${icon('copy', 11)}</button>
-            <button type="button" class="qin-wk-node-btn" data-node-act="del" data-id="${escapeHtml(id)}" title="删除节点（Delete）">${icon('x', 11)}</button>
+            <button type="button" class="qin-wk-node-btn" data-node-act="dup" data-id="${escapeHtml(id)}" title="${tr("复制节点", "Duplicate node")}">${icon('copy', 11)}</button>
+            <button type="button" class="qin-wk-node-btn" data-node-act="del" data-id="${escapeHtml(id)}" title="${tr("删除节点（Delete）", "Delete node (Delete)")}">${icon('x', 11)}</button>
         </div>
         ${prog ? `<div class="qin-wk-node-prog"><div style="width:${prog}%"></div></div>` : ''}
         ${outRows ? `<div class="qin-wk-outs">${outRows}</div>` : ''}
@@ -1086,11 +1100,11 @@ function renderCanvas() {
             emptyEl.className = 'qin-wk-empty';
             const touch = matchMedia('(pointer: coarse)').matches;
             emptyEl.innerHTML = `<div class="qin-stage-empty-orb">${icon('workflow', 20)}</div>
-                <h3>空白画布</h3>
+                <h3>${tr("空白画布", "Empty canvas")}</h3>
                 <p>${
                     touch
-                        ? '点右下角 ＋ 或长按画布空白处添加节点，也可以导入 JSON / PNG，或让 AI 伙伴帮你搭一个工作流。双指缩放画布；轻点输出口、再点亮起的输入口就能接线。'
-                        : '双击画布搜索添加节点、从左侧节点列表点击添加、导入 JSON / PNG，或直接让右侧 AI 帮你搭一个工作流。拖动输出口连线，或轻点输出口再点目标输入口。'
+                        ? tr('点右下角 ＋ 或长按画布空白处添加节点，也可以导入 JSON / PNG，或让 AI 伙伴帮你搭一个工作流。双指缩放画布；轻点输出口、再点亮起的输入口就能接线。', "Tap + or long-press an empty canvas area to add nodes, import JSON / PNG, or ask the AI assistant to build a workflow. Pinch to zoom. Tap an output and then a highlighted input to connect.")
+                        : tr('双击画布搜索添加节点、从左侧节点列表点击添加、导入 JSON / PNG，或直接让右侧 AI 帮你搭一个工作流。拖动输出口连线，或轻点输出口再点目标输入口。', "Double-click the canvas to search nodes, click a node from the left list, import JSON / PNG, or ask the AI on the right to build a workflow. Drag an output to connect or click an output and then the target input.")
                 }</p>`;
             vp.appendChild(emptyEl);
         }
@@ -1394,7 +1408,7 @@ function bindNodeEvents(nodesEl) {
         t.addEventListener('dblclick', e => {
             e.stopPropagation();
             const id = t.closest('[data-node]').dataset.node;
-            const title = prompt('节点标题', wk.graph[id]?._meta?.title || wk.graph[id]?.class_type || '');
+            const title = prompt(tr('节点标题', "Node title"), wk.graph[id]?._meta?.title || wk.graph[id]?.class_type || '');
             if (title === null) return;
             pushHistory();
             wk.graph[id]._meta = { ...(wk.graph[id]._meta || {}), title: title.trim() || wk.graph[id].class_type };
@@ -1710,7 +1724,7 @@ function startConnect(e, outPort) {
         const [toId, toName] = hit.dataset.inPort.split('|');
         if (!rowAccepts(hit, outType)) {
             drawWires();
-            showToast(`「${toName}」需要 ${hit.dataset.inType}，接不上 ${outType}`, 'warn', 2600);
+            showToast(tr(`「${toName}」需要 ${hit.dataset.inType}，接不上 ${outType}`, tr.format`“${toName}” requires ${hit.dataset.inType}, incompatible with ${outType}`), 'warn', 2600);
             return;
         }
         connect(fromId, slot, toId, toName);
@@ -1739,11 +1753,11 @@ function completeLink(row) {
     if (!link || !row?.dataset.inPort) return;
     const [toId, toName] = row.dataset.inPort.split('|');
     if (toId === String(link.fromId)) {
-        showToast('不能把节点接回它自己', 'warn', 2200);
+        showToast(tr('不能把节点接回它自己', "A node cannot connect to itself"), 'warn', 2200);
         return;
     }
     if (!rowAccepts(row, link.outType)) {
-        showToast(`「${toName}」需要 ${row.dataset.inType}，接不上 ${link.outType}`, 'warn', 2600);
+        showToast(tr(`「${toName}」需要 ${row.dataset.inType}，接不上 ${link.outType}`, tr.format`“${toName}” requires ${row.dataset.inType}, incompatible with ${link.outType}`), 'warn', 2600);
         return;
     }
     // 抬手后浏览器还会补发一次 click：别让它落到输入口上，把刚接好的线又断开
@@ -1796,9 +1810,9 @@ function renderLinkbar() {
     const type = escapeHtml(link.outType);
     bar.style.setProperty('--pc', link.color || wireColor(link.outType));
     bar.innerHTML = `<i class="qin-wk-linkbar-dot" aria-hidden="true"></i>
-        <span>${count ? `<b>${type}</b> 点亮起的输入口 · ${count} 处可接` : `画布上没有能接 <b>${type}</b> 的输入口`}</span>
-        <button type="button" class="qin-btn-xs qin-btn-accent" data-link="search">${icon('plus', 12)} 接新节点</button>
-        <button type="button" class="qin-btn-xs" data-link="cancel" aria-label="取消接线" title="取消接线（Esc）">${icon('x', 12)}</button>`;
+        <span>${count ? `<b>${type}</b> ${tr("点亮起的输入口 ·", "Click a highlighted input ·")} ${count} ${tr('处可接', 'compatible inputs')}` : tr(`画布上没有能接 <b>${type}</b> 的输入口`, tr.format`No input on the canvas accepts <b>${type}</b>`)}</span>
+        <button type="button" class="qin-btn-xs qin-btn-accent" data-link="search">${icon('plus', 12)} ${tr("接新节点", "Connect new node")}</button>
+        <button type="button" class="qin-btn-xs" data-link="cancel" aria-label="${tr("取消接线", "Cancel connection")}" title="${tr("取消接线（Esc）", "Cancel connection (Esc)")}">${icon('x', 12)}</button>`;
 }
 
 // ---------------------------------------------------------------- 双指缩放
@@ -1882,7 +1896,7 @@ function openPaletteAtCenter(link = null, at = null) {
 function openPalette(cx, cy, link = null, { at = null } = {}) {
     closePalette();
     if (!wk.objectInfo) {
-        showToast(wk.objectInfoLoading ? '正在读取 ComfyUI 节点定义…' : `未连接 ComfyUI：${wk.objectInfoError || '请检查地址'}`, 'warn');
+        showToast(wk.objectInfoLoading ? tr('正在读取 ComfyUI 节点定义…', "Loading ComfyUI node definitions…") : tr(`未连接 ComfyUI：${wk.objectInfoError || tr('请检查地址', "Check the URL")}`, tr.format`ComfyUI disconnected: ${wk.objectInfoError || tr('请检查地址', "Check the URL")}`), 'warn');
         return;
     }
     const vp = document.getElementById('wk_viewport');
@@ -1892,11 +1906,11 @@ function openPalette(cx, cy, link = null, { at = null } = {}) {
     const el = document.createElement('div');
     el.className = 'qin-wk-palette';
     el.setAttribute('role', 'dialog');
-    el.setAttribute('aria-label', link ? `添加可接收 ${link.outType} 的节点` : '添加节点');
+    el.setAttribute('aria-label', link ? tr(`添加可接收 ${link.outType} 的节点`, tr.format`Add a node accepting ${link.outType}`) : tr('添加节点', "Add node"));
     // 贴着指针弹出，但不出画布可视区（手机上 CSS 会把它改成底部面板，这里的坐标不生效）
     el.style.left = `${Math.max(8, Math.min(cx - r.left, r.width - 328))}px`;
     el.style.top = `${Math.max(8, Math.min(cy - r.top, r.height - 388))}px`;
-    el.innerHTML = `<input class="qin-input" enterkeyhint="go" autocomplete="off" spellcheck="false" placeholder="${link ? `搜索可接收 ${escapeHtml(link.outType)} 的节点…` : '搜索节点…'}" /><div class="qin-wk-palette-list"></div>`;
+    el.innerHTML = `<input class="qin-input" enterkeyhint="go" autocomplete="off" spellcheck="false" placeholder="${link ? tr(`搜索可接收 ${escapeHtml(link.outType)} 的节点…`, tr.format`Search nodes accepting ${escapeHtml(link.outType)}…`) : tr('搜索节点…', "Search nodes…")}" /><div class="qin-wk-palette-list"></div>`;
     vp.appendChild(el);
     wk.palette = el;
     const input = el.querySelector('input');
@@ -1940,12 +1954,12 @@ function openPalette(cx, cy, link = null, { at = null } = {}) {
         recentCount = Math.min(recent.length, hits.length);
         active = Math.min(active, Math.max(0, hits.length - 1));
         if (!hits.length) {
-            list.innerHTML = `<div class="qin-wk-palette-empty">${q ? '没有匹配的节点' : link ? `没有能接收 ${escapeHtml(link.outType)} 的节点` : '没有可用的节点'}</div>`;
+            list.innerHTML = `<div class="qin-wk-palette-empty">${q ? tr('没有匹配的节点', "No matching nodes") : link ? tr(`没有能接收 ${escapeHtml(link.outType)} 的节点`, tr.format`No nodes accept ${escapeHtml(link.outType)}`) : tr('没有可用的节点', "No nodes available")}</div>`;
             return;
         }
         list.innerHTML = recentCount
-            ? `<div class="qin-wk-palette-label">最近使用</div>${hits.slice(0, recentCount).map(row).join('')}${
-                  hits.length > recentCount ? `<div class="qin-wk-palette-label">全部节点</div>${hits.slice(recentCount).map((h, i) => row(h, i + recentCount)).join('')}` : ''
+            ? `<div class="qin-wk-palette-label">${tr("最近使用", "Recently used")}</div>${hits.slice(0, recentCount).map(row).join('')}${
+                  hits.length > recentCount ? `<div class="qin-wk-palette-label">${tr("全部节点", "All nodes")}</div>${hits.slice(recentCount).map((h, i) => row(h, i + recentCount)).join('')}` : ''
               }`
             : hits.map(row).join('');
     };
@@ -2020,33 +2034,33 @@ function renderStatus() {
     el.innerHTML = `
         <div class="qin-wk-status-bar">
             <button type="button" class="qin-wk-status-toggle" data-st="toggle">${icon(wk.statusOpen ? 'chevronDown' : 'chevronUp', 12)}</button>
-            <span class="qin-meta-dim">${nodeCount} 个节点 · ${wk.objectInfoLoading ? '读取节点定义中…' : wk.objectInfo ? `ComfyUI ${escapeHtml(currentComfyUrl().replace(/^https?:\/\//, ''))}` : `<span style="color:var(--danger)">未连接 ComfyUI</span>`}</span>
+            <span class="qin-meta-dim">${nodeCount} ${tr('个节点', 'nodes')} · ${wk.objectInfoLoading ? tr('读取节点定义中…', "Loading node definitions…") : wk.objectInfo ? `ComfyUI ${escapeHtml(currentComfyUrl().replace(/^https?:\/\//, ''))}` : `<span style="color:var(--danger)">${tr("未连接 ComfyUI", "ComfyUI disconnected")}</span>`}</span>
             ${
                 wk.running
-                    ? `<span class="qin-wk-run-chip">${icon('zap', 12)} 运行中${wk.runNode ? ` · #${escapeHtml(wk.runNode)} ${escapeHtml(wk.graph[wk.runNode]?._meta?.title || wk.graph[wk.runNode]?.class_type || '')}` : ''}${wk.runProgress?.max ? ` ${wk.runProgress.value}/${wk.runProgress.max}` : ''}</span>`
+                    ? `<span class="qin-wk-run-chip">${icon('zap', 12)} ${tr('运行中', 'Running')}${wk.runNode ? ` · #${escapeHtml(wk.runNode)} ${escapeHtml(wk.graph[wk.runNode]?._meta?.title || wk.graph[wk.runNode]?.class_type || '')}` : ''}${wk.runProgress?.max ? ` ${wk.runProgress.value}/${wk.runProgress.max}` : ''}</span>`
                     : wk.lastRunError
                       ? `<span class="qin-wk-run-chip is-fail">${icon('alert', 12)} ${escapeHtml(wk.lastRunError.slice(0, 80))}</span>`
                       : ''
             }
             <span style="flex:1"></span>
-            ${errCount ? `<span class="qin-badge" style="color:var(--danger);border-color:var(--danger-border);">${errCount} 个问题</span>` : nodeCount ? `<span class="qin-badge" style="color:var(--ok);">校验通过</span>` : ''}
-            ${errCount || wk.lastRunError ? `<button type="button" class="qin-btn-xs qin-btn-accent" data-st="ai_fix">${icon('bot', 12)} 让 AI 修复</button>` : ''}
+            ${errCount ? `<span class="qin-badge" style="color:var(--danger);border-color:var(--danger-border);">${errCount} ${tr("个问题", "issues")}</span>` : nodeCount ? `<span class="qin-badge" style="color:var(--ok);">${tr("校验通过", "Validation passed")}</span>` : ''}
+            ${errCount || wk.lastRunError ? `<button type="button" class="qin-btn-xs qin-btn-accent" data-st="ai_fix">${icon('bot', 12)} ${tr("让 AI 修复", "Ask AI to fix")}</button>` : ''}
         </div>
         ${
             wk.statusOpen && (allIssues.length || outputs.length || wk.objectInfoError)
                 ? `<div class="qin-wk-status-body">
-                    ${wk.objectInfoError ? `<div class="qin-wk-issue">${icon('alert', 12)} 读取节点定义失败：${escapeHtml(wk.objectInfoError)}${/未授权的上游来源/.test(wk.objectInfoError) ? '（到「连接 → AI 伙伴」把该地址加入信任来源）' : ''}</div>` : ''}
+                    ${wk.objectInfoError ? `<div class="qin-wk-issue">${icon('alert', 12)} ${tr('读取节点定义失败：', 'Failed to read node definitions: ')}${escapeHtml(wk.objectInfoError)}${/未授权的上游来源/.test(wk.objectInfoError) ? tr('（到「连接 → AI 伙伴」把该地址加入信任来源）', " (Add this address to trusted sources in Connections → AI assistant)") : ''}</div>` : ''}
                     ${allIssues
                         .slice(0, 30)
                         .map(
                             i => `<div class="qin-wk-issue" data-goto="${escapeHtml(String(i.nodeId || ''))}">
-                                ${icon('alert', 12)} ${i.run ? '<span class="qin-badge">运行报错</span>' : ''}
+                                ${icon('alert', 12)} ${i.run ? ('<span class="qin-badge">' + tr("运行报错", "Run errors") + '</span>') : ''}
                                 ${i.nodeId ? `<strong>#${escapeHtml(String(i.nodeId))} ${escapeHtml(wk.graph[i.nodeId]?._meta?.title || wk.graph[i.nodeId]?.class_type || '')}</strong>` : ''}
                                 <span>${escapeHtml(i.message)}</span>
                             </div>`,
                         )
                         .join('')}
-                    ${wk.lastTraceback ? `<details class="qin-wk-trace"><summary>Python 报错堆栈（末尾）</summary><pre class="qin-md-pre">${escapeHtml(wk.lastTraceback)}</pre></details>` : ''}
+                    ${wk.lastTraceback ? `<details class="qin-wk-trace"><summary>${tr("Python 报错堆栈（末尾）", "Python error stack (tail)")}</summary><pre class="qin-md-pre">${escapeHtml(wk.lastTraceback)}</pre></details>` : ''}
                     ${
                         outputs.length
                             ? `<div class="qin-wk-outputs">${outputs
@@ -2055,7 +2069,7 @@ function renderStatus() {
                                           ? `<button type="button" data-open-media="${escapeHtml(o.id)}"><video src="${escapeHtml(o.url)}" muted></video></button>`
                                           : `<button type="button" data-open-media="${escapeHtml(o.id)}"><img src="${escapeHtml(o.url)}" loading="lazy" /></button>`,
                                   )
-                                  .join('')}<span class="qin-meta-dim">产出已保存在本地素材库</span></div>`
+                                  .join('')}<span class="qin-meta-dim">${tr("产出已保存在本地素材库", "Outputs saved to local asset library")}</span></div>`
                             : ''
                     }
                 </div>`
@@ -2114,7 +2128,7 @@ function handleRunEvent(ev) {
     } else if (ev.phase === 'error') {
         wk.running = false;
         wk.runNode = '';
-        wk.lastRunError = ev.error || '运行失败';
+        wk.lastRunError = ev.error || tr('运行失败', "Run failed");
         wk.runIssues = ev.issues || [];
         wk.statusOpen = true;
         refreshRuns();
@@ -2159,7 +2173,7 @@ async function runCanvas() {
     await ensureObjectInfo();
     validateNow();
     const errs = wk.issues.filter(i => i.level === 'error');
-    if (errs.length && !confirm(`静态校验发现 ${errs.length} 个问题（已在画布标红）。仍然提交到 ComfyUI 吗？\n\n建议点底部「让 AI 修复」。`)) {
+    if (errs.length && !confirm(tr(`静态校验发现 ${errs.length} 个问题（已在画布标红）。仍然提交到 ComfyUI 吗？\n\n建议点底部「让 AI 修复」。`, tr.format`Validation found ${errs.length} issues (highlighted on canvas). Submit to ComfyUI anyway?\\n\\nConsider Ask AI to fix at the bottom.`))) {
         renderShellParts();
         return;
     }
@@ -2181,8 +2195,8 @@ async function runCanvas() {
                     } else if (ev.type === 'result') {
                         if (!ev.result.ok) {
                             wk.lastTraceback = ev.result.traceback_tail || '';
-                            showToast(`运行失败：${ev.result.error}`, 'error', 6000);
-                        } else showToast(`运行完成，${ev.result.outputs.length} 个产出已保存到本地素材库`, 'success');
+                            showToast(tr(`运行失败：${ev.result.error}`, tr.format`Run failed: ${ev.result.error}`), 'error', 6000);
+                        } else showToast(tr(`运行完成，${ev.result.outputs.length} 个产出已保存到本地素材库`, tr.format`Run completed. ${ev.result.outputs.length} outputs saved to the local asset library.`), 'success');
                     } else if (ev.type === 'error') {
                         wk.lastRunError = ev.error;
                         showToast(ev.error, 'error', 6000);
@@ -2191,7 +2205,7 @@ async function runCanvas() {
             },
         );
     } catch (err) {
-        if (err?.name !== 'AbortError') showToast(err?.message || '运行失败', 'error');
+        if (err?.name !== 'AbortError') showToast(err?.message || tr('运行失败', "Run failed"), 'error');
     } finally {
         wk.running = false;
         wk.runNode = '';
@@ -2206,8 +2220,8 @@ function getWorkshopChat() {
     workshopChat = createAgentChat({
         kind: 'workshop',
         containerId: 'wk_agent_chat',
-        placeholder: '让 AI 搭工作流、查报错、加节点、调参数…（Enter 发送）',
-        emptyText: '我能直接读写这张画布：搜索节点、连线、查模型文件名、校验、运行并检查结果。报错了就让我来修。',
+        get placeholder() { return tr('让 AI 搭工作流、查报错、加节点、调参数…（Enter 发送）', "Ask AI to build workflows, debug, add nodes, or adjust parameters… (Enter to send)"); },
+        get emptyText() { return tr('我能直接读写这张画布：搜索节点、连线、查模型文件名、校验、运行并检查结果。报错了就让我来修。', "I can edit this canvas directly: search nodes, connect, find models, validate, run and inspect outputs. Ask me to fix errors."); },
         quickPrompts: ['帮我搭一个 SDXL 文生图工作流', '检查当前工作流有什么问题并修复', '解释一下这个工作流每一步在做什么'],
         getComfyUrl: () => currentComfyUrl(),
         prepare: async () => {

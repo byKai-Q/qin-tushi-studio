@@ -771,6 +771,7 @@ export function createStorageManager(baseDataDir) {
                         preview: lastMsg ? String(lastMsg.content || '').slice(0, 72) : '',
                         createdAt: data.createdAt || 0,
                         updatedAt: data.updatedAt || 0,
+                        ...(data.branchFrom ? { branchFrom: data.branchFrom } : {}),
                     });
                 }
             }
@@ -786,6 +787,43 @@ export function createStorageManager(baseDataDir) {
             const chat = await readJsonSafe(target, null);
             await migrateChatMedia(p, chat);
             return chat;
+        },
+
+        async branchChat(userId, charId, chatId, { messageId, title }) {
+            return withUserLock(userId, async () => {
+                const p = await ensureUserInitialized(userId);
+                const cid = safeId(charId, 'char');
+                const chid = safeId(chatId, 'chat');
+                const chatsDir = assertInside(p.charactersDir, path.join(p.charactersDir, cid, 'chats'));
+                const source = await readJsonSafe(assertInside(chatsDir, path.join(chatsDir, `${chid}.json`)), null);
+                const floor = Array.isArray(source?.messages) ? source.messages.findIndex(msg => msg?.id === messageId) : -1;
+                if (floor < 0) return null;
+
+                const now = Date.now();
+                const branch = {
+                    id: `chat_${crypto.randomUUID()}`,
+                    characterId: cid,
+                    title: title?.trim() || `${source.title || '剧本对话'} · 分支 #${floor + 1}`,
+                    createdAt: now,
+                    updatedAt: now,
+                    branchFrom: { chatId: chid, messageId, messageCount: floor + 1 },
+                    messages: structuredClone(source.messages.slice(0, floor + 1)),
+                };
+                await migrateChatMedia(p, branch);
+                for (const message of branch.messages) {
+                    for (const history of Object.values(message?.mediaHistory || {})) {
+                        if (!history || typeof history !== 'object') continue;
+                        // 分支沿用已完成素材和编辑记录，任务回调及待取回凭据仍属于源会话。
+                        for (const kind of ['Image', 'Video']) {
+                            delete history[`pending${kind}Task`];
+                            delete history[`pending${kind}TaskAt`];
+                            delete history[`closed${kind}TaskIds`];
+                        }
+                    }
+                }
+                await atomicWriteJson(assertInside(chatsDir, path.join(chatsDir, `${branch.id}.json`)), branch);
+                return branch;
+            });
         },
 
         async saveChat(userId, charId, chat) {
@@ -804,6 +842,7 @@ export function createStorageManager(baseDataDir) {
                     createdAt: chat.createdAt || now,
                     updatedAt: now,
                     messages: Array.isArray(chat.messages) ? chat.messages : [],
+                    ...(existing?.branchFrom ? { branchFrom: existing.branchFrom } : {}),
                 };
                 await migrateChatMedia(p, existing, normalized);
                 // 一张分镜可能在另一个页面完成精修，保存旧快照时仍保留这些版本。

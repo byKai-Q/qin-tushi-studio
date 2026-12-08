@@ -8,8 +8,9 @@ import {
     snapToMultiple,
     detectVideoWorkflowTargets,
 } from '../core/workflow-analyzer.js';
+import { t } from '../i18n.js';
 import { store } from '../state.js';
-import { queueEngine, videoComfyClient, syncClientUrls } from '../queue-engine.js';
+import { queueEngine, videoComfyClient, syncClientUrls, formatQueueStageText } from '../queue-engine.js';
 import {
     escapeHtml,
     inspectAndResizeImage,
@@ -40,19 +41,19 @@ function renderCloudVideoMaterials(settings, materials) {
     const url = (field, label) => `<label class="qin-field"><span>${label}</span>
         <input class="qin-input mono" type="url" data-cloud-video-material="${field}" value="${escapeHtml(materials[field] || '')}" placeholder="https://…" /></label>`;
     return `<div class="qin-box qin-field" id="vid_cloud_material">
-        <strong>视频素材</strong>
-        ${settings.firstFrame === 'url' ? url('firstFrameUrl', '首帧公网链接') : ''}
-        ${settings.lastFrame === 'url' ? url('lastFrameUrl', '尾帧公网链接') : ''}
-        ${settings.lastFrame === 'data_url' ? `<label class="qin-field"><span>尾帧图片</span>
+        <strong>${t("视频素材", "Video inputs")}</strong>
+        ${settings.firstFrame === 'url' ? url('firstFrameUrl', t("首帧公网链接", "First frame public URL")) : ''}
+        ${settings.lastFrame === 'url' ? url('lastFrameUrl', t("尾帧公网链接", "Last frame public URL")) : ''}
+        ${settings.lastFrame === 'data_url' ? `<label class="qin-field"><span>${t("尾帧图片", "Last frame image")}</span>
             <input type="file" accept="image/*" id="vid_cloud_last_frame" /></label>
-            <div class="qin-field-bar"><span class="qin-meta-dim" id="vid_cloud_last_label">${escapeHtml(materials.lastFrameBlob?.name || '尚未选择')}</span>
-            <button class="qin-btn-xs" type="button" id="vid_cloud_clear_last">移除尾帧</button></div>` : ''}
-        ${settings.maxImages > 0 ? settings.images === 'url' ? `<label class="qin-field"><span>参考图公网链接（最多 ${settings.maxImages} 张）</span>
-            <textarea class="qin-textarea mono" data-cloud-video-material="referenceUrlsText" rows="3" placeholder="每行一条">${escapeHtml(materials.referenceUrlsText || '')}</textarea></label>`
-            : settings.images === 'data_url' ? `<label class="qin-field"><span>参考图片（最多 ${settings.maxImages} 张）</span>
+            <div class="qin-field-bar"><span class="qin-meta-dim" id="vid_cloud_last_label">${escapeHtml(materials.lastFrameBlob?.name || t("尚未选择", "None selected"))}</span>
+            <button class="qin-btn-xs" type="button" id="vid_cloud_clear_last">${t("移除尾帧", "Remove last frame")}</button></div>` : ''}
+        ${settings.maxImages > 0 ? settings.images === 'url' ? `<label class="qin-field"><span>${t(`参考图公网链接（最多 ${settings.maxImages} 张）`, t.format`Public reference image URLs (up to ${settings.maxImages})`)}</span>
+            <textarea class="qin-textarea mono" data-cloud-video-material="referenceUrlsText" rows="3" placeholder="${t("每行一条", "One URL per line")}">${escapeHtml(materials.referenceUrlsText || '')}</textarea></label>`
+            : settings.images === 'data_url' ? `<label class="qin-field"><span>${t(`参考图片（最多 ${settings.maxImages} 张）`, t.format`Reference images (up to ${settings.maxImages})`)}</span>
                 <input type="file" multiple accept="image/*" id="vid_cloud_ref_files" /></label>
-                <div class="qin-field-bar"><span class="qin-meta-dim" id="vid_cloud_ref_status">已选择 ${materials.referenceDataUrls.length} 张</span>
-                <button class="qin-btn-xs" type="button" id="vid_cloud_clear_refs">清空参考图</button></div>` : '' : ''}
+                <div class="qin-field-bar"><span class="qin-meta-dim" id="vid_cloud_ref_status">${t(`已选择 ${materials.referenceDataUrls.length} 张`, t.format`${materials.referenceDataUrls.length} images selected`)}</span>
+                <button class="qin-btn-xs" type="button" id="vid_cloud_clear_refs">${t("清空参考图", "Clear references")}</button></div>` : '' : ''}
     </div>`;
 }
 
@@ -88,7 +89,7 @@ export function renderVideoView(root, ctx) {
     const cloudMaterials = customCloud ? getCloudVideoMaterials(cfg, activeCloudVid.id) : null;
     const customSizing = customCloud ? activeCloudVid?.protocolConfig?.sizing : null;
     const resolutionChoices = customSizing?.resolutions || ['480p', '720p', '768P', '1080p', '1080P'];
-    const ratioChoices = [['auto', '自动（按首帧）'], ...(customSizing?.ratios || ['16:9', '9:16', '1:1', '4:3', '3:4', '3:2', '2:3', '21:9']).map(ratio => [ratio, ratio])];
+    const ratioChoices = [['auto', t("自动（按首帧）", "Auto (first frame)")], ...(customSizing?.ratios || ['16:9', '9:16', '1:1', '4:3', '3:4', '3:2', '2:3', '21:9']).map(ratio => [ratio, ratio])];
     const showLocalFrame = !customCloud || cloudMaterialsSettings.firstFrame === 'data_url';
 
     root.innerHTML = `
@@ -96,16 +97,16 @@ export function renderVideoView(root, ctx) {
             <section class="qin-panel qin-studio-controls">
                 <div class="qin-panel-head is-nowrap">
                     <div style="min-width:0;flex:1;">
-                        <h2>视频</h2>
-                        <span class="qin-meta-dim">${isCloudVid ? '云端 API' : 'ComfyUI 视频端'}</span>
+                        <h2>${t("视频", "Video")}</h2>
+                        <span class="qin-meta-dim">${isCloudVid ? t("云端 API", "Cloud API") : t("ComfyUI 视频端", "ComfyUI video endpoint")}</span>
                     </div>
                     <div class="qin-seg-ctrl" id="vid_engine_seg" style="flex-shrink:0;">
                         <button type="button" class="${!isCloudVid ? 'is-active' : ''}" data-veng="comfyui">ComfyUI</button>
-                        <button type="button" class="${isCloudVid ? 'is-active' : ''}" data-veng="cloud_api">云端中转</button>
+                        <button type="button" class="${isCloudVid ? 'is-active' : ''}" data-veng="cloud_api">${t("云端中转", "Cloud")}</button>
                     </div>
                     ${
                         !isCloudVid
-                            ? `<button type="button" class="qin-btn-xs qin-btn-accent" id="vid_open_workshop" style="flex-shrink:0;" title="在节点工坊里可视化编辑这个视频工作流：查报错、加节点、AI 一键修复">${icon('cpu', 12)} 节点工坊 + AI 调试</button>`
+                            ? `<button type="button" class="qin-btn-xs qin-btn-accent" id="vid_open_workshop" style="flex-shrink:0;" title="${t("在节点工坊里可视化编辑这个视频工作流：查报错、加节点、AI 一键修复", "Edit this video workflow in the Node Workshop: inspect errors, add nodes, and use AI fixes")}">${icon('cpu', 12)} ${t("节点工坊 + AI 调试", "Node Workshop + AI debug")}</button>`
                             : ''
                     }
                 </div>
@@ -114,21 +115,21 @@ export function renderVideoView(root, ctx) {
                     isCloudVid
                         ? `<div class="qin-box" style="margin-top:0;margin-bottom:10px;">
                             <div class="qin-field-bar" style="margin-bottom:6px;">
-                                <span>${icon('cloud', 13)} 当前云端视频档案</span>
-                                <button type="button" class="qin-btn-xs" id="vid_go_cloud_cfg">配置海螺 / 即梦 / 中转 ${icon('arrowRight', 12)}</button>
+                                <span>${icon('cloud', 13)} ${t("当前云端视频档案", "Current cloud video profile")}</span>
+                                <button type="button" class="qin-btn-xs" id="vid_go_cloud_cfg">${t("配置海螺 / 即梦 / 中转", "Configure Hailuo / Seedance / providers")} ${icon('arrowRight', 12)}</button>
                             </div>
                             <select class="qin-select" id="vid_cloud_profile_sel">
                                 ${(cfg.cloud?.videoProfiles || [])
-                                    .map(p => `<option value="${escapeHtml(p.id)}" ${p.id === activeCloudVid?.id ? 'selected' : ''}>${escapeHtml(p.name)} · ${escapeHtml(p.model || '未填模型')}</option>`)
+                                    .map(p => `<option value="${escapeHtml(p.id)}" ${p.id === activeCloudVid?.id ? 'selected' : ''}>${escapeHtml(p.name)} · ${escapeHtml(p.model || t("未填模型", "No model set"))}</option>`)
                                     .join('')}
                             </select>
                             <div class="qin-three-col" style="margin-top:8px;gap:6px;">
                                 <label class="qin-field">
-                                    <span>时长 (秒)</span>
+                                    <span>${t("时长 (秒)", "Duration (seconds)")}</span>
                                     <input type="number" class="qin-input mono" id="vid_cloud_dur" value="${escapeHtml(activeCloudVid?.duration ?? 5)}" ${customCloud ? 'min="0.1" step="any"' : 'min="2" max="30"'} style="height:30px;" />
                                 </label>
                                 ${!customCloud || customSizing?.resolutions?.length ? `<label class="qin-field">
-                                    <span>清晰度</span>
+                                    <span>${t("清晰度", "Quality")}</span>
                                     <select class="qin-select" id="vid_cloud_res" style="height:30px;">
                                         ${resolutionChoices
                                             .map(r => `<option value="${escapeHtml(r)}" ${String(activeCloudVid?.resolution || customSizing?.defaultResolution || '720p') === r ? 'selected' : ''}>${escapeHtml(r)}</option>`)
@@ -136,7 +137,7 @@ export function renderVideoView(root, ctx) {
                                     </select>
                                 </label>` : ''}
                                 ${!customCloud || customSizing?.mode === 'ratio' || customSizing?.ratios?.length ? `<label class="qin-field">
-                                    <span>画幅比例</span>
+                                    <span>${t("画幅比例", "Aspect ratio")}</span>
                                     <select class="qin-select" id="vid_cloud_ratio" style="height:30px;">
                                         ${ratioChoices.map(([v, l]) => `<option value="${escapeHtml(v)}" ${(activeCloudVid?.aspectRatio || 'auto') === v ? 'selected' : ''}>${escapeHtml(l)}</option>`)
                                             .join('')}
@@ -144,8 +145,8 @@ export function renderVideoView(root, ctx) {
                                 </label>` : ''}
                             </div>
                             ${customSizing?.mode === 'pixels' ? `<div class="qin-two-col" style="margin-top:8px;gap:6px;">
-                                <label class="qin-field"><span>像素宽度（可选）</span><input type="number" class="qin-input mono" id="vid_cloud_width" min="1" value="${escapeHtml(activeCloudVid.width || '')}" /></label>
-                                <label class="qin-field"><span>像素高度（可选）</span><input type="number" class="qin-input mono" id="vid_cloud_height" min="1" value="${escapeHtml(activeCloudVid.height || '')}" /></label>
+                                <label class="qin-field"><span>${t("像素宽度（可选）", "Width (px, optional)")}</span><input type="number" class="qin-input mono" id="vid_cloud_width" min="1" value="${escapeHtml(activeCloudVid.width || '')}" /></label>
+                                <label class="qin-field"><span>${t("像素高度（可选）", "Height (px, optional)")}</span><input type="number" class="qin-input mono" id="vid_cloud_height" min="1" value="${escapeHtml(activeCloudVid.height || '')}" /></label>
                             </div>` : ''}
                         </div>`
                         : ''
@@ -154,10 +155,10 @@ export function renderVideoView(root, ctx) {
                 ${customCloud ? renderCloudVideoMaterials(cloudMaterialsSettings, cloudMaterials) : ''}
                 ${showLocalFrame ? `<div class="qin-box" style="margin-top:0;">
                     <div class="qin-field-bar">
-                        <span>1. ${isCloudVid ? '视频首帧（可选：留空即纯文生视频 T2V）' : '选择视频首帧（拖拽本地图片或从图库点选）'}</span>
+                        <span>1. ${isCloudVid ? t("视频首帧（可选：留空即纯文生视频 T2V）", "First frame (optional: leave blank for text-to-video)") : t("选择视频首帧（拖拽本地图片或从图库点选）", "Choose first frame (drop a local image or select from gallery)")}</span>
                         <div class="qin-btn-group">
-                            ${src?.url && isCloudVid ? `<button type="button" class="qin-btn-xs is-danger" id="vid_clear_frame">清空首帧</button>` : ''}
-                            <button type="button" class="qin-btn-xs" id="vid_pick_local">${icon('upload', 12)} 选择本地图</button>
+                            ${src?.url && isCloudVid ? `<button type="button" class="qin-btn-xs is-danger" id="vid_clear_frame">${t("清空首帧", "Clear first frame")}</button>` : ''}
+                            <button type="button" class="qin-btn-xs" id="vid_pick_local">${icon('upload', 12)} ${t("选择本地图", "Choose local image")}</button>
                         </div>
                         <input type="file" id="vid_local_file" accept="image/*" hidden />
                     </div>
@@ -166,11 +167,11 @@ export function renderVideoView(root, ctx) {
                             src?.url
                                 ? `<img src="${escapeHtml(src.url)}" class="qin-i2v-frame-thumb" alt="first frame" />
                                    <div class="qin-i2v-frame-info">
-                                        <div class="qin-i2v-frame-name">${escapeHtml(src.label || '已选首帧')}</div>
-                                        <div class="qin-meta-dim mono">原图：${src.width || '?'} × ${src.height || '?'}</div>
-                                        ${isCloudVid ? '' : `<div class="qin-badge is-accent" style="margin-top:6px;">输出：${calcSize.width} × ${calcSize.height} ${vcfg.resizeInputFrame !== false ? '(同步缩放)' : '(原尺寸)'}</div>`}
+                                        <div class="qin-i2v-frame-name">${escapeHtml(src.label || t("已选首帧", "First frame selected"))}</div>
+                                        <div class="qin-meta-dim mono">${t("原图：", "Source: ")}${src.width || '?'} × ${src.height || '?'}</div>
+                                        ${isCloudVid ? '' : `<div class="qin-badge is-accent" style="margin-top:6px;">${t("输出：", "Output: ")}${calcSize.width} × ${calcSize.height} ${vcfg.resizeInputFrame !== false ? t("(同步缩放)", "(rescaled)") : t("(原尺寸)", "(original size)")}</div>`}
                                    </div>`
-                                : `<div class="qin-i2v-frame-empty">拖拽图片到此处作为首帧，或从下方资产库快捷点选</div>`
+                                : `<div class="qin-i2v-frame-empty">${t("拖拽图片到此处作为首帧，或从下方资产库快捷点选", "Drop an image here as the first frame, or select one from the gallery below")}</div>`
                         }
                     </div>
                     ${
@@ -192,8 +193,8 @@ export function renderVideoView(root, ctx) {
 
                 <div class="qin-field" style="margin-top:12px;">
                     <div class="qin-field-bar" style="flex-wrap:wrap;">
-                        <label for="vid_prompt">2. 视频动作与运镜提示词</label>
-                        <button type="button" class="qin-btn-xs" id="vid_go_prompt_cfg">视频提示词设置 ${icon('arrowRight', 12)}</button>
+                        <label for="vid_prompt">${t("2. 视频动作与运镜提示词", "2. Motion and camera prompt")}</label>
+                        <button type="button" class="qin-btn-xs" id="vid_go_prompt_cfg">${t("视频提示词设置", "Video prompt settings")} ${icon('arrowRight', 12)}</button>
                     </div>
                     <textarea id="vid_prompt" class="qin-textarea" rows="3" placeholder="slow dolly in, hair swaying gently in the evening breeze, smooth cinematic motion...">${escapeHtml(cfg.studioDraft?.videoPrompt || '')}</textarea>
                 </div>
@@ -203,17 +204,17 @@ export function renderVideoView(root, ctx) {
                         ? `
                 <div class="qin-box">
                     <div class="qin-field-bar">
-                        <span>3. 分辨率与帧率</span>
+                        <span>${t("3. 分辨率与帧率", "3. Resolution and frame rate")}</span>
                         <div class="qin-seg-ctrl is-sm" id="vid_size_mode_seg">
-                            <button type="button" class="${vcfg.sizeMode !== 'fixed' ? 'is-active' : ''}" data-vmode="scale">按原图倍率</button>
-                            <button type="button" class="${vcfg.sizeMode === 'fixed' ? 'is-active' : ''}" data-vmode="fixed">固定预设</button>
+                            <button type="button" class="${vcfg.sizeMode !== 'fixed' ? 'is-active' : ''}" data-vmode="scale">${t("按原图倍率", "Scale to source")}</button>
+                            <button type="button" class="${vcfg.sizeMode === 'fixed' ? 'is-active' : ''}" data-vmode="fixed">${t("固定预设", "Fixed preset")}</button>
                         </div>
                     </div>
 
                     ${
                         vcfg.sizeMode !== 'fixed'
                             ? `<div class="qin-inline-row" style="margin-top:10px;flex-wrap:wrap;">
-                                <span class="qin-meta-dim">倍率</span>
+                                <span class="qin-meta-dim">${t("倍率", "Scale")}</span>
                                 <div class="qin-btn-group" id="vid_scale_btns">
                                     ${[0.4, 0.5, 0.6, 0.75, 1.0]
                                         .map(
@@ -226,7 +227,7 @@ export function renderVideoView(root, ctx) {
                             </div>`
                             : `<div class="qin-size-row" style="margin-top:8px;">
                                 <select class="qin-select" id="vid_size_preset">
-                                    <option value="">32 倍数预设...</option>
+                                    <option value="">${t("32 倍数预设...", "Multiple-of-32 presets...")}</option>
                                     ${Object.entries(VIDEO_RESOLUTION_PRESETS)
                                         .map(
                                             ([k, p]) =>
@@ -243,17 +244,17 @@ export function renderVideoView(root, ctx) {
                     }
 
                     <div class="qin-check-row" style="margin-top:10px;">
-                        <label class="qin-check-mini"><input type="checkbox" id="vid_align32" ${vcfg.align32 !== false ? 'checked' : ''} /><span>严格对齐 32 倍数</span></label>
-                        <label class="qin-check-mini"><input type="checkbox" id="vid_resize_frame" ${vcfg.resizeInputFrame !== false ? 'checked' : ''} /><span>Canvas 重采样上传首帧</span></label>
+                        <label class="qin-check-mini"><input type="checkbox" id="vid_align32" ${vcfg.align32 !== false ? 'checked' : ''} /><span>${t("严格对齐 32 倍数", "Align to multiples of 32")}</span></label>
+                        <label class="qin-check-mini"><input type="checkbox" id="vid_resize_frame" ${vcfg.resizeInputFrame !== false ? 'checked' : ''} /><span>${t("Canvas 重采样上传首帧", "Resample first frame before upload")}</span></label>
                     </div>
 
                     <div class="qin-two-col" style="margin-top:10px;">
                         <div class="qin-mini-kv">
-                            <label class="qin-check-mini"><input type="checkbox" id="vid_ovr_len" ${vcfg.overrideLength ? 'checked' : ''} /><span>覆写帧数 (length)</span></label>
+                            <label class="qin-check-mini"><input type="checkbox" id="vid_ovr_len" ${vcfg.overrideLength ? 'checked' : ''} /><span>${t("覆写帧数 (length)", "Override frame count (length)")}</span></label>
                             <input type="number" class="qin-input mono" id="vid_frame_count" value="${vcfg.frameCount || 81}" step="4" min="1" max="401" />
                         </div>
                         <div class="qin-mini-kv">
-                            <label class="qin-check-mini"><input type="checkbox" id="vid_ovr_fps" ${vcfg.overrideFps ? 'checked' : ''} /><span>覆写帧率 (FPS)</span></label>
+                            <label class="qin-check-mini"><input type="checkbox" id="vid_ovr_fps" ${vcfg.overrideFps ? 'checked' : ''} /><span>${t("覆写帧率 (FPS)", "Override frame rate (FPS)")}</span></label>
                             <input type="number" class="qin-input mono" id="vid_fps" value="${vcfg.fps || 16}" step="1" min="1" max="120" />
                         </div>
                     </div>
@@ -261,27 +262,27 @@ export function renderVideoView(root, ctx) {
 
                 <div class="qin-box">
                     <div class="qin-field-bar">
-                        <span>4. 视频工作流与独立端口</span>
-                        <span class="qin-meta-dim">${escapeHtml(vcfg.workflowSourceLabel || '未载入')}</span>
+                        <span>${t("4. 视频工作流与独立端口", "4. Video workflow and endpoint")}</span>
+                        <span class="qin-meta-dim">${escapeHtml(vcfg.workflowSourceLabel || t("未载入", "Not loaded"))}</span>
                     </div>
-                    <input type="text" class="qin-input mono" id="vid_comfy_url" style="margin-top:8px;" value="${escapeHtml(vcfg.comfyUrl || '')}" placeholder="独立视频端地址（留空自动沿用 ${escapeHtml(cfg.comfyUrl)}）" />
+                    <input type="text" class="qin-input mono" id="vid_comfy_url" style="margin-top:8px;" value="${escapeHtml(vcfg.comfyUrl || '')}" placeholder="${t(`独立视频端地址（留空自动沿用 ${escapeHtml(cfg.comfyUrl)}）`, t.format`Video endpoint (blank uses ${escapeHtml(cfg.comfyUrl)})`)}" />
                     <div class="qin-btn-group" style="margin-top:8px;">
-                        <button type="button" class="qin-btn qin-btn-soft" id="vid_capture_btn">${icon('zap', 14)} 捕获视频流</button>
-                        <button type="button" class="qin-btn" id="vid_import_json_btn">${icon('upload', 14)} 导入 JSON/PNG</button>
-                        <button type="button" class="qin-btn" id="vid_sync_schema_btn">${icon('refresh', 14)} 同步节点定义</button>
+                        <button type="button" class="qin-btn qin-btn-soft" id="vid_capture_btn">${icon('zap', 14)} ${t("捕获视频流", "Capture video workflow")}</button>
+                        <button type="button" class="qin-btn" id="vid_import_json_btn">${icon('upload', 14)} ${t("导入 JSON/PNG", "Import JSON/PNG")}</button>
+                        <button type="button" class="qin-btn" id="vid_sync_schema_btn">${icon('refresh', 14)} ${t("同步节点定义", "Sync node definitions")}</button>
                         <input type="file" id="vid_wf_file" accept=".json,.png" hidden />
                     </div>
                     ${
                         vcfg.bypassedLoraNodes?.length > 0
                             ? `<div class="qin-banner is-warn" style="margin-top:8px;">
-                                <span>${icon('alert', 14)} 原 JSON 存在 ${vcfg.bypassedLoraNodes.length} 个 Bypass/Muted 状态 LoRA 节点，执行时已跳过。</span>
+                                <span>${icon('alert', 14)} ${t(`原 JSON 存在 ${vcfg.bypassedLoraNodes.length} 个 Bypass/Muted 状态 LoRA 节点，执行时已跳过。`, t.format`The source JSON contains ${vcfg.bypassedLoraNodes.length} bypassed or muted LoRA nodes. They will be skipped.`)}</span>
                             </div>`
                             : ''
                     }
                     ${
                         videoTargets?.imageInputNodes?.length > 1
                             ? `<label class="qin-field" style="margin-top:8px;">
-                                <span>首帧注入 LoadImage 节点</span>
+                                <span>${t("首帧注入 LoadImage 节点", "First frame LoadImage node")}</span>
                                 <select class="qin-select" id="vid_input_node">
                                     ${videoTargets.imageInputNodes
                                         .map(
@@ -302,8 +303,8 @@ export function renderVideoView(root, ctx) {
                     <button type="button" class="qin-btn qin-btn-primary qin-btn-lg" id="vid_generate_btn" style="flex:1;">
                         ${icon('play', 14)} ${
                             isCloudVid
-                                ? `云端生成视频 (${escapeHtml(activeCloudVid?.model || '未填模型')}${customCloud ? '' : src?.url ? ' · 图生视频' : ' · 文生视频'})`
-                                : `生成视频 (${calcSize.width} × ${calcSize.height})`
+                                ? t(`云端生成视频 (${escapeHtml(activeCloudVid?.model || t("未填模型", "No model set"))}${customCloud ? '' : src?.url ? t(" · 图生视频", " · Image-to-video") : t(" · 文生视频", " · Text-to-video")})`, t.format`Generate cloud video (${escapeHtml(activeCloudVid?.model || t("未填模型", "No model set"))}${customCloud ? '' : src?.url ? t(" · 图生视频", " · Image-to-video") : t(" · 文生视频", " · Text-to-video")})`)
+                                : t(`生成视频 (${calcSize.width} × ${calcSize.height})`, t.format`Generate video (${calcSize.width} × ${calcSize.height})`)
                         }
                     </button>
                 </div>
@@ -312,17 +313,17 @@ export function renderVideoView(root, ctx) {
             <section class="qin-panel qin-studio-stage">
                 <div class="qin-panel-head is-nowrap">
                     <div>
-                        <h2>预览</h2>
+                        <h2>${t("预览", "Preview")}</h2>
                         <span class="qin-meta-dim mono">${
                             activeVid
-                                ? [mediaDimensionsLabel(activeVid), activeVid.frameCount ? `${activeVid.frameCount} 帧` : ''].filter(Boolean).join(' · ')
+                                ? [mediaDimensionsLabel(activeVid), activeVid.frameCount ? t(`${activeVid.frameCount} 帧`, t.format`${activeVid.frameCount} frames`) : ''].filter(Boolean).join(' · ')
                                 : '—'
                         }</span>
                         ${activeVid ? `<div class="qin-generation-time">${formatGenerationDuration(activeVid.durationMs)}</div>` : ''}
                     </div>
                     ${
                         activeVid
-                            ? `<a class="qin-btn-xs" href="${escapeHtml(activeVid.url)}" download="${escapeHtml(activeVid.filename || `qin_video.${mediaFileExtension(activeVid)}`)}">${icon('download', 12)} 下载 ${mediaFileExtension(activeVid).toUpperCase()}</a>`
+                            ? `<a class="qin-btn-xs" href="${escapeHtml(activeVid.url)}" download="${escapeHtml(activeVid.filename || `qin_video.${mediaFileExtension(activeVid)}`)}">${icon('download', 12)} ${t("下载", "Download")} ${mediaFileExtension(activeVid).toUpperCase()}</a>`
                             : ''
                     }
                 </div>
@@ -331,10 +332,10 @@ export function renderVideoView(root, ctx) {
                     runningVid
                         ? `<div class="qin-live-progress" data-live-task="${escapeHtml(runningVid.id)}">
                             <div class="qin-live-progress-top">
-                                <span>${icon('film', 13)} <span data-live-stage>${escapeHtml(runningVid.stageText)}</span></span>
+                                <span>${icon('film', 13)} <span data-live-stage>${escapeHtml(formatQueueStageText(runningVid))}</span></span>
                                 <div class="qin-btn-group">
                                     <strong class="mono" data-live-percent>${runningVid.progress}%</strong>
-                                    <button type="button" class="qin-btn-xs is-danger" id="vid_stop_active">${icon('square', 11)} 停止</button>
+                                    <button type="button" class="qin-btn-xs is-danger" id="vid_stop_active">${icon('square', 11)} ${t("停止", "Stop")}</button>
                                 </div>
                             </div>
                             <div class="qin-progress-track"><div class="qin-progress-fill" style="width:${Math.max(4, runningVid.progress)}%"></div></div>
@@ -351,19 +352,19 @@ export function renderVideoView(root, ctx) {
                                 ${renderVideoThumbnail(activeVid, icon('film', 32))}
                                 <button type="button" class="qin-play-overlay-btn" id="vid_play_btn">
                                     ${icon('play', 16)}
-                                    <span>播放</span>
+                                    <span>${t("播放", "Play")}</span>
                                 </button>
                             </div>`
                             : `<div class="qin-stage-empty">
                                 <div class="qin-stage-empty-orb">${icon('film', 20)}</div>
-                                <h3>还没有视频</h3>
-                                <p>选一张首帧，配好 ComfyUI 视频工作流（Wan2.2 / LTX / Hunyuan）后生成。</p>
+                                <h3>${t("还没有视频", "No videos yet")}</h3>
+                                <p>${t("选一张首帧，配好 ComfyUI 视频工作流（Wan2.2 / LTX / Hunyuan）后生成。", "Choose a first frame and configure a ComfyUI video workflow (Wan2.2 / LTX / Hunyuan), then generate.")}</p>
                             </div>`
                     }
                 </div>
 
                 <div class="qin-filmstrip-wrap">
-                    <div class="qin-filmstrip-head"><span>历史视频作品（${videoGallery.length}）</span></div>
+                    <div class="qin-filmstrip-head"><span>${t(`历史视频作品（${videoGallery.length}）`, t.format`Recent videos (${videoGallery.length})`)}</span></div>
                     <div class="qin-filmstrip" id="vid_filmstrip">
                         ${
                             videoGallery.length > 0
@@ -377,24 +378,24 @@ export function renderVideoView(root, ctx) {
                                 `,
                                       )
                                       .join('')
-                                : `<div class="qin-meta-dim" style="padding:8px 2px;">暂无已生成的视频作品</div>`
+                                : `<div class="qin-meta-dim" style="padding:8px 2px;">${t("暂无已生成的视频作品", "No generated videos yet")}</div>`
                         }
                     </div>
                 </div>
 
                 <details class="qin-box" style="margin-top:12px;">
                     <summary class="qin-param-group-head">
-                        <span>${icon('sliders', 14)} 视频工作流全量参数（模型 / LoRA / 采样器 / 动态子参数）与前后缀</span>
+                        <span>${icon('sliders', 14)} ${t("视频工作流全量参数（模型 / LoRA / 采样器 / 动态子参数）与前后缀", "Video workflow parameters (model / LoRA / sampler / dynamic options) and affixes")}</span>
                     </summary>
                     <div style="margin-top:12px;">
                         <div class="qin-two-col" style="margin-bottom:10px;">
                             <label class="qin-field">
-                                <span>视频正向前缀</span>
-                                <input type="text" class="qin-input" id="vid_pos_prefix" value="${escapeHtml(vcfg.positivePrefix || '')}" placeholder="自动拼接在动作词之前..." />
+                                <span>${t("视频正向前缀", "Video positive prefix")}</span>
+                                <input type="text" class="qin-input" id="vid_pos_prefix" value="${escapeHtml(vcfg.positivePrefix || '')}" placeholder="${t("自动拼接在动作词之前...", "Automatically prepended to the motion prompt...")}" />
                             </label>
                             <label class="qin-field">
-                                <span>视频正向后缀</span>
-                                <input type="text" class="qin-input" id="vid_pos_suffix" value="${escapeHtml(vcfg.positiveSuffix || '')}" placeholder="自动拼接在动作词之后..." />
+                                <span>${t("视频正向后缀", "Video positive suffix")}</span>
+                                <input type="text" class="qin-input" id="vid_pos_suffix" value="${escapeHtml(vcfg.positiveSuffix || '')}" placeholder="${t("自动拼接在动作词之后...", "Automatically appended to the motion prompt...")}" />
                             </label>
                         </div>
                         <div id="vid_params_mount"></div>
@@ -434,9 +435,9 @@ export function renderVideoView(root, ctx) {
                 label: file.name,
             };
             store.emit('video_source');
-            showToast(`已载入首帧：${file.name} (${info.naturalWidth}×${info.naturalHeight})`, 'success');
+            showToast(t(`已载入首帧：${file.name} (${info.naturalWidth}×${info.naturalHeight})`, t.format`Loaded first frame: ${file.name} (${info.naturalWidth}×${info.naturalHeight})`), 'success');
         } catch (err) {
-            showToast(err?.message || '首帧图片读取失败', 'error');
+            showToast(err?.message || t("首帧图片读取失败", "Failed to read first frame"), 'error');
         }
     };
 
@@ -460,24 +461,24 @@ export function renderVideoView(root, ctx) {
     const lastFrameLabel = root.querySelector('#vid_cloud_last_label');
     lastFrameInput?.addEventListener('change', () => {
         cloudMaterials.lastFrameBlob = lastFrameInput.files?.[0] || null;
-        lastFrameLabel.textContent = cloudMaterials.lastFrameBlob?.name || '尚未选择';
+        lastFrameLabel.textContent = cloudMaterials.lastFrameBlob?.name || t("尚未选择", "None selected");
     });
     root.querySelector('#vid_cloud_clear_last')?.addEventListener('click', () => {
         cloudMaterials.lastFrameBlob = null;
         lastFrameInput.value = '';
-        lastFrameLabel.textContent = '尚未选择';
+        lastFrameLabel.textContent = t("尚未选择", "None selected");
     });
     const referencesInput = root.querySelector('#vid_cloud_ref_files');
     const referencesStatus = root.querySelector('#vid_cloud_ref_status');
     const resetReferences = () => {
         cloudMaterials.referenceDataUrls = [];
         referencesInput.value = '';
-        referencesStatus.textContent = '已选择 0 张';
+        referencesStatus.textContent = t("已选择 0 张", "0 images selected");
     };
     referencesInput?.addEventListener('change', async () => {
         const files = [...(referencesInput.files || [])];
         if (files.length > cloudMaterialsSettings.maxImages) {
-            showToast(`当前档案最多接受 ${cloudMaterialsSettings.maxImages} 张参考图。`, 'warn');
+            showToast(t(`当前档案最多接受 ${cloudMaterialsSettings.maxImages} 张参考图。`, t.format`The current profile accepts up to ${cloudMaterialsSettings.maxImages} reference images.`), 'warn');
             return;
         }
         const upload = Promise.all(files.map(readFileAsDataUrl));
@@ -486,7 +487,7 @@ export function renderVideoView(root, ctx) {
             const urls = await upload;
             if (cloudMaterials.loadingReferences !== upload) return;
             cloudMaterials.referenceDataUrls = urls;
-            referencesStatus.textContent = `已选择 ${urls.length} 张`;
+            referencesStatus.textContent = t(`已选择 ${urls.length} 张`, t.format`${urls.length} images selected`);
         } catch (err) {
             if (cloudMaterials.loadingReferences === upload) showToast(err.message, 'error');
         } finally {
@@ -547,16 +548,16 @@ export function renderVideoView(root, ctx) {
     root.querySelector('#vid_capture_btn')?.addEventListener('click', async () => {
         syncClientUrls();
         try {
-            showToast('正在从视频 ComfyUI 端捕获工作流...', 'info');
+            showToast(t("正在从视频 ComfyUI 端捕获工作流...", "Capturing workflow from the ComfyUI video endpoint..."), 'info');
             const cap = await videoComfyClient.captureAndAlignWorkflow('auto');
             await applyWorkflowToStore('video', cap.apiPrompt, {
                 sourceLabel: cap.sourceLabel || '捕获的视频工作流',
                 sourceKey: cap.sourceKey || '',
                 objectInfo: cap.objectInfo,
             });
-            showToast(`已捕获视频工作流：${cap.sourceLabel || '当前运行流'}`, 'success');
+            showToast(t(`已捕获视频工作流：${cap.sourceLabel || t("当前运行流", "Current workflow")}`, t.format`Captured video workflow: ${cap.sourceLabel || t("当前运行流", "Current workflow")}`), 'success');
         } catch (err) {
-            showToast(err?.message || '捕获视频工作流失败', 'error', 5000);
+            showToast(err?.message || t("捕获视频工作流失败", "Failed to capture video workflow"), 'error', 5000);
         }
     });
 
@@ -568,7 +569,7 @@ export function renderVideoView(root, ctx) {
     });
 
     root.querySelector('#vid_sync_schema_btn')?.addEventListener('click', async () => {
-        if (!store.config.video.workflowApiPrompt) return showToast('请先载入视频工作流', 'warn');
+        if (!store.config.video.workflowApiPrompt) return showToast(t("请先载入视频工作流", "Load a video workflow first"), 'warn');
         syncClientUrls();
         try {
             const info = await videoComfyClient.getObjectInfo(true);
@@ -576,9 +577,9 @@ export function renderVideoView(root, ctx) {
                 sourceLabel: store.config.video.workflowSourceLabel,
                 objectInfo: info,
             });
-            showToast('已同步视频端 /object_info 节点定义', 'success');
+            showToast(t("已同步视频端 /object_info 节点定义", "Synced video /object_info node definitions"), 'success');
         } catch (err) {
-            showToast(`同步失败：${err?.message || err}`, 'error');
+            showToast(t(`同步失败：${err?.message || err}`, t.format`Sync failed: ${err?.message || err}`), 'error');
         }
     });
 
@@ -631,8 +632,8 @@ export function renderVideoView(root, ctx) {
         const promptVal = root.querySelector('#vid_prompt')?.value || '';
         const isCloudMode = store.config.videoEngine === 'cloud_api';
         const frame = showLocalFrame ? store.videoStageSource : null;
-        if (!isCloudMode && !frame) return showToast('请先选择或拖入首帧图片', 'warn');
-        if (cloudMaterials?.loadingReferences) return showToast('参考图仍在读取，请稍候。', 'warn');
+        if (!isCloudMode && !frame) return showToast(t("请先选择或拖入首帧图片", "Choose or drop a first frame image first"), 'warn');
+        if (cloudMaterials?.loadingReferences) return showToast(t("参考图仍在读取，请稍候。", "Reference images are still loading. Please wait."), 'warn');
         let cloudInputs = {};
         if (cloudMaterials) {
             try {
@@ -645,14 +646,14 @@ export function renderVideoView(root, ctx) {
                     width: activeCloudVid.width,
                     height: activeCloudVid.height,
                 };
-                if (Boolean(cloudInputs.width) !== Boolean(cloudInputs.height)) throw new Error('像素宽度和高度需一起填写。');
+                if (Boolean(cloudInputs.width) !== Boolean(cloudInputs.height)) throw new Error(t("像素宽度和高度需一起填写。", "Enter both width and height."));
             } catch (err) {
                 return showToast(err.message, 'warn');
             }
         }
         if (isCloudMode && !frame && !promptVal.trim() && !cloudInputs.firstFrameUrl && !cloudInputs.lastFrameUrl &&
             !cloudInputs.lastFrameBlob && !cloudInputs.cloudRefUrls?.length && !cloudInputs.cloudRefDataUrls?.length) {
-            return showToast('请输入视频提示词或添加素材。', 'warn');
+            return showToast(t("请输入视频提示词或添加素材。", "Enter a video prompt or add media."), 'warn');
         }
         queueEngine.enqueueVideo({
             prompt: promptVal,
@@ -664,13 +665,13 @@ export function renderVideoView(root, ctx) {
             ...cloudInputs,
             sourceTag: 'video',
         });
-        showToast(isCloudMode ? '云端视频任务已加入队列，请留意实时轮询进度' : '图生视频任务已加入串行队列', 'info');
+        showToast(isCloudMode ? t("云端视频任务已加入队列，请留意实时轮询进度", "Cloud video task queued. Check live polling progress.") : t("图生视频任务已加入串行队列", "Image-to-video task queued"), 'info');
     });
 
     root.querySelector('#vid_stop_active')?.addEventListener('click', () => {
         if (runningVid) {
             queueEngine.cancelTask(runningVid.id);
-            showToast('已中断视频渲染', 'warn');
+            showToast(t("已中断视频渲染", "Video rendering interrupted"), 'warn');
         }
     });
 

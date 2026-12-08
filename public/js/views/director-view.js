@@ -14,9 +14,10 @@ import {
     buildSpatialAnchors,
     compileLocalDirectorPrompt,
 } from '../core/director-workflows.js';
+import { t } from '../i18n.js';
 import { store } from '../state.js';
 import { studioApi } from '../api.js';
-import { queueEngine, syncClientUrls } from '../queue-engine.js';
+import { queueEngine, syncClientUrls, formatQueueStageText } from '../queue-engine.js';
 import { escapeHtml, readFileAsDataUrl, inspectAndResizeImage } from '../canvas-utils.js';
 import { icon } from '../icons.js';
 import { showToast, openCompareModal, openLightbox } from '../ui-kit.js';
@@ -28,6 +29,13 @@ import {
     planCloudEditImages,
     resolveCloudEditProfile,
 } from '../core/director-cloud-edit.js';
+
+const LORA_LABELS_EN = {
+    clean_edit: 'Clean edit (Edit LoRA only)',
+    anime_sakuga: 'Anime cel shading',
+    realism_skin: 'Realistic skin and image detail',
+    phone_photo: 'Natural phone photography',
+};
 
 const MARKER_COLORS = ['#ef4444', '#2563eb', '#10b981', '#d97706', '#7c3aed', '#0891b2'];
 
@@ -56,7 +64,7 @@ export async function loadImageIntoDirectorBase(sourceUrl, label = '画布底图
     const workspaceId = store.auth.user?.userId;
     const info = await inspectAndResizeImage(sourceUrl, { shouldResize: false });
     const dataUrl = sourceUrl.startsWith('data:') ? sourceUrl : await readFileAsDataUrl(info.blob);
-    if (workspaceId !== store.auth.user?.userId) throw new Error('工作区已切换，请重新载入底图');
+    if (workspaceId !== store.auth.user?.userId) throw new Error(t("工作区已切换，请重新载入底图", "Workspace changed. Reload the base image."));
     activeCanvas = {
         workspaceId,
         storyboardSource: meta.storyboardSource?.workspaceId === workspaceId ? { ...meta.storyboardSource } : null,
@@ -84,6 +92,14 @@ export async function loadImageIntoDirectorBase(sourceUrl, label = '画布底图
     ];
     directorState.activeVersionIdx = 0;
     directorState.manualCompiledPrompt = '';
+}
+
+function versionDisplayLabel(version) {
+    if (version.pipelineMode === 'source') return t('v0 原图', 'v0 Original');
+    const cloud = /^(.*) 云端$/.exec(version.label);
+    if (cloud) return t(version.label, t.format`${cloud[1]} Cloud`);
+    const retouch = /^(.*) 精修$/.exec(version.label);
+    return retouch ? t(version.label, t.format`${retouch[1]} Retouch`) : version.label;
 }
 
 // ---------------------------------------------------------------------------
@@ -118,21 +134,21 @@ function compileDirectorPreview() {
 /** 云端改图的工具栏：档案下拉、标注示意图开关；没有可用档案时给出引导。 */
 function renderCloudRefineToolbar(dcfg, entries, choice) {
     if (!entries.length) {
-        return `<span class="qin-meta-dim" id="dir_cloud_empty">还没有能带图改图的云端档案（需 GPT-Image / Seedream / Nano Banana 等支持参考图的生图档案）。</span>
-            <button type="button" class="qin-btn-xs" id="dir_cloud_goto">${icon('cloud', 12)} 去添加云端档案</button>`;
+        return `<span class="qin-meta-dim" id="dir_cloud_empty">${t("还没有能带图改图的云端档案（需 GPT-Image / Seedream / Nano Banana 等支持参考图的生图档案）。", "No cloud profiles support editing images yet. Use GPT-Image, Seedream, Nano Banana, or another model supporting reference images.")}</span>
+            <button type="button" class="qin-btn-xs" id="dir_cloud_goto">${icon('cloud', 12)} ${t("去添加云端档案", "Add cloud profile")}</button>`;
     }
     const options = entries.map(({ profile, problem }) => {
-        const name = profile.name || profile.model || '未命名档案';
+        const name = profile.name || profile.model || t("未命名档案", "Unnamed profile");
         const label = `${name}${profile.model && profile.name ? ` · ${profile.model}` : ''}${problem ? `（${problem}）` : ''}`;
         return `<option value="${escapeHtml(profile.id)}" ${choice?.profile.id === profile.id ? 'selected' : ''}>${escapeHtml(label)}</option>`;
     }).join('');
     const canOverlay = (choice?.capability?.maxImages || 0) >= 2;
-    return `<select class="qin-select" id="dir_cloud_profile" style="width:230px;height:30px;" title="只列出已保存且支持带图改图的云端生图档案">${options}</select>
-        <label class="qin-check-mini" title="${canOverlay ? '把带编号圈选标记的示意图一并发给云端，帮助模型定位；模型可能偶尔把标记画进成图' : '当前档案只支持 1 张图，无法附带示意图'}">
+    return `<select class="qin-select" id="dir_cloud_profile" style="width:230px;height:30px;" title="${t("只列出已保存且支持带图改图的云端生图档案", "Only saved cloud image profiles supporting edits are listed")}">${options}</select>
+        <label class="qin-check-mini" title="${canOverlay ? t("把带编号圈选标记的示意图一并发给云端，帮助模型定位；模型可能偶尔把标记画进成图", "Send the numbered annotation overlay to help the cloud model locate regions; the model may occasionally include marks in the output") : t("当前档案只支持 1 张图，无法附带示意图", "This profile supports only one image and cannot include an overlay")}">
             <input type="checkbox" id="dir_cloud_overlay" ${dcfg.cloudAttachOverlay && canOverlay ? 'checked' : ''} ${canOverlay ? '' : 'disabled'} />
-            <span>附标注示意图</span>
+            <span>${t("附标注示意图", "Include annotation overlay")}</span>
         </label>
-        ${choice?.problem ? `<span class="qin-meta-dim" style="color:var(--qin-danger,#e5534b);">该档案暂不可用：${escapeHtml(choice.problem)}</span><button type="button" class="qin-btn-xs" id="dir_cloud_goto">${icon('cloud', 12)} 去完善</button>` : ''}`;
+        ${choice?.problem ? `<span class="qin-meta-dim" style="color:var(--qin-danger,#e5534b);">${t("该档案暂不可用：", "This profile is unavailable: ")}${escapeHtml(choice.problem)}</span><button type="button" class="qin-btn-xs" id="dir_cloud_goto">${icon('cloud', 12)} ${t("去完善", "Complete setup")}</button>` : ''}`;
 }
 
 /** 云端请求体里的图太大时先缩小（长边 2048），避免超出云端单图大小限制；小图原样发送。 */
@@ -141,7 +157,7 @@ async function fitForCloud(dataUrl, maxSide = 2048) {
     const img = await new Promise((resolve, reject) => {
         const el = new Image();
         el.onload = () => resolve(el);
-        el.onerror = () => reject(new Error('图片解码失败'));
+        el.onerror = () => reject(new Error(t("图片解码失败", "Image decoding failed")));
         el.src = dataUrl;
     });
     const longSide = Math.max(img.naturalWidth, img.naturalHeight);
@@ -151,7 +167,7 @@ async function fitForCloud(dataUrl, maxSide = 2048) {
 
 function captureDirectorRun() {
     if (!directorState.baseDataUrl || !activeCanvas || activeCanvas.workspaceId !== store.auth.user?.userId) {
-        throw new Error('请先在当前工作区载入画布底图');
+        throw new Error(t("请先在当前工作区载入画布底图", "Load a base image in the current workspace first"));
     }
     return {
         canvas: activeCanvas,
@@ -188,13 +204,13 @@ function applyDirectorResult(ctx, run, item, pipelineMode, prompt = item?.prompt
         });
         directorState.activeVersionIdx = directorState.versions.length - 1;
         if (pipelineMode !== 'agent') {
-            directorState.messages.push({ role: 'ai', text: `精修完成，已生成 v${number}，可用「前后对比」查看。` });
+            directorState.messages.push({ role: 'ai', text: t(`精修完成，已生成 v${number}，可用「前后对比」查看。`, t.format`Retouch complete. Version v${number} is ready to compare.`) });
         }
         store.emit('director');
     }
     if (run.canvas.storyboardSource) {
         ctx.attachDirectorResultToStoryboard(run.canvas.storyboardSource, item).catch(err => {
-            showToast(`精修图已保存到素材库，回传分镜失败：${err?.message || err}`, 'error', 6000);
+            showToast(t(`精修图已保存到素材库，回传分镜失败：${err?.message || err}`, t.format`Retouched image saved to the gallery, but could not send to storyboard: ${err?.message || err}`), 'error', 6000);
         });
     }
 }
@@ -350,7 +366,7 @@ async function renderDirectorOverlayAndMask(baseDataUrl, width, height, annotati
     const img = await new Promise((resolve, reject) => {
         const el = new Image();
         el.onload = () => resolve(el);
-        el.onerror = () => reject(new Error('底图加载失败'));
+        el.onerror = () => reject(new Error(t("底图加载失败", "Failed to load base image")));
         el.src = baseDataUrl;
     });
     const w = width || img.naturalWidth || 1024;
@@ -441,44 +457,44 @@ export function renderDirectorView(root, ctx) {
             <div class="qin-dir-toolbar">
                 <div class="qin-inline-row" style="flex-wrap:wrap;gap:10px;">
                     <div class="qin-seg-ctrl" id="dir_mode_seg">
-                        <button type="button" class="${dirMode === 'agent' ? 'is-active' : ''}" data-dmode="agent">${icon('bot', 13)} AI 伙伴</button>
-                        <button type="button" class="${dirMode === 'classic' ? 'is-active' : ''}" data-dmode="classic">${icon('sliders', 13)} 经典管线</button>
+                        <button type="button" class="${dirMode === 'agent' ? 'is-active' : ''}" data-dmode="agent">${icon('bot', 13)} ${t("AI 伙伴", "AI Partner")}</button>
+                        <button type="button" class="${dirMode === 'classic' ? 'is-active' : ''}" data-dmode="classic">${icon('sliders', 13)} ${t("经典管线", "Classic pipeline")}</button>
                     </div>
                     ${
                         dirMode === 'classic'
-                            ? `<div class="qin-seg-ctrl" id="dir_engine_seg" title="精修引擎：本地 ComfyUI 需要显卡；云端改图使用「连接 → 云端图视中转」里已保存的档案">
-                                <button type="button" class="${cloudRefine ? '' : 'is-active'}" data-engine="comfyui">本地 ComfyUI</button>
-                                <button type="button" class="${cloudRefine ? 'is-active' : ''}" data-engine="cloud">云端改图</button>
+                            ? `<div class="qin-seg-ctrl" id="dir_engine_seg" title="${t("精修引擎：本地 ComfyUI 需要显卡；云端改图使用「连接 → 云端图视中转」里已保存的档案", "Retouch engine: local ComfyUI requires a GPU. Cloud edit uses a saved cloud provider profile in Connections.")}">
+                                <button type="button" class="${cloudRefine ? '' : 'is-active'}" data-engine="comfyui">${t("本地 ComfyUI", "Local ComfyUI")}</button>
+                                <button type="button" class="${cloudRefine ? 'is-active' : ''}" data-engine="cloud">${t("云端改图", "Cloud edit")}</button>
                             </div>
                             ${cloudRefine ? renderCloudRefineToolbar(dcfg, cloudEntries, cloudChoice) : `<div class="qin-seg-ctrl" id="dir_pipeline_seg">
-                                <button type="button" class="${dcfg.pipelineMode === 'h3_fast' ? 'is-active' : ''}" data-pm="h3_fast">H3 6步</button>
+                                <button type="button" class="${dcfg.pipelineMode === 'h3_fast' ? 'is-active' : ''}" data-pm="h3_fast">${t("H3 6步", "H3 6 steps")}</button>
                                 <button type="button" class="${dcfg.pipelineMode === 'h3_to_moss' ? 'is-active' : ''}" data-pm="h3_to_moss">H3→MOSS</button>
-                                <button type="button" class="${dcfg.pipelineMode === 'moss_direct' ? 'is-active' : ''}" data-pm="moss_direct">MOSS 直修</button>
+                                <button type="button" class="${dcfg.pipelineMode === 'moss_direct' ? 'is-active' : ''}" data-pm="moss_direct">${t("MOSS 直修", "MOSS direct")}</button>
                             </div>
-                            <label class="qin-check-mini" title="仅修改圈选区域，圈外像素保持不变">
+                            <label class="qin-check-mini" title="${t("仅修改圈选区域，圈外像素保持不变", "Modify only the selected regions and keep outside pixels unchanged")}">
                                 <input type="checkbox" id="dir_lock_mask" ${dcfg.lockOutsideMask ? 'checked' : ''} />
-                                <span>锁死圈外像素</span>
+                                <span>${t("锁死圈外像素", "Lock outside selection")}</span>
                             </label>
                             ${
                                 dcfg.pipelineMode !== 'h3_fast'
                                     ? `<select class="qin-select" id="dir_lora_preset" style="width:185px;height:30px;">
-                                        ${DIRECTOR_LORA_PRESETS.map(p => `<option value="${p.id}" ${dcfg.loraPreset === p.id ? 'selected' : ''}>${escapeHtml(p.label)}</option>`).join('')}
+                                        ${DIRECTOR_LORA_PRESETS.map(p => `<option value="${p.id}" ${dcfg.loraPreset === p.id ? 'selected' : ''}>${escapeHtml(t(p.label, LORA_LABELS_EN[p.id] || p.label))}</option>`).join('')}
                                     </select>
                                     <div class="qin-inline-row" style="gap:6px;">
-                                        <span class="qin-meta-dim">重绘幅度</span>
+                                        <span class="qin-meta-dim">${t("重绘幅度", "Denoise")}</span>
                                         <input type="number" class="qin-input mono" id="dir_denoise" value="${dcfg.mossDenoise ?? 0.34}" step="0.02" min="0.15" max="0.95" style="width:66px;height:30px;" />
                                     </div>`
                                     : ''
                             }`}`
-                            : `<span class="qin-meta-dim">圈选区域 + 写批注，直接告诉 AI 想怎么改；改图方法由对话区的「技能包」决定，可导入/导出。</span>
-                               <button type="button" class="qin-btn-xs" id="dir_try_cloud" title="没有大显存？切到经典管线，用云端改图档案修图">${icon('cloud', 12)} <span class="qin-dir-try-cloud-q">没有显卡？</span>用云端改图</button>`
+                            : `<span class="qin-meta-dim">${t("圈选区域 + 写批注，直接告诉 AI 想怎么改；改图方法由对话区的「技能包」决定，可导入/导出。", "Select regions and add notes to tell the AI what to edit. Its methods are defined by the skill packs in the chat, which can be imported or exported.")}</span>
+                               <button type="button" class="qin-btn-xs" id="dir_try_cloud" title="${t("没有大显存？切到经典管线，用云端改图档案修图", "Limited VRAM? Switch to the classic pipeline for cloud image editing")}">${icon('cloud', 12)} <span class="qin-dir-try-cloud-q">${t("没有显卡？", "No GPU?")}</span>${t("用云端改图", "Use cloud edit")}</button>`
                     }
                 </div>
                 <div class="qin-inline-row" style="gap:8px;">
                     ${cloudRefine
-                        ? `<span class="qin-badge" title="精修请求发往「连接 → 云端图视中转」里的已保存档案">${icon('cloud', 12)} ${escapeHtml(cloudChoice ? (cloudChoice.profile.name || cloudChoice.profile.model || '云端档案') : '未选择云端档案')}</span>`
-                        : `<span class="qin-badge" title="AI 伙伴操作的 ComfyUI">${icon('plug', 12)} ${escapeHtml((dirMode === 'agent' ? store.getAgentComfyUrl() : effectiveDirUrl).replace(/^https?:\/\//, ''))}</span>`}
-                    <button type="button" class="qin-btn-xs" id="dir_goto_settings">${icon('sliders', 12)} 设置</button>
+                        ? `<span class="qin-badge" title="${t("精修请求发往「连接 → 云端图视中转」里的已保存档案", "Retouch requests use a saved cloud provider profile from Connections")}">${icon('cloud', 12)} ${escapeHtml(cloudChoice ? (cloudChoice.profile.name || cloudChoice.profile.model || t("云端档案", "Cloud profile")) : t("未选择云端档案", "No cloud profile selected"))}</span>`
+                        : `<span class="qin-badge" title="${t("AI 伙伴操作的 ComfyUI", "ComfyUI endpoint used by AI Partner")}">${icon('plug', 12)} ${escapeHtml((dirMode === 'agent' ? store.getAgentComfyUrl() : effectiveDirUrl).replace(/^https?:\/\//, ''))}</span>`}
+                    <button type="button" class="qin-btn-xs" id="dir_goto_settings">${icon('sliders', 12)} ${t("设置", "Settings")}</button>
                 </div>
             </div>
 
@@ -486,10 +502,10 @@ export function renderDirectorView(root, ctx) {
                 runningDir
                     ? `<div class="qin-live-progress" data-live-task="${escapeHtml(runningDir.id)}" style="margin:0;">
                         <div class="qin-live-progress-top">
-                            <span>${icon('zap', 14)} <span data-live-stage>${escapeHtml(runningDir.stageText)}</span></span>
+                            <span>${icon('zap', 14)} <span data-live-stage>${escapeHtml(formatQueueStageText(runningDir))}</span></span>
                             <div class="qin-btn-group">
                                 <strong class="mono" data-live-percent>${runningDir.progress}%</strong>
-                                <button type="button" class="qin-btn-xs is-danger" id="dir_stop_job">${icon('square', 11)} 停止</button>
+                                <button type="button" class="qin-btn-xs is-danger" id="dir_stop_job">${icon('square', 11)} ${t("停止", "Stop")}</button>
                             </div>
                         </div>
                         <div class="qin-progress-track"><div class="qin-progress-fill" style="width:${Math.max(4, runningDir.progress)}%"></div></div>
@@ -502,31 +518,31 @@ export function renderDirectorView(root, ctx) {
                 <!-- 左栏：底图与多参考图栈 (<Picture 1..N>) -->
                 <aside class="qin-dir-col">
                     <div class="qin-dir-col-head">
-                        <span>素材与参考图栈</span>
-                        <button type="button" class="qin-btn-xs" id="dir_upload_base_btn">${icon('upload', 12)} 换底图</button>
+                        <span>${t("素材与参考图栈", "Assets and references")}</span>
+                        <button type="button" class="qin-btn-xs" id="dir_upload_base_btn">${icon('upload', 12)} ${t("换底图", "Change base")}</button>
                         <input type="file" id="dir_base_file" accept="image/*" hidden />
                     </div>
                     <div class="qin-dir-col-body">
                         <div class="qin-field">
-                            <span>底图 &lt;Picture 1&gt;（永远传无涂鸦原图）</span>
+                            <span>${t("底图 &lt;Picture 1&gt;（永远传无涂鸦原图）", "Base &lt;Picture 1&gt; (always the clean original)")}</span>
                             ${
                                 directorState.baseDataUrl
                                     ? `<div class="qin-dir-asset-card">
                                         <img src="${escapeHtml(directorState.baseDataUrl)}" alt="base" />
                                         <div class="qin-dir-asset-info">
-                                            <strong style="font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(directorState.baseLabel || '当前底图')}</strong>
+                                            <strong style="font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(directorState.baseLabel || t("当前底图", "Current base image"))}</strong>
                                             <span class="qin-meta-dim mono">${directorState.baseWidth} × ${directorState.baseHeight}</span>
                                         </div>
                                     </div>`
-                                    : `<div class="qin-empty-mini">拖入图片或从下方图库选取底图</div>`
+                                    : `<div class="qin-empty-mini">${t("拖入图片或从下方图库选取底图", "Drop an image or select a base image below")}</div>`
                             }
                         </div>
 
                         <div class="qin-divider" style="margin:4px 0;"></div>
 
                         <div class="qin-field-bar">
-                            <span>参考图 &lt;Picture 2..N&gt;</span>
-                            <button type="button" class="qin-btn-xs" id="dir_add_ref_btn">${icon('plus', 12)} 添加</button>
+                            <span>${t("参考图 &lt;Picture 2..N&gt;", "References &lt;Picture 2..N&gt;")}</span>
+                            <button type="button" class="qin-btn-xs" id="dir_add_ref_btn">${icon('plus', 12)} ${t("添加", "Add")}</button>
                             <input type="file" id="dir_ref_file" accept="image/*" multiple hidden />
                         </div>
 
@@ -542,24 +558,24 @@ export function renderDirectorView(root, ctx) {
                                                 <span class="qin-badge is-accent">@图${idx + 2}</span>
                                                 <button type="button" class="qin-btn-xs is-danger" data-dref-del="${idx}" style="height:20px;padding:0 5px;">${icon('x', 11)}</button>
                                             </div>
-                                            <input type="text" class="qin-input" data-dref-note="${idx}" value="${escapeHtml(r.note || '')}" placeholder="用途（如：服装/背景）" style="height:26px;font-size:11.5px;" />
+                                            <input type="text" class="qin-input" data-dref-note="${idx}" value="${escapeHtml(r.note || '')}" placeholder="${t("用途（如：服装/背景）", "Purpose (e.g. outfit or background)")}" style="height:26px;font-size:11.5px;" />
                                         </div>
                                     </div>
                                 `,
                                       )
                                       .join('')
-                                : `<div class="qin-meta-dim">可添加多张参考图，批注里写 <code>@图2</code> 会自动映射为 <code>&lt;Picture&nbsp;2&gt;</code>。</div>`
+                                : `<div class="qin-meta-dim">${t("可添加多张参考图，批注里写", "Add multiple reference images. Writing")} <code>@图2</code> ${t("会自动映射为", "in a note maps it to")} <code>&lt;Picture&nbsp;2&gt;</code>${t("。", ".")}</div>`
                         }
 
                         ${
                             galleryImages.length > 0
                                 ? `<div class="qin-divider" style="margin:4px 0;"></div>
-                                   <div class="qin-field-bar"><span>从资产库快选底图</span></div>
+                                   <div class="qin-field-bar"><span>${t("从资产库快选底图", "Choose base from gallery")}</span></div>
                                    <div class="qin-mini-strip" style="flex-wrap:wrap;" id="dir_gal_pick">
                                         ${galleryImages
                                             .map(
                                                 g => `
-                                            <button type="button" class="qin-film-item is-sm" data-dir-pick-base="${escapeHtml(g.id)}" title="设为底图">
+                                            <button type="button" class="qin-film-item is-sm" data-dir-pick-base="${escapeHtml(g.id)}" title="${t("设为底图", "Set as base image")}">
                                                 <img src="${escapeHtml(g.url)}" loading="lazy" alt="pick" />
                                             </button>
                                         `,
@@ -582,12 +598,12 @@ export function renderDirectorView(root, ctx) {
                                 </div>`
                                 : `<div class="qin-stage-empty">
                                     <div class="qin-stage-empty-orb">${icon('crosshair', 20)}</div>
-                                    <h3>放一张底图进来</h3>
+                                    <h3>${t("放一张底图进来", "Add a base image")}</h3>
                                     <p>${matchMedia('(pointer: coarse)').matches
-                                        ? '点下面的按钮从相册选一张，或在素材栈里从资产库挑一张，然后圈出要改的区域。'
-                                        : '拖入图片、Ctrl+V 粘贴截图，或在素材栈里从资产库挑一张，然后框选要改的区域。'}</p>
+                                        ? t("点下面的按钮从相册选一张，或在素材栈里从资产库挑一张，然后圈出要改的区域。", "Choose an image from your album using the button below, or select one from the gallery. Then mark the regions to edit.")
+                                        : t("拖入图片、Ctrl+V 粘贴截图，或在素材栈里从资产库挑一张，然后框选要改的区域。", "Drop an image, paste with Ctrl+V, or select one from the gallery. Then mark the regions to edit.")}</p>
                                     <div class="qin-btn-group" style="margin-top:14px;">
-                                        <button type="button" class="qin-btn qin-btn-primary" id="dir_empty_upload">${icon('upload', 14)} 选择本地底图</button>
+                                        <button type="button" class="qin-btn qin-btn-primary" id="dir_empty_upload">${icon('upload', 14)} ${t("选择本地底图", "Choose local image")}</button>
                                     </div>
                                 </div>`
                         }
@@ -596,27 +612,27 @@ export function renderDirectorView(root, ctx) {
                     <!-- 悬浮感精细线性工具坞 -->
                     <div class="qin-dir-dock">
                         <div class="qin-tool-group" id="dir_tool_group">
-                            <button type="button" class="qin-tool-btn ${directorState.tool === 'select' ? 'is-active' : ''}" data-tool="select">${icon('pointer', 14)} 选择</button>
-                            <button type="button" class="qin-tool-btn ${directorState.tool === 'pin' ? 'is-active' : ''}" data-tool="pin">${icon('pin', 14)} 图钉</button>
-                            <button type="button" class="qin-tool-btn ${directorState.tool === 'box' ? 'is-active' : ''}" data-tool="box">${icon('boxSelect', 14)} 框选</button>
-                            <button type="button" class="qin-tool-btn ${directorState.tool === 'lasso' ? 'is-active' : ''}" data-tool="lasso">${icon('lasso', 14)} 套索</button>
-                            <button type="button" class="qin-tool-btn ${directorState.tool === 'brush' ? 'is-active' : ''}" data-tool="brush">${icon('brush', 14)} 画笔</button>
+                            <button type="button" class="qin-tool-btn ${directorState.tool === 'select' ? 'is-active' : ''}" data-tool="select">${icon('pointer', 14)} ${t("选择", "Select")}</button>
+                            <button type="button" class="qin-tool-btn ${directorState.tool === 'pin' ? 'is-active' : ''}" data-tool="pin">${icon('pin', 14)} ${t("图钉", "Pin")}</button>
+                            <button type="button" class="qin-tool-btn ${directorState.tool === 'box' ? 'is-active' : ''}" data-tool="box">${icon('boxSelect', 14)} ${t("框选", "Rectangle")}</button>
+                            <button type="button" class="qin-tool-btn ${directorState.tool === 'lasso' ? 'is-active' : ''}" data-tool="lasso">${icon('lasso', 14)} ${t("套索", "Lasso")}</button>
+                            <button type="button" class="qin-tool-btn ${directorState.tool === 'brush' ? 'is-active' : ''}" data-tool="brush">${icon('brush', 14)} ${t("画笔", "Brush")}</button>
                         </div>
 
                         <div class="qin-btn-group">
-                            <button type="button" class="qin-btn-xs" id="dir_undo_btn" ${directorState.annotations.length ? '' : 'disabled'}>${icon('undo', 13)} 撤销</button>
-                            <button type="button" class="qin-btn-xs" id="dir_clear_ann_btn" ${directorState.annotations.length ? '' : 'disabled'}>${icon('trash', 13)} 清空圈选</button>
+                            <button type="button" class="qin-btn-xs" id="dir_undo_btn" ${directorState.annotations.length ? '' : 'disabled'}>${icon('undo', 13)} ${t("撤销", "Undo")}</button>
+                            <button type="button" class="qin-btn-xs" id="dir_clear_ann_btn" ${directorState.annotations.length ? '' : 'disabled'}>${icon('trash', 13)} ${t("清空圈选", "Clear regions")}</button>
                             ${
                                 directorState.versions.length >= 2
-                                    ? `<button type="button" class="qin-btn-xs qin-btn-accent" id="dir_compare_btn">${icon('compare', 13)} 前后对比</button>`
+                                    ? `<button type="button" class="qin-btn-xs qin-btn-accent" id="dir_compare_btn">${icon('compare', 13)} ${t("前后对比", "Compare")}</button>`
                                     : ''
                             }
                             ${
                                 activeVer && directorState.activeVersionIdx > 0
-                                    ? `<button type="button" class="qin-btn-xs" id="dir_set_as_base">${icon('layers', 13)} 设为新一轮底图</button>`
+                                    ? `<button type="button" class="qin-btn-xs" id="dir_set_as_base">${icon('layers', 13)} ${t("设为新一轮底图", "Use as new base")}</button>`
                                     : ''
                             }
-                            ${activeVer ? `<button type="button" class="qin-btn-xs" id="dir_send_video">${icon('film', 13)} 用当前版本做首帧</button>` : ''}
+                            ${activeVer ? `<button type="button" class="qin-btn-xs" id="dir_send_video">${icon('film', 13)} ${t("用当前版本做首帧", "Use version as first frame")}</button>` : ''}
                         </div>
                     </div>
 
@@ -628,10 +644,10 @@ export function renderDirectorView(root, ctx) {
                                     .map(
                                         (v, idx) => `
                                     <button type="button" class="qin-ver-card ${idx === directorState.activeVersionIdx ? 'is-active' : ''}" data-ver-idx="${idx}">
-                                        <img src="${escapeHtml(v.dataUrl || v.url)}" alt="${escapeHtml(v.label)}" />
+                                        <img src="${escapeHtml(v.dataUrl || v.url)}" alt="${escapeHtml(versionDisplayLabel(v))}" />
                                         <div class="qin-ver-meta">
-                                            <strong>${escapeHtml(v.label)}</strong>
-                                            <span>${v.pipelineMode === 'source' ? '初始底图' : v.pipelineMode === 'cloud_edit' ? '云端改图' : escapeHtml(v.pipelineMode)}</span>
+                                            <strong>${escapeHtml(versionDisplayLabel(v))}</strong>
+                                            <span>${v.pipelineMode === 'source' ? t("初始底图", "Initial base image") : v.pipelineMode === 'cloud_edit' ? t("云端改图", "Cloud edit") : escapeHtml(v.pipelineMode)}</span>
                                         </div>
                                     </button>
                                 `,
@@ -645,10 +661,10 @@ export function renderDirectorView(root, ctx) {
 ${dirMode === 'agent' ? renderAgentRightColumn(anchors) : `                <!-- 右栏：批注清单、指令编译与导演审片 -->
                 <aside class="qin-dir-col">
                     <div class="qin-dir-col-head">
-                        <span>局部批注与改图指令 (${directorState.annotations.length})</span>
-                        ${cloudRefine ? '' : `<label class="qin-check-mini" title="开启后先调用配置的 Gemini / OpenAI 视觉模型看图审意并编译英文指令">
+                        <span>${t(`局部批注与改图指令 (${directorState.annotations.length})`, t.format`Region notes and edit instructions (${directorState.annotations.length})`)}</span>
+                        ${cloudRefine ? '' : `<label class="qin-check-mini" title="${t("开启后先调用配置的 Gemini / OpenAI 视觉模型看图审意并编译英文指令", "Use the configured Gemini or OpenAI vision model to review and compile English instructions")}">
                             <input type="checkbox" id="dir_use_vision_api" ${dcfg.useVisionApi ? 'checked' : ''} />
-                            <span>AI 视觉审片</span>
+                            <span>${t("AI 视觉审片", "AI vision review")}</span>
                         </label>`}
                     </div>
 
@@ -664,12 +680,12 @@ ${dirMode === 'agent' ? renderAgentRightColumn(anchors) : `                <!-- 
                                                 <div class="qin-ann-head">
                                                     <div class="qin-inline-row" style="gap:6px;">
                                                         <span class="qin-ann-dot" style="background:${escapeHtml(a.color)};">${a.index}</span>
-                                                        <strong>${anc ? escapeHtml(anc.regionLabelZh) : a.kind}</strong>
+                                                        <strong>${anc ? escapeHtml(t(anc.regionLabelZh, anc.regionLabelEn)) : a.kind}</strong>
                                                         ${anc ? `<span class="qin-meta-dim mono">${anc.areaPct}%</span>` : ''}
                                                     </div>
                                                     <button type="button" class="qin-btn-xs is-danger" data-ann-del="${escapeHtml(a.id)}" style="height:22px;padding:0 6px;">${icon('x', 11)}</button>
                                                 </div>
-                                                <input type="text" class="qin-input" data-ann-comment="${escapeHtml(a.id)}" value="${escapeHtml(a.comment || '')}" placeholder="写下这处怎么改（支持 @图2）..." style="height:30px;font-size:12px;" />
+                                                <input type="text" class="qin-input" data-ann-comment="${escapeHtml(a.id)}" value="${escapeHtml(a.comment || '')}" placeholder="${t("写下这处怎么改（支持 @图2）...", "Describe what to edit here (supports @图2)...")}" style="height:30px;font-size:12px;" />
                                                 ${
                                                     directorState.references.length > 0
                                                         ? `<div class="qin-btn-group">
@@ -686,13 +702,13 @@ ${dirMode === 'agent' ? renderAgentRightColumn(anchors) : `                <!-- 
                                           `;
                                       })
                                       .join('')
-                                : `<div class="qin-empty-mini">在画布上用「图钉 / 框选 / 套索 / 画笔」圈出局部，或直接在下方输入全图修改指令。</div>`
+                                : `<div class="qin-empty-mini">${t("在画布上用「图钉 / 框选 / 套索 / 画笔」圈出局部，或直接在下方输入全图修改指令。", "Select regions on the canvas using Pin, Rectangle, Lasso, or Brush. You can also enter instructions for the entire image below.")}</div>`
                         }
 
                         <!-- 全局补充指令 -->
                         <div class="qin-field">
                             <div class="qin-field-bar">
-                                <span>整体补充意图（可点击 @图N 引用参考图）</span>
+                                <span>${t("整体补充意图（可点击 @图N 引用参考图）", "Additional instructions (click @图N to reference images)")}</span>
                                 ${
                                     directorState.references.length > 0
                                         ? `<div class="qin-btn-group">
@@ -706,14 +722,14 @@ ${dirMode === 'agent' ? renderAgentRightColumn(anchors) : `                <!-- 
                                         : ''
                                 }
                             </div>
-                            <textarea id="dir_global_note" class="qin-textarea" rows="3" placeholder="例如：把整体光影改成黄昏逆光，保持人物五官不变，手势改成自然托腮...">${escapeHtml(directorState.globalNote)}</textarea>
+                            <textarea id="dir_global_note" class="qin-textarea" rows="3" placeholder="${t("例如：把整体光影改成黄昏逆光，保持人物五官不变，手势改成自然托腮...", "For example: use sunset backlighting, preserve the face, and adjust the gesture to naturally rest the chin on a hand...")}">${escapeHtml(directorState.globalNote)}</textarea>
                         </div>
 
                         <!-- 编译后英文 Prompt 预览/微调 -->
                         <details class="qin-preview-collapse" style="margin-top:0;">
                             <summary>
-                                <span>${cloudRefine ? '云端改图指令预览（中文，可手改微调）' : '英文执行指令预览（可手改微调）'}</span>
-                                <button type="button" class="qin-btn-xs" id="dir_reset_compiled">自动重编</button>
+                                <span>${cloudRefine ? t("云端改图指令预览（中文，可手改微调）", "Cloud edit instructions (Chinese, editable)") : t("英文执行指令预览（可手改微调）", "English execution instructions (editable)")}</span>
+                                <button type="button" class="qin-btn-xs" id="dir_reset_compiled">${t("自动重编", "Recompile")}</button>
                             </summary>
                             <textarea id="dir_compiled_prompt" class="qin-textarea mono" rows="4" style="margin-top:8px;font-size:11.5px;">${escapeHtml(directorState.manualCompiledPrompt || compiledPreview)}</textarea>
                         </details>
@@ -735,7 +751,7 @@ ${dirMode === 'agent' ? renderAgentRightColumn(anchors) : `                <!-- 
                         <div style="margin-top:auto;padding-top:6px;display:flex;flex-direction:column;gap:8px;">
                             <button type="button" class="qin-btn qin-btn-primary qin-btn-lg ${directorState.compilingVision ? 'is-thinking' : ''}" id="dir_run_btn" ${!directorState.baseDataUrl || directorState.compilingVision || cloudBlocked ? 'disabled' : ''} ${directorState.compilingVision ? 'aria-busy="true"' : ''}>
                                 ${icon('send', 15)}
-                                <span class="${directorState.compilingVision ? 'qin-shimmer-text' : ''}">${directorState.compilingVision ? 'AI 正在看图审意...' : cloudRefine ? (cloudBlocked ? '请先选择可用的云端改图档案' : '提交云端改图') : dcfg.useVisionApi ? 'AI 看图编译并执行精修' : '编译指令并立即执行精修'}</span>
+                                <span class="${directorState.compilingVision ? 'qin-shimmer-text' : ''}">${directorState.compilingVision ? t("AI 正在看图审意...", "AI is reviewing the image...") : cloudRefine ? (cloudBlocked ? t("请先选择可用的云端改图档案", "Choose an available cloud edit profile first") : t("提交云端改图", "Submit cloud edit")) : dcfg.useVisionApi ? t("AI 看图编译并执行精修", "Review, compile, and retouch with AI") : t("编译指令并立即执行精修", "Compile instructions and retouch")}</span>
                             </button>
                         </div>
                     </div>
@@ -811,9 +827,9 @@ ${dirMode === 'agent' ? renderAgentRightColumn(anchors) : `                <!-- 
             const url = await readFileAsDataUrl(file);
             await loadImageIntoDirectorBase(url, file.name);
             store.emit('director');
-            showToast(`已载入底图：${file.name}`, 'success');
+            showToast(t(`已载入底图：${file.name}`, t.format`Loaded base image: ${file.name}`), 'success');
         } catch (err) {
-            showToast(err?.message || '底图载入失败', 'error');
+            showToast(err?.message || t("底图载入失败", "Failed to load base image"), 'error');
         }
     };
 
@@ -866,7 +882,7 @@ ${dirMode === 'agent' ? renderAgentRightColumn(anchors) : `                <!-- 
         if (!item) return;
         await loadImageIntoDirectorBase(item.url, item.filename || '图库作品', { width: item.width, height: item.height, seed: item.seed, itemId: item.id });
         store.emit('director');
-        showToast('已把素材库作品设为底图', 'success');
+        showToast(t("已把素材库作品设为底图", "Set gallery work as the base image"), 'success');
     });
 
     // 工具切换、撤销、清空、版本切换与前后对比
@@ -894,9 +910,9 @@ ${dirMode === 'agent' ? renderAgentRightColumn(anchors) : `                <!-- 
         const cur = directorState.versions[directorState.activeVersionIdx];
         if (!v0 || !cur || v0 === cur) {
             const last = directorState.versions[directorState.versions.length - 1];
-            openCompareModal({ url: v0.dataUrl || v0.url, modelLabel: v0.label, seed: v0.seed }, { url: last.dataUrl || last.url, modelLabel: last.label, seed: last.seed });
+            openCompareModal({ url: v0.dataUrl || v0.url, modelLabel: versionDisplayLabel(v0), seed: v0.seed }, { url: last.dataUrl || last.url, modelLabel: versionDisplayLabel(last), seed: last.seed });
         } else {
-            openCompareModal({ url: v0.dataUrl || v0.url, modelLabel: v0.label, seed: v0.seed }, { url: cur.dataUrl || cur.url, modelLabel: cur.label, seed: cur.seed });
+            openCompareModal({ url: v0.dataUrl || v0.url, modelLabel: versionDisplayLabel(v0), seed: v0.seed }, { url: cur.dataUrl || cur.url, modelLabel: versionDisplayLabel(cur), seed: cur.seed });
         }
     });
 
@@ -909,7 +925,7 @@ ${dirMode === 'agent' ? renderAgentRightColumn(anchors) : `                <!-- 
         directorState.annotations = [];
         directorState.selectedAnnId = null;
         store.emit('director');
-        showToast(`已将 ${activeVer.label} 设为新一轮干净底图，可继续圈选精修！`, 'success');
+        showToast(t(`已将 ${activeVer.label} 设为新一轮干净底图，可继续圈选精修！`, t.format`Set ${versionDisplayLabel(activeVer)} as the new clean base. Select regions to continue retouching.`), 'success');
     });
 
     root.querySelector('#dir_send_video')?.addEventListener('click', async () => {
@@ -999,8 +1015,8 @@ ${dirMode === 'agent' ? renderAgentRightColumn(anchors) : `                <!-- 
             // 云端改图：不依赖本地 ComfyUI / 视觉审片，用已保存的云端档案直接带图改
             if (isCloudRefine(vision)) {
                 const choice = resolveCloudEditProfile(store.config, vision.cloudEditProfileId);
-                if (!choice) throw new Error('还没有可用于改图的云端档案，请先到「连接 → 云端图视中转」添加。');
-                if (choice.problem) throw new Error(`云端改图档案暂不可用：${choice.problem}`);
+                if (!choice) throw new Error(t("还没有可用于改图的云端档案，请先到「连接 → 云端图视中转」添加。", "No cloud edit profile is available. Add one under Connections → Cloud providers."));
+                if (choice.problem) throw new Error(t(`云端改图档案暂不可用：${choice.problem}`, t.format`Cloud edit profile is unavailable: ${choice.problem}`));
                 const { overlayDataUrl: cloudOverlay } = await renderDirectorOverlayAndMask(
                     run.baseDataUrl, run.baseWidth, run.baseHeight, run.annotations,
                 );
@@ -1023,8 +1039,8 @@ ${dirMode === 'agent' ? renderAgentRightColumn(anchors) : `                <!-- 
                 });
                 if (run.canvas.workspaceId !== store.auth.user?.userId) return;
                 if (activeCanvas === run.canvas) {
-                    const droppedNote = plan.dropped.length ? `（该档案最多带 ${choice.capability.maxImages} 张图，@图${plan.dropped.join('、@图')} 本次未发送）` : '';
-                    directorState.messages.push({ role: 'ai', text: `已把 ${run.annotations.length} 处圈选编译为云端改图指令，正提交到「${choice.profile.name || choice.profile.model}」${droppedNote}...` });
+                    const droppedNote = plan.dropped.length ? t(`（该档案最多带 ${choice.capability.maxImages} 张图，@图${plan.dropped.join('、@图')} 本次未发送）`, t.format` (Profile supports up to ${choice.capability.maxImages} images. @图${plan.dropped.join(', @图')} omitted)`) : '';
+                    directorState.messages.push({ role: 'ai', text: t(`已把 ${run.annotations.length} 处圈选编译为云端改图指令，正提交到「${choice.profile.name || choice.profile.model}」${droppedNote}...`, t.format`Compiled ${run.annotations.length} regions into cloud edit instructions. Submitting to ${choice.profile.name || choice.profile.model}${droppedNote}...`) });
                 }
                 queueEngine.enqueueDirectorEdit({
                     engine: 'cloud_api',
@@ -1038,7 +1054,7 @@ ${dirMode === 'agent' ? renderAgentRightColumn(anchors) : `                <!-- 
                     baseHeight: run.baseHeight,
                     onComplete: item => {
                         applyDirectorResult(ctx, run, item, 'cloud_edit', plan.prompt);
-                        if (activeCanvas === run.canvas) showToast('云端改图完成，已保存到素材库', 'success');
+                        if (activeCanvas === run.canvas) showToast(t("云端改图完成，已保存到素材库", "Cloud edit completed and saved to the gallery"), 'success');
                     },
                 });
                 store.emit('director');
@@ -1081,11 +1097,11 @@ ${dirMode === 'agent' ? renderAgentRightColumn(anchors) : `                <!-- 
                     });
                     if (run.canvas.workspaceId !== store.auth.user?.userId) return;
                     const r = visRes.result;
-                    if (activeCanvas === run.canvas) directorState.messages.push({ role: 'ai', text: r.directorReply || '已审片编译完成！' });
+                    if (activeCanvas === run.canvas) directorState.messages.push({ role: 'ai', text: r.directorReply || t("已审片编译完成！", "Image review and compilation complete!") });
                     if (!r.shouldRunEdit) {
                         directorState.compilingVision = false;
                         store.emit('director');
-                        showToast('AI 已给出审片回复（这次没有出图）', 'info');
+                        showToast(t("AI 已给出审片回复（这次没有出图）", "AI responded to the image review (no image generated this time)"), 'info');
                         return;
                     }
                     if (r.compiledPrompt) finalPrompt = r.compiledPrompt;
@@ -1096,7 +1112,7 @@ ${dirMode === 'agent' ? renderAgentRightColumn(anchors) : `                <!-- 
             } else if (activeCanvas === run.canvas) {
                 directorState.messages.push({
                     role: 'ai',
-                    text: `已完成空间几何直编译（${run.annotations.length} 处坐标锚点），正按「${vision.pipelineMode}」管线提交精修端 ComfyUI...`,
+                    text: t(`已完成空间几何直编译（${run.annotations.length} 处坐标锚点），正按「${vision.pipelineMode}」管线提交精修端 ComfyUI...`, t.format`Compiled ${run.annotations.length} spatial anchors. Submitting to ComfyUI using the ${vision.pipelineMode} pipeline...`),
                 });
             }
 
@@ -1115,15 +1131,15 @@ ${dirMode === 'agent' ? renderAgentRightColumn(anchors) : `                <!-- 
                 maskDataUrl,
                 onComplete: item => {
                     applyDirectorResult(ctx, run, item, vision.pipelineMode, finalPrompt);
-                    if (activeCanvas === run.canvas) showToast('局部精修完成，已保存到素材库', 'success');
+                    if (activeCanvas === run.canvas) showToast(t("局部精修完成，已保存到素材库", "Retouch completed and saved to the gallery"), 'success');
                 },
             });
             store.emit('director');
         } catch (err) {
             directorState.compilingVision = false;
-            directorState.messages.push({ role: 'ai', text: `执行受阻：${err?.message || err}` });
+            directorState.messages.push({ role: 'ai', text: t(`执行受阻：${err?.message || err}`, t.format`Execution blocked: ${err?.message || err}`) });
             store.emit('director');
-            showToast(err?.message || '精修任务提交失败', 'error', 5000);
+            showToast(err?.message || t("精修任务提交失败", "Failed to submit retouch task"), 'error', 5000);
         }
     });
 }
@@ -1148,7 +1164,7 @@ async function downscaleDataUrl(dataUrl, maxSide = 1280, quality = 0.85) {
     const img = await new Promise((resolve, reject) => {
         const el = new Image();
         el.onload = () => resolve(el);
-        el.onerror = () => reject(new Error('图片解码失败'));
+        el.onerror = () => reject(new Error(t("图片解码失败", "Image decoding failed")));
         el.src = dataUrl;
     });
     const scale = Math.min(1, maxSide / Math.max(img.naturalWidth, img.naturalHeight));
@@ -1164,9 +1180,9 @@ function getDirectorAgentChat(ctx) {
     dirAgentChat = createAgentChat({
         kind: 'edit',
         containerId: 'dir_agent_chat',
-        placeholder: '描述想怎么改（可引用 #1 #2 圈选编号、@图2 参考图）… Enter 发送',
-        emptyText: '载入底图，圈出要改的地方并写批注，然后在这里说「开始改」。我会按启用的技能挑工作流、上传素材到 ComfyUI、出图并自查结果。',
-        quickPrompts: ['按圈选批注开始精修', '先帮我分析这张图适合怎么改', '上一张效果不够好，再自然一点'],
+        get placeholder() { return t("描述想怎么改（可引用 #1 #2 圈选编号、@图2 参考图）… Enter 发送", "Describe your edits (reference #1, #2 or @图2)… Enter to send"); },
+        get emptyText() { return t("载入底图，圈出要改的地方并写批注，然后在这里说「开始改」。我会按启用的技能挑工作流、上传素材到 ComfyUI、出图并自查结果。", "Load a base image, select regions and write notes. Tell me to start editing here. I will choose a workflow using the enabled skills, upload assets to ComfyUI, generate and review the result."); },
+        get quickPrompts() { return [t("按圈选批注开始精修", "Retouch based on the region notes"), t("先帮我分析这张图适合怎么改", "Suggest improvements to this image first"), t("上一张效果不够好，再自然一点", "Make the previous result more natural")]; },
         capture: captureDirectorRun,
         prepare: async (session, _text, run) => {
             const { overlayDataUrl, maskDataUrl } = await renderDirectorOverlayAndMask(
@@ -1180,7 +1196,7 @@ function getDirectorAgentChat(ctx) {
             const atts = session.attachments || [];
             const findLast = kind => [...atts].reverse().find(a => a.kind === kind);
             const upload = async payload => {
-                if (run.canvas.workspaceId !== store.auth.user?.userId) throw new Error('工作区已切换，请重新提交');
+                if (run.canvas.workspaceId !== store.auth.user?.userId) throw new Error(t("工作区已切换，请重新提交", "Workspace changed. Submit again."));
                 const result = await studioApi.agentUploadAttachment(session.id, payload);
                 return result.attachment;
             };
@@ -1188,7 +1204,7 @@ function getDirectorAgentChat(ctx) {
             let maskAtt = maskDataUrl ? findLast('mask') : null;
             let refAtts = refs.map((_, i) => [...atts].reverse().find(a => a.kind === `ref${i + 2}`));
             if (sig !== lastUploadedSig || !baseAtt || refAtts.some(x => !x) || (maskDataUrl && !maskAtt)) {
-                dirAgentChat.status = '上传底图与素材到本地会话...';
+                dirAgentChat.status = t("上传底图与素材到本地会话...", "Uploading base image and assets to the local session...");
                 dirAgentChat.render();
                 const up = (dataUrl, kind, label, forVision, visionDataUrl) => upload({
                     dataUrl,
@@ -1250,12 +1266,12 @@ function renderAgentRightColumn(anchors) {
                   const anc = anchors.find(x => x.index === a.index);
                   return `<div class="qin-ann-mini ${directorState.selectedAnnId === a.id ? 'is-selected' : ''}" data-ann-id="${escapeHtml(a.id)}">
                         <span class="qin-ann-dot" style="background:${escapeHtml(a.color)};">${a.index}</span>
-                        <input type="text" class="qin-input" data-ann-comment="${escapeHtml(a.id)}" value="${escapeHtml(a.comment || '')}" placeholder="${anc ? escapeHtml(anc.regionLabelZh) : ''}：这里改成…" />
-                        <button type="button" class="qin-icon-btn is-sm" data-ann-del="${escapeHtml(a.id)}" title="删除圈选">${icon('x', 11)}</button>
+                        <input type="text" class="qin-input" data-ann-comment="${escapeHtml(a.id)}" value="${escapeHtml(a.comment || '')}" placeholder="${anc ? escapeHtml(t(anc.regionLabelZh, anc.regionLabelEn)) : ''}${t("：这里改成…", ": Change this to…")}" />
+                        <button type="button" class="qin-icon-btn is-sm" data-ann-del="${escapeHtml(a.id)}" title="${t("删除圈选", "Delete region")}">${icon('x', 11)}</button>
                     </div>`;
               })
               .join('')
-        : `<div class="qin-meta-dim" style="font-size:11.5px;">可选：用工具坞圈选区域并写批注，AI 会结合编号与位置理解；不圈选则按全图处理。</div>`;
+        : `<div class="qin-meta-dim" style="font-size:11.5px;">${t("可选：用工具坞圈选区域并写批注，AI 会结合编号与位置理解；不圈选则按全图处理。", "Optional: select regions with the toolbar and write notes. The AI uses their numbers and locations. With no selections, it edits the whole image.")}</div>`;
     return `
         <aside class="qin-dir-col qin-dir-agent-col">
             <div class="qin-dir-ann-strip">${annHtml}</div>

@@ -177,6 +177,11 @@ export const studioApi = {
     saveRpChat(charId, chat, workspaceId) {
         return requestJson(`/api/studio/rp/characters/${encodeURIComponent(charId)}/chats`, { method: 'POST', body: JSON.stringify(chat), workspaceId });
     },
+    branchRpChat(charId, chatId, messageId, title, workspaceId) {
+        return requestJson(`/api/studio/rp/characters/${encodeURIComponent(charId)}/chats/${encodeURIComponent(chatId)}/branch`, {
+            method: 'POST', body: JSON.stringify({ messageId, title }), workspaceId,
+        });
+    },
     setRpMediaError({ characterId, chatId, workspaceId, messageId, cardKey }, failure, finishedAt, { completedRemoteTaskId, completedRemoteTaskKind } = {}) {
         return requestJson(`/api/studio/rp/characters/${encodeURIComponent(characterId)}/chats/${encodeURIComponent(chatId)}/media-error`, {
             method: 'POST', workspaceId, body: JSON.stringify({ messageId, cardKey, failure, finishedAt, completedRemoteTaskId, completedRemoteTaskKind }),

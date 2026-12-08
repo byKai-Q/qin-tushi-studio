@@ -6,8 +6,9 @@
 import { RESOLUTION_PRESETS, snapToMultipleOf64 } from '../core/workflow-analyzer.js';
 import { CUSTOM_MEDIA_PROTOCOL, cloudReferenceSettings, mediaDimensionsLabel, parseCloudMediaUrls } from '../core/cloud-media-inputs.js';
 import { computeAspectRatioString } from '../core/cloud-presets.js';
+import { t } from '../i18n.js';
 import { store } from '../state.js';
-import { queueEngine, buildPreviewPrompts } from '../queue-engine.js';
+import { queueEngine, buildPreviewPrompts, formatQueueStageText } from '../queue-engine.js';
 import { escapeHtml, copyTextToClipboard, formatGenerationDuration, readFileAsDataUrl } from '../canvas-utils.js';
 import { icon } from '../icons.js';
 import { showToast, openLightbox, openCompareModal, renderStageSkeleton, stageAspect } from '../ui-kit.js';
@@ -25,20 +26,20 @@ function splitReferenceUrlText(text) {
 }
 
 function referenceUrlSummary(count, inherits, limit) {
-    return `${count} / ${limit} 张 · ${inherits ? '档案默认' : count ? '本批覆盖' : '本批不使用参考图'}`;
+    return `${count} / ${limit} ${t("张", "images")} · ${inherits ? t("档案默认", "Profile default") : count ? t("本批覆盖", "Batch override") : t("本批不使用参考图", "No references for this batch")}`;
 }
 
 function renderReferenceUrls(text, count, inherits, limit) {
     return `<div class="qin-box">
         <div class="qin-field-bar">
-            <label for="st_mupixart_ref_urls">参考图片链接</label>
+            <label for="st_mupixart_ref_urls">${t("参考图片链接", "Reference image links")}</label>
             <span class="qin-meta-dim" id="st_mupixart_ref_status" role="status">${referenceUrlSummary(count, inherits, limit)}</span>
         </div>
-        <textarea class="qin-textarea mono" id="st_mupixart_ref_urls" rows="3" spellcheck="false" aria-describedby="st_mupixart_ref_help" placeholder="每行一个公网图片链接">${escapeHtml(text)}</textarea>
-        <div class="qin-meta-dim" id="st_mupixart_ref_help">可粘贴 0–${limit} 个公网 HTTP(S) 图片链接。平台需要直接访问这些链接。</div>
+        <textarea class="qin-textarea mono" id="st_mupixart_ref_urls" rows="3" spellcheck="false" aria-describedby="st_mupixart_ref_help" placeholder="${t("每行一个公网图片链接", "One public image URL per line")}">${escapeHtml(text)}</textarea>
+        <div class="qin-meta-dim" id="st_mupixart_ref_help">${t(`可粘贴 0–${limit} 个公网 HTTP(S) 图片链接。平台需要直接访问这些链接。`, t.format`Paste 0–${limit} public HTTP(S) image URLs. The provider must be able to access them.`)}</div>
         <div class="qin-btn-group qin-st-ref-url-actions">
-            <button type="button" class="qin-btn-xs" id="st_mupixart_ref_none">本批不使用参考图</button>
-            <button type="button" class="qin-btn-xs" id="st_mupixart_ref_default" ${inherits ? 'disabled' : ''}>恢复档案默认</button>
+            <button type="button" class="qin-btn-xs" id="st_mupixart_ref_none">${t("本批不使用参考图", "No references for this batch")}</button>
+            <button type="button" class="qin-btn-xs" id="st_mupixart_ref_default" ${inherits ? 'disabled' : ''}>${t("恢复档案默认", "Restore profile default")}</button>
         </div>
     </div>`;
 }
@@ -79,13 +80,13 @@ export function renderStudioView(root, ctx) {
             <section class="qin-panel qin-studio-controls">
                 <div class="qin-panel-head is-nowrap">
                     <div style="min-width:0;flex:1;">
-                        <h2>生成</h2>
-                        <span class="qin-meta-dim">Ctrl+Enter 生成</span>
+                        <h2>${t("生成", "Generate")}</h2>
+                        <span class="qin-meta-dim">${t("Ctrl+Enter 生成", "Ctrl+Enter to generate")}</span>
                     </div>
                     <div class="qin-seg-ctrl" id="st_engine_seg" style="flex-shrink:0;">
                         <button type="button" class="${isComfy ? 'is-active' : ''}" data-eng="comfyui">ComfyUI</button>
                         <button type="button" class="${cfg.imageEngine === 'novelai' ? 'is-active' : ''}" data-eng="novelai">NovelAI</button>
-                        <button type="button" class="${isCloud ? 'is-active' : ''}" data-eng="cloud_api">云端中转</button>
+                        <button type="button" class="${isCloud ? 'is-active' : ''}" data-eng="cloud_api">${t("云端中转", "Cloud")}</button>
                     </div>
                 </div>
 
@@ -93,22 +94,22 @@ export function renderStudioView(root, ctx) {
                     isCloud
                         ? `<div class="qin-box" style="margin-top:0;">
                             <div class="qin-field-bar" style="margin-bottom:6px;">
-                                <span>${icon('cloud', 13)} 当前云端生图档案</span>
-                                <button type="button" class="qin-btn-xs" id="st_go_cloud_cfg">配置中转与模板 ${icon('arrowRight', 12)}</button>
+                                <span>${icon('cloud', 13)} ${t("当前云端生图档案", "Current cloud image profile")}</span>
+                                <button type="button" class="qin-btn-xs" id="st_go_cloud_cfg">${t("配置中转与模板", "Configure providers and templates")} ${icon('arrowRight', 12)}</button>
                             </div>
                             <select class="qin-select" id="st_cloud_img_sel">
                                 ${(cfg.cloud?.imageProfiles || [])
-                                    .map(p => `<option value="${escapeHtml(p.id)}" ${p.id === activeCloudImg?.id ? 'selected' : ''}>${escapeHtml(p.name)} · ${escapeHtml(p.model || '未填模型')}</option>`)
+                                    .map(p => `<option value="${escapeHtml(p.id)}" ${p.id === activeCloudImg?.id ? 'selected' : ''}>${escapeHtml(p.name)} · ${escapeHtml(p.model || t("未填模型", "No model set"))}</option>`)
                                     .join('')}
                             </select>
-                            ${!activeCloudImg?.apiKey ? `<div class="qin-meta-dim" style="margin-top:5px;">提示：当前档案尚未填写 API Key，请点上方「配置中转与模板」。</div>` : ''}
+                            ${!activeCloudImg?.apiKey ? `<div class="qin-meta-dim" style="margin-top:5px;">${t("提示：当前档案尚未填写 API Key，请点上方「配置中转与模板」。", "The current profile has no API key. Open Configure providers and templates above.")}</div>` : ''}
                         </div>`
                         : `<!-- 预设快切条 -->
                         <div class="qin-two-col">
                             <label class="qin-field">
-                                <span>工作流预设</span>
+                                <span>${t("工作流预设", "Workflow preset")}</span>
                                 <select class="qin-select" id="st_quick_preset">
-                                    <option value="">${cfg.workflowSourceLabel ? `当前：${escapeHtml(cfg.workflowSourceLabel)}` : '未载入工作流'}</option>
+                                    <option value="">${cfg.workflowSourceLabel ? t(`当前：${escapeHtml(cfg.workflowSourceLabel)}`, t.format`Current: ${escapeHtml(cfg.workflowSourceLabel)}`) : t("未载入工作流", "No workflow loaded")}</option>
                                     ${presetNames
                                         .map(
                                             name =>
@@ -118,9 +119,9 @@ export function renderStudioView(root, ctx) {
                                 </select>
                             </label>
                             <label class="qin-field">
-                                <span>固定提示词套装</span>
+                                <span>${t("固定提示词套装", "Prompt preset")}</span>
                                 <select class="qin-select" id="st_quick_prompt_preset">
-                                    <option value="">沿用当前固定词</option>
+                                    <option value="">${t("沿用当前固定词", "Keep current fixed prompts")}</option>
                                     ${promptPresetNames
                                         .map(
                                             name =>
@@ -135,8 +136,8 @@ export function renderStudioView(root, ctx) {
                 ${
                     isComfy && !cfg.workflowApiPrompt
                         ? `<div class="qin-banner is-warn">
-                            <span>${icon('alert', 14)} 尚未捕获 ComfyUI 生图工作流，可前往捕获或切换 NovelAI / 云端中转。</span>
-                            <button type="button" class="qin-btn-xs" id="st_go_workflow">去配置 ${icon('arrowRight', 12)}</button>
+                            <span>${icon('alert', 14)} ${t("尚未捕获 ComfyUI 生图工作流，可前往捕获或切换 NovelAI / 云端中转。", "No ComfyUI image workflow captured. Capture one or switch to NovelAI or Cloud.")}</span>
+                            <button type="button" class="qin-btn-xs" id="st_go_workflow">${t("去配置", "Configure")} ${icon('arrowRight', 12)}</button>
                         </div>`
                         : ''
                 }
@@ -144,57 +145,57 @@ export function renderStudioView(root, ctx) {
                 <!-- 主提示词输入 -->
                 <div class="qin-field" style="margin-top:10px;">
                     <div class="qin-field-bar">
-                        <span>正向提示词（保留换行与 BREAK）</span>
+                        <span>${t("正向提示词（保留换行与 BREAK）", "Positive prompt (preserve newlines and BREAK)")}</span>
                         <div class="qin-btn-group" style="flex-wrap:nowrap;">
-                            <button type="button" class="qin-btn-xs" id="st_expand_prompt">${icon('expand', 12)} 放大</button>
-                            <button type="button" class="qin-btn-xs" id="st_clear_prompt">清空</button>
+                            <button type="button" class="qin-btn-xs" id="st_expand_prompt">${icon('expand', 12)} ${t("放大", "Expand")}</button>
+                            <button type="button" class="qin-btn-xs" id="st_clear_prompt">${t("清空", "Clear")}</button>
                         </div>
                     </div>
-                    <textarea id="st_main_prompt" class="qin-textarea qin-prompt-box" rows="4" placeholder="描述画面，或输入标签…">${escapeHtml(draft.prompt || '')}</textarea>
+                    <textarea id="st_main_prompt" class="qin-textarea qin-prompt-box" rows="4" placeholder="${t("描述画面，或输入标签…", "Describe the scene or enter tags…")}">${escapeHtml(draft.prompt || '')}</textarea>
                 </div>
 
                 <!-- 实时合并预览 -->
                 <details class="qin-preview-collapse">
                     <summary>
-                        <span>合并预览（替换 ${preview.appliedReplacementCount} · 参考图 <span id="st_preview_reference_count">${usesPublicReferences ? referenceUrlCount : acceptsLocalReferences ? store.cloudRefImages.length : isComfy ? preview.selectedImages.length : 0}</span>）</span>
+                        <span>${t(`合并预览（替换 ${preview.appliedReplacementCount} · 参考图`, t.format`Merged preview (${preview.appliedReplacementCount} replacements · References`)} <span id="st_preview_reference_count">${usesPublicReferences ? referenceUrlCount : acceptsLocalReferences ? store.cloudRefImages.length : isComfy ? preview.selectedImages.length : 0}</span>${t("）", ")")}</span>
                         <span class="qin-preview-copy-btns">
-                            <button type="button" class="qin-btn-xs" id="st_copy_full_pos">${icon('copy', 11)} 正面</button>
-                            <button type="button" class="qin-btn-xs" id="st_copy_full_neg">${icon('copy', 11)} 负面</button>
+                            <button type="button" class="qin-btn-xs" id="st_copy_full_pos">${icon('copy', 11)} ${t("正面", "Positive")}</button>
+                            <button type="button" class="qin-btn-xs" id="st_copy_full_neg">${icon('copy', 11)} ${t("负面", "Negative")}</button>
                         </span>
                     </summary>
                     <div class="qin-preview-body">
-                        <div class="qin-preview-label">最终正面（${escapeHtml(preview.positiveSummary || '合并后')}）</div>
-                        <pre class="qin-prompt-pre" id="st_preview_pos">${escapeHtml(preview.finalPositive || '（空）')}</pre>
-                        <div class="qin-preview-label" style="margin-top:8px;">最终负面（${escapeHtml(preview.negativeSummary || '合并后')}）</div>
-                        <pre class="qin-prompt-pre is-neg" id="st_preview_neg">${escapeHtml(preview.finalNegative || '（无负面提示词）')}</pre>
+                        <div class="qin-preview-label">${t("最终正面（", "Final positive (")}${escapeHtml(preview.positiveSummary || t("合并后", "Merged"))}${t("）", ")")}</div>
+                        <pre class="qin-prompt-pre" id="st_preview_pos">${escapeHtml(preview.finalPositive || t("（空）", "(Empty)"))}</pre>
+                        <div class="qin-preview-label" style="margin-top:8px;">${t("最终负面（", "Final negative (")}${escapeHtml(preview.negativeSummary || t("合并后", "Merged"))}${t("）", ")")}</div>
+                        <pre class="qin-prompt-pre is-neg" id="st_preview_neg">${escapeHtml(preview.finalNegative || t("（无负面提示词）", "(No negative prompt)"))}</pre>
                     </div>
                 </details>
 
                 <!-- 分辨率控制 -->
                 ${customSizing?.mode === 'none' ? '' : customSizing && ['ratio', 'resolution'].includes(customSizing.mode) ? `<div class="qin-box qin-two-col">
                     ${customSizing.mode === 'ratio' || customSizing.ratios?.length ? `<label class="qin-field">
-                        <span>画幅比例</span>
+                        <span>${t("画幅比例", "Aspect ratio")}</span>
                         <select class="qin-select" id="st_cloud_aspect_ratio">
                             ${ratios.map(ratio => `<option value="${escapeHtml(ratio)}" ${ratio === activeRatio ? 'selected' : ''}>${escapeHtml(ratio)}</option>`).join('')}
                         </select>
                     </label>` : ''}
                     ${customSizing.resolutions?.length ? `<label class="qin-field">
-                        <span>清晰度</span>
+                        <span>${t("清晰度", "Quality")}</span>
                         <select class="qin-select" id="st_cloud_image_resolution">
                             ${customSizing.resolutions.map(resolution => `<option value="${escapeHtml(resolution)}" ${resolution === (activeCloudImg.resolution || customSizing.defaultResolution) ? 'selected' : ''}>${escapeHtml(resolution)}</option>`).join('')}
                         </select>
                     </label>` : ''}
                 </div>` : `<div class="qin-box">
                     <div class="qin-field-bar">
-                        <span>出图分辨率</span>
+                        <span>${t("出图分辨率", "Output resolution")}</span>
                         <label class="qin-check-mini">
                             <input type="checkbox" id="st_align64" ${cfg.align64 !== false ? 'checked' : ''} />
-                            <span>64 倍数对齐</span>
+                            <span>${t("64 倍数对齐", "Align to multiples of 64")}</span>
                         </label>
                     </div>
                     <div class="qin-size-row">
                         <select class="qin-select" id="st_size_preset">
-                            <option value="">常用画幅比例...</option>
+                            <option value="">${t("常用画幅比例...", "Common aspect ratios...")}</option>
                             ${Object.entries(RESOLUTION_PRESETS)
                                 .map(
                                     ([k, p]) =>
@@ -204,7 +205,7 @@ export function renderStudioView(root, ctx) {
                         </select>
                         <div class="qin-dim-inputs">
                             <input type="number" class="qin-input mono" id="st_width" value="${cfg.width || 832}" step="64" min="64" max="4096" />
-                            <button type="button" class="qin-icon-btn" id="st_swap_dim" title="横竖屏互换">${icon('swap', 14)}</button>
+                            <button type="button" class="qin-icon-btn" id="st_swap_dim" title="${t("横竖屏互换", "Swap width and height")}">${icon('swap', 14)}</button>
                             <input type="number" class="qin-input mono" id="st_height" value="${cfg.height || 1216}" step="64" min="64" max="4096" />
                         </div>
                     </div>
@@ -217,10 +218,10 @@ export function renderStudioView(root, ctx) {
                         : acceptsLocalReferences && maxReferences > 0
                         ? `<div class="qin-box">
                             <div class="qin-field-bar">
-                                <span>云端参考图片（最多 ${maxReferences} 张）</span>
+                                <span>${t(`云端参考图片（最多 ${maxReferences} 张）`, t.format`Cloud reference images (up to ${maxReferences})`)}</span>
                                 <div class="qin-btn-group">
-                                    <button type="button" class="qin-btn-xs" id="st_cloud_add_ref">${icon('upload', 11)} 添加参考图</button>
-                                    ${store.cloudRefImages.length > 0 ? `<button type="button" class="qin-btn-xs is-danger" id="st_cloud_clear_ref">清空</button>` : ''}
+                                    <button type="button" class="qin-btn-xs" id="st_cloud_add_ref">${icon('upload', 11)} ${t("添加参考图", "Add reference image")}</button>
+                                    ${store.cloudRefImages.length > 0 ? `<button type="button" class="qin-btn-xs is-danger" id="st_cloud_clear_ref">${t("清空", "Clear")}</button>` : ''}
                                     <input type="file" id="st_cloud_ref_file" accept="image/*" multiple hidden />
                                 </div>
                             </div>
@@ -230,7 +231,7 @@ export function renderStudioView(root, ctx) {
                                         ${store.cloudRefImages
                                             .map(
                                                 (img, idx) => `
-                                            <button type="button" class="qin-film-item is-sm" data-del-cref="${idx}" title="点击移除参考图 #${idx + 1}">
+                                            <button type="button" class="qin-film-item is-sm" data-del-cref="${idx}" title="${t(`点击移除参考图 #${idx + 1}`, t.format`Remove reference image #${idx + 1}`)}">
                                                 <img src="${escapeHtml(img.dataUrl)}" alt="ref" />
                                                 <span class="qin-film-badge">#${idx + 1} ×</span>
                                             </button>
@@ -238,14 +239,14 @@ export function renderStudioView(root, ctx) {
                                             )
                                             .join('')}
                                     </div>`
-                                    : `<div class="qin-meta-dim" style="margin-top:4px;">添加图片后，生成任务会随提示词一起提交。</div>`
+                                    : `<div class="qin-meta-dim" style="margin-top:4px;">${t("添加图片后，生成任务会随提示词一起提交。", "Images are submitted with the prompt.")}</div>`
                             }
                         </div>`
                         : isComfy
                           ? `<div class="qin-box">
                             <div class="qin-field-bar">
-                                <span>角色参考图快速绑定（Picture 1~N）</span>
-                                <button type="button" class="qin-btn-xs" id="st_go_refs">管理 ${icon('arrowRight', 12)}</button>
+                                <span>${t("角色参考图快速绑定（Picture 1~N）", "Quick character references (Picture 1–N)")}</span>
+                                <button type="button" class="qin-btn-xs" id="st_go_refs">${t("管理", "Manage")} ${icon('arrowRight', 12)}</button>
                             </div>
                             ${
                                 refPool.length > 0
@@ -260,7 +261,7 @@ export function renderStudioView(root, ctx) {
                                             )
                                             .join('')}
                                     </div>`
-                                    : `<div class="qin-meta-dim" style="margin-top:4px;">暂未配置参考图规则，可在「角色参考图」页上传并绑定。</div>`
+                                    : `<div class="qin-meta-dim" style="margin-top:4px;">${t("暂未配置参考图规则，可在「角色参考图」页上传并绑定。", "No reference rules configured. You can upload and bind them in Character References.")}</div>`
                             }
                         </div>`
                           : ''
@@ -270,7 +271,7 @@ export function renderStudioView(root, ctx) {
                 <div class="qin-gen-footer">
                     <div class="qin-gen-opts">
                         <div class="qin-batch-group">
-                            <span class="qin-meta-dim">连抽</span>
+                            <span class="qin-meta-dim">${t("连抽", "Batch")}</span>
                             ${[1, 2, 4, 8]
                                 .map(
                                     n =>
@@ -279,9 +280,9 @@ export function renderStudioView(root, ctx) {
                                 .join('')}
                         </div>
                         <div class="qin-seed-ctrl">
-                            <label class="qin-check-mini" title="锁定种子：每次都用右边这个种子，方便只改提示词对比">
+                            <label class="qin-check-mini" title="${t("锁定种子：每次都用右边这个种子，方便只改提示词对比", "Reuse the same seed to compare prompt changes")}">
                                 <input type="checkbox" id="st_lock_seed" ${draft.lockSeed ? 'checked' : ''} />
-                                <span>锁定种子</span>
+                                <span>${t("锁定种子", "Lock seed")}</span>
                             </label>
                             <input type="number" class="qin-input mono qin-seed-input" id="st_seed_val" value="${cfg.fixedSeed ?? 42}" />
                         </div>
@@ -290,10 +291,10 @@ export function renderStudioView(root, ctx) {
                     <div class="qin-gen-actions">
                         <button type="button" class="qin-btn qin-btn-primary qin-btn-lg" id="st_generate_btn">
                             ${icon('play', 13)}
-                            <span>生成${(Number(draft.batchCount) || 1) > 1 ? ` (${draft.batchCount} 张)` : ''}</span>
+                            <span>${t("生成", "Generate")}${(Number(draft.batchCount) || 1) > 1 ? t(` (${draft.batchCount} 张)`, t.format` (${draft.batchCount} images)`) : ''}</span>
                             <kbd>Ctrl+↵</kbd>
                         </button>
-                        <button type="button" class="qin-btn qin-btn-lg" id="st_open_inspector" title="拖入 PNG 或 JSON 透视并载入">${icon('scan', 15)} 透视镜</button>
+                        <button type="button" class="qin-btn qin-btn-lg" id="st_open_inspector" title="${t("拖入 PNG 或 JSON 透视并载入", "Drop a PNG or JSON to inspect and load")}">${icon('scan', 15)} ${t("透视镜", "Inspector")}</button>
                     </div>
                 </div>
             </section>
@@ -302,23 +303,23 @@ export function renderStudioView(root, ctx) {
             <section class="qin-panel qin-studio-stage">
                 <div class="qin-panel-head is-nowrap">
                     <div class="qin-stage-title-wrap">
-                        <h2>预览</h2>
+                        <h2>${t("预览", "Preview")}</h2>
                         ${
                             stageItem
                                 ? `<span class="qin-badge is-accent">${escapeHtml(stageItem.engine)}</span>
                                    <span class="qin-meta-dim mono">${[mediaDimensionsLabel(stageItem), stageItem.seed ?? ''].filter(value => value !== '').join(' · ')}</span>
                                    <span class="qin-generation-time">${formatGenerationDuration(stageItem.durationMs)}</span>
-                                   ${sizeDiffers ? `<span class="qin-badge" title="成品使用中转返回的原始像素尺寸">请求 ${escapeHtml(stageItem.requestedSize.replace('x', '×'))}</span>` : ''}`
-                                : `<span class="qin-meta-dim">等待出图</span>`
+                                   ${sizeDiffers ? `<span class="qin-badge" title="${t("成品使用中转返回的原始像素尺寸", "The output uses the provider's original pixel dimensions")}">${t("请求", "Requested")} ${escapeHtml(stageItem.requestedSize.replace('x', '×'))}</span>` : ''}`
+                                : `<span class="qin-meta-dim">${t("等待出图", "Waiting for generation")}</span>`
                         }
                     </div>
                     <div class="qin-btn-group">
                         ${
                             stageItem && store.prevStageItem
-                                ? `<button type="button" class="qin-btn-xs qin-btn-accent" id="st_compare_btn">${icon('compare', 12)} 卷帘对比</button>`
+                                ? `<button type="button" class="qin-btn-xs qin-btn-accent" id="st_compare_btn">${icon('compare', 12)} ${t("卷帘对比", "Compare")}</button>`
                                 : ''
                         }
-                        ${stageItem ? `<button type="button" class="qin-btn-xs" id="st_lightbox_btn">${icon('expand', 12)} 大图检视</button>` : ''}
+                        ${stageItem ? `<button type="button" class="qin-btn-xs" id="st_lightbox_btn">${icon('expand', 12)} ${t("大图检视", "View full size")}</button>` : ''}
                     </div>
                 </div>
 
@@ -326,10 +327,10 @@ export function renderStudioView(root, ctx) {
                     activeJob
                         ? `<div class="qin-live-progress" data-live-task="${escapeHtml(activeJob.id)}">
                             <div class="qin-live-progress-top">
-                                <span>${icon('zap', 13)} <span data-live-stage>${escapeHtml(activeJob.stageText)}</span></span>
+                                <span>${icon('zap', 13)} <span data-live-stage>${escapeHtml(formatQueueStageText(activeJob))}</span></span>
                                 <div class="qin-btn-group">
                                     <strong class="mono" data-live-percent>${activeJob.progress}%</strong>
-                                    <button type="button" class="qin-btn-xs is-danger" id="st_stop_active">${icon('square', 11)} 停止</button>
+                                    <button type="button" class="qin-btn-xs is-danger" id="st_stop_active">${icon('square', 11)} ${t("停止", "Stop")}</button>
                                 </div>
                             </div>
                             <div class="qin-progress-track"><div class="qin-progress-fill" style="width:${Math.max(4, activeJob.progress)}%"></div></div>
@@ -345,11 +346,11 @@ export function renderStudioView(root, ctx) {
                             ? renderStageSkeleton(activeJob, stageAspect(activeJob, [cfg.width, cfg.height]))
                             : `<div class="qin-stage-empty">
                                 <div class="qin-stage-empty-orb">${icon('aperture', 20)}</div>
-                                <h3>还没有图片</h3>
-                                <p>写好提示词点「生成」，或用「透视镜」读取工作流 JSON / PNG 直接载入。</p>
+                                <h3>${t("还没有图片", "No images yet")}</h3>
+                                <p>${t("写好提示词点「生成」，或用「透视镜」读取工作流 JSON / PNG 直接载入。", "Enter a prompt and click Generate, or use the Inspector to load a workflow JSON or PNG.")}</p>
                                 <div class="qin-btn-group" style="margin-top:16px;justify-content:center;">
-                                    <button type="button" class="qin-btn" id="st_empty_go_wf">${icon('workflow', 14)} 导入工作流</button>
-                                    <button type="button" class="qin-btn" id="st_empty_go_dir">${icon('crosshair', 14)} 局部精修</button>
+                                    <button type="button" class="qin-btn" id="st_empty_go_wf">${icon('workflow', 14)} ${t("导入工作流", "Import workflow")}</button>
+                                    <button type="button" class="qin-btn" id="st_empty_go_dir">${icon('crosshair', 14)} ${t("局部精修", "Retouch")}</button>
                                 </div>
                             </div>`
                     }
@@ -358,20 +359,20 @@ export function renderStudioView(root, ctx) {
                 ${
                     stageItem
                         ? `<div class="qin-stage-actions">
-                            <button type="button" class="qin-btn qin-btn-primary" id="st_act_to_director">${icon('crosshair', 14)} 送去局部精修</button>
-                            <button type="button" class="qin-btn qin-btn-soft" id="st_act_to_video">${icon('film', 14)} 转图生视频</button>
-                            <button type="button" class="qin-btn" id="st_act_remix">${icon('refresh', 14)} 复刻种子</button>
-                            <button type="button" class="qin-btn" id="st_act_fav">${icon('star', 14)} ${stageItem.favorite ? '已收藏' : '收藏'}</button>
-                            ${isComfy ? `<button type="button" class="qin-btn" id="st_act_ref">${icon('users', 14)} 设为参考图</button>` : ''}
-                            <a class="qin-btn" href="${escapeHtml(stageItem.url)}" download="${escapeHtml(stageItem.filename || 'qin_image.png')}">${icon('download', 14)} 下载</a>
+                            <button type="button" class="qin-btn qin-btn-primary" id="st_act_to_director">${icon('crosshair', 14)} ${t("送去局部精修", "Send to Retouch")}</button>
+                            <button type="button" class="qin-btn qin-btn-soft" id="st_act_to_video">${icon('film', 14)} ${t("转图生视频", "Create video")}</button>
+                            <button type="button" class="qin-btn" id="st_act_remix">${icon('refresh', 14)} ${t("复刻种子", "Remix seed")}</button>
+                            <button type="button" class="qin-btn" id="st_act_fav">${icon('star', 14)} ${stageItem.favorite ? t("已收藏", "Favorited") : t("收藏", "Favorite")}</button>
+                            ${isComfy ? `<button type="button" class="qin-btn" id="st_act_ref">${icon('users', 14)} ${t("设为参考图", "Set as reference")}</button>` : ''}
+                            <a class="qin-btn" href="${escapeHtml(stageItem.url)}" download="${escapeHtml(stageItem.filename || 'qin_image.png')}">${icon('download', 14)} ${t("下载", "Download")}</a>
                         </div>`
                         : ''
                 }
 
                 <div class="qin-filmstrip-wrap">
                     <div class="qin-filmstrip-head">
-                        <span>近期成图胶片带（${imageGallery.length}）</span>
-                        <button type="button" class="qin-btn-xs" id="st_open_gallery">全部图库 ${icon('arrowRight', 12)}</button>
+                        <span>${t(`近期成图胶片带（${imageGallery.length}）`, t.format`Recent images (${imageGallery.length})`)}</span>
+                        <button type="button" class="qin-btn-xs" id="st_open_gallery">${t("全部图库", "Full gallery")} ${icon('arrowRight', 12)}</button>
                     </div>
                     <div class="qin-filmstrip" id="st_filmstrip">
                         ${
@@ -386,7 +387,7 @@ export function renderStudioView(root, ctx) {
                                 `,
                                       )
                                       .join('')
-                                : `<div class="qin-meta-dim" style="padding:8px 2px;">生成后的作品将自动落盘并展示于此</div>`
+                                : `<div class="qin-meta-dim" style="padding:8px 2px;">${t("生成后的作品将自动落盘并展示于此", "Generated works will be saved and shown here")}</div>`
                         }
                     </div>
                 </div>
@@ -475,8 +476,8 @@ export function renderStudioView(root, ctx) {
         const live = buildPreviewPrompts(promptEl.value, { pinnedRefImages: store.config.studioDraft?.pinnedRefImages || [] });
         const posEl = root.querySelector('#st_preview_pos');
         const negEl = root.querySelector('#st_preview_neg');
-        if (posEl) posEl.textContent = live.finalPositive || '（空）';
-        if (negEl) negEl.textContent = live.finalNegative || '（无负面提示词）';
+        if (posEl) posEl.textContent = live.finalPositive || t("（空）", "(Empty)");
+        if (negEl) negEl.textContent = live.finalNegative || t("（无负面提示词）", "(No negative prompt)");
     };
 
     promptEl?.addEventListener('input', () => {
@@ -502,14 +503,14 @@ export function renderStudioView(root, ctx) {
         e.stopPropagation();
         const live = buildPreviewPrompts(promptEl.value, { pinnedRefImages: store.config.studioDraft?.pinnedRefImages || [] });
         const ok = await copyTextToClipboard(live.finalPositive);
-        showToast(ok ? '已复制完整合并正面提示词' : '当前正面为空', ok ? 'success' : 'warn');
+        showToast(ok ? t("已复制完整合并正面提示词", "Copied the full merged positive prompt") : t("当前正面为空", "The positive prompt is empty"), ok ? 'success' : 'warn');
     });
     root.querySelector('#st_copy_full_neg')?.addEventListener('click', async e => {
         e.preventDefault();
         e.stopPropagation();
         const live = buildPreviewPrompts(promptEl.value, { pinnedRefImages: store.config.studioDraft?.pinnedRefImages || [] });
         const ok = await copyTextToClipboard(live.finalNegative);
-        showToast(ok ? '已复制完整合并负面提示词' : '当前负面为空', ok ? 'success' : 'warn');
+        showToast(ok ? t("已复制完整合并负面提示词", "Copied the full merged negative prompt") : t("当前负面为空", "The negative prompt is empty"), ok ? 'success' : 'warn');
     });
 
     root.querySelector('#st_align64')?.addEventListener('change', e => {
@@ -599,7 +600,7 @@ export function renderStudioView(root, ctx) {
             ...(cloudRefUrls ? { cloudRefUrls } : {}),
             sourceTag: 'studio',
         });
-        showToast(queueEngine.paused ? '已加入队列（当前已暂停）' : `已提交 ${c.studioDraft?.batchCount || 1} 个生图任务`, 'info');
+        showToast(queueEngine.paused ? t("已加入队列（当前已暂停）", "Added to queue (paused)") : t(`已提交 ${c.studioDraft?.batchCount || 1} 个生图任务`, t.format`Submitted ${c.studioDraft?.batchCount || 1} image tasks`), 'info');
     };
 
     root.querySelector('#st_generate_btn')?.addEventListener('click', triggerGenerate);
@@ -613,7 +614,7 @@ export function renderStudioView(root, ctx) {
     root.querySelector('#st_stop_active')?.addEventListener('click', () => {
         if (activeJob) {
             queueEngine.cancelTask(activeJob.id);
-            showToast('已发送中断指令并释放显存', 'warn');
+            showToast(t("已发送中断指令并释放显存", "Interrupt sent and VRAM released"), 'warn');
         }
     });
     root.querySelector('#st_compare_btn')?.addEventListener('click', () => openCompareModal(store.prevStageItem, store.activeStageItem));
@@ -651,7 +652,7 @@ export function renderStudioView(root, ctx) {
 function collectAvailableRefImages(cfg) {
     const map = new Map();
     if (cfg.refDefaultImage) {
-        map.set(cfg.refDefaultImage, { label: `默认图 (${cfg.refDefaultImage.split(/[\\/]/).pop()})`, path: cfg.refDefaultImage });
+        map.set(cfg.refDefaultImage, { label: `${t("默认图", "Default image")} (${cfg.refDefaultImage.split(/[\\/]/).pop()})`, path: cfg.refDefaultImage });
     }
     for (const r of cfg.refImageRules || []) {
         if (r?.comfyImage && !map.has(r.comfyImage)) {

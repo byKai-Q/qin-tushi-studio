@@ -5,6 +5,7 @@
  * - 技能包按会话启用，支持导入 / 导出 / 新建 / 编辑
  */
 
+import { t as tr } from './i18n.js';
 import { store } from './state.js';
 import { studioApi } from './api.js';
 import { escapeHtml, downloadTextFile, formatTimeAgo } from './canvas-utils.js';
@@ -14,25 +15,25 @@ import { bindModelPicker, renderModelPicker } from './model-picker.js';
 import { dismissElement } from './motion.js';
 
 export const TOOL_LABELS = {
-    comfy_status: '查看 ComfyUI 状态',
-    comfy_search_nodes: '搜索节点',
-    comfy_node_info: '查询节点接口',
-    comfy_list_models: '列出模型文件',
-    comfy_upload_image: '上传图片到 ComfyUI',
-    comfy_history: '查看执行历史',
-    workflow_get: '读取工作流',
-    workflow_edit: '修改工作流',
-    workflow_set_json: '替换整个工作流',
-    workflow_load_template: '加载技能模板',
-    workflow_validate: '校验工作流',
-    workflow_run: '运行工作流',
-    workflow_save: '保存到本地工作流库',
-    workflow_library: '本地工作流库',
-    view_image: '查看图片',
-    skill_list: '列出技能',
-    skill_get: '读取技能',
-    memory_add: '写入长期记忆',
-    runs_list: '查看运行记录',
+    get comfy_status() { return tr("查看 ComfyUI 状态", "Check ComfyUI status"); },
+    get comfy_search_nodes() { return tr("搜索节点", "Search nodes"); },
+    get comfy_node_info() { return tr("查询节点接口", "Inspect node interface"); },
+    get comfy_list_models() { return tr("列出模型文件", "List model files"); },
+    get comfy_upload_image() { return tr("上传图片到 ComfyUI", "Upload image to ComfyUI"); },
+    get comfy_history() { return tr("查看执行历史", "View execution history"); },
+    get workflow_get() { return tr("读取工作流", "Read workflow"); },
+    get workflow_edit() { return tr("修改工作流", "Edit workflow"); },
+    get workflow_set_json() { return tr("替换整个工作流", "Replace workflow"); },
+    get workflow_load_template() { return tr("加载技能模板", "Load skill template"); },
+    get workflow_validate() { return tr("校验工作流", "Validate workflow"); },
+    get workflow_run() { return tr("运行工作流", "Run workflow"); },
+    get workflow_save() { return tr("保存到本地工作流库", "Save to local workflow library"); },
+    get workflow_library() { return tr("本地工作流库", "Local workflow library"); },
+    get view_image() { return tr("查看图片", "View image"); },
+    get skill_list() { return tr("列出技能", "List skills"); },
+    get skill_get() { return tr("读取技能", "Read skill"); },
+    get memory_add() { return tr("写入长期记忆", "Write long-term memory"); },
+    get runs_list() { return tr("查看运行记录", "View run history"); },
 };
 
 let skillsCache = null;
@@ -68,10 +69,10 @@ export function renderMiniMarkdown(text) {
 }
 
 function summarizeArgs(name, args = {}) {
-    if (name === 'workflow_edit') return `${(args.ops || []).length} 项操作${args.note ? ` · ${args.note}` : ''}`;
+    if (name === 'workflow_edit') return `${tr(`${(args.ops || []).length} 项操作`, tr.format`${(args.ops || []).length} operations`)}${args.note ? ` · ${args.note}` : ''}`;
     if (name === 'comfy_search_nodes') return args.query || '';
     if (name === 'comfy_node_info') return args.class_type || '';
-    if (name === 'comfy_list_models') return args.folder || '全部目录';
+    if (name === 'comfy_list_models') return args.folder || tr("全部目录", "All directories");
     if (name === 'comfy_upload_image' || name === 'view_image') return args.source || '';
     if (name === 'workflow_load_template') return `${args.skill_id || ''} / ${args.template_id || ''}`;
     if (name === 'workflow_run') return args.note || '';
@@ -118,7 +119,8 @@ export function createAgentChat(opts) {
     const container = () => document.getElementById(opts.containerId);
     function liveText() {
         const run = ctl.runInfo;
-        return (ctl.status || '执行中...') + (run?.title ? ` · ${run.title}` : '') + (run?.max ? ` ${run.value}/${run.max}` : '');
+        const status = typeof ctl.status === 'function' ? ctl.status() : ctl.status;
+        return (status || tr("执行中...", "Running...")) + (run?.title ? ` · ${run.title}` : '') + (run?.max ? ` ${run.value}/${run.max}` : '');
     }
     function refreshLiveText() {
         const label = container()?.querySelector('.qin-agent-live-text');
@@ -177,7 +179,7 @@ export function createAgentChat(opts) {
     };
 
     ctl.deleteSession = async id => {
-        if (!confirm('删除这个会话及其附件？（已生成到素材库的作品不会被删除）')) return;
+        if (!confirm(tr("删除这个会话及其附件？（已生成到素材库的作品不会被删除）", "Delete this session and its attachments? Generated works in the gallery will be kept."))) return;
         await studioApi.agentDeleteSession(id);
         reasoningBySession.delete(id);
         if (ctl.session?.id === id) {
@@ -208,11 +210,11 @@ export function createAgentChat(opts) {
         const workspaceId = store.auth.user?.userId;
         const profile = store.getLlmProfileFor(modelScope);
         if (!profile?.model) {
-            showToast('请先在「连接 → AI 大语言模型 API」中配置模型', 'warn', 4500);
+            showToast(tr("请先在「连接 → AI 大语言模型 API」中配置模型", "Configure a model in Connections → LLM API first"), 'warn', 4500);
             return;
         }
         ctl.running = true;
-        ctl.status = '准备上下文...';
+        ctl.status = () => tr("准备上下文...", "Preparing context...");
         ctl.runInfo = null;
         ctl.render();
         try {
@@ -233,7 +235,7 @@ export function createAgentChat(opts) {
                 const draftBox = container()?.querySelector('textarea');
                 if (draftBox) draftBox.value = '';
             }
-            ctl.status = '发送中...';
+            ctl.status = () => tr("发送中...", "Sending...");
             ctl.render();
             ctl.abort = new AbortController();
             await studioApi.agentChat(
@@ -258,7 +260,7 @@ export function createAgentChat(opts) {
             );
         } catch (err) {
             if (workspaceId !== store.auth.user?.userId) return;
-            if (err?.name !== 'AbortError') showToast(err?.message || 'AI 请求失败', 'error', 5000);
+            if (err?.name !== 'AbortError') showToast(err?.message || tr("AI 请求失败", "AI request failed"), 'error', 5000);
             if (ctl.session) {
                 const res = await studioApi.agentGetSession(ctl.session.id).catch(() => null);
                 if (res?.session) ctl.session = res.session;
@@ -285,10 +287,13 @@ export function createAgentChat(opts) {
                 }
                 break;
             case 'thinking':
-                ctl.status = `思考中 · 第 ${ev.step} 步`;
+                ctl.status = () => tr(`思考中 · 第 ${ev.step} 步`, tr.format`Thinking · Step ${ev.step}`);
                 return refreshLiveText();
             case 'tool_start':
-                ctl.status = `${TOOL_LABELS[ev.name] || ev.name}${summarizeArgs(ev.name, ev.args) ? `：${summarizeArgs(ev.name, ev.args)}` : ''}`;
+                ctl.status = () => {
+                    const summary = summarizeArgs(ev.name, ev.args);
+                    return `${TOOL_LABELS[ev.name] || ev.name}${summary ? tr(`：${summary}`, tr.format`: ${summary}`) : ''}`;
+                };
                 return refreshLiveText();
             case 'graph':
                 opts.onGraph?.(ev.graph, ev.reason);
@@ -303,7 +308,7 @@ export function createAgentChat(opts) {
                     if (ev.max) ctl.runInfo = { ...(ctl.runInfo || {}), value: ev.value, max: ev.max };
                     if (ev.text) ctl.status = ev.text;
                 } else if (ev.phase === 'start') {
-                    ctl.status = 'ComfyUI 执行中...';
+                    ctl.status = () => tr("ComfyUI 执行中...", "ComfyUI is running...");
                     ctl.runInfo = {};
                 } else {
                     ctl.runInfo = null;
@@ -316,17 +321,17 @@ export function createAgentChat(opts) {
                 opts.onMedia?.(ev.item, context);
                 break;
             case 'memory':
-                showToast(`AI 记住了：${ev.item?.text?.slice(0, 40) || ''}`, 'info');
+                showToast(tr(`AI 记住了：${ev.item?.text?.slice(0, 40) || ''}`, tr.format`AI remembered: ${ev.item?.text?.slice(0, 40) || ''}`), 'info');
                 break;
             case 'workflow_saved':
-                showToast(`已保存到本地工作流库：${ev.workflow?.name}`, 'success');
+                showToast(tr(`已保存到本地工作流库：${ev.workflow?.name}`, tr.format`Saved to local workflow library: ${ev.workflow?.name}`), 'success');
                 break;
             case 'done':
                 if (ev.session) ctl.session = ev.session;
                 break;
             case 'error':
-                if (!ev.aborted) showToast(ev.error || 'AI 执行出错', 'error', 6000);
-                if (s) s.messages = [...(s.messages || []), { id: `err_${Date.now()}`, role: 'assistant', content: ev.aborted ? '（已手动停止）' : `出错了：${ev.error}`, isError: !ev.aborted, toolCalls: [] }];
+                if (!ev.aborted) showToast(ev.error || tr("AI 执行出错", "AI execution failed"), 'error', 6000);
+                if (s) s.messages = [...(s.messages || []), { id: `err_${Date.now()}`, role: 'assistant', content: ev.aborted ? tr("（已手动停止）", "(Stopped manually)") : tr(`出错了：${ev.error}`, tr.format`Error: ${ev.error}`), isError: !ev.aborted, toolCalls: [] }];
                 break;
             default:
                 break;
@@ -343,8 +348,8 @@ export function createAgentChat(opts) {
             const tips = opts.quickPrompts || [];
             return `<div class="qin-agent-empty">
                 <div class="qin-agent-empty-orb">${icon('bot', 18)}</div>
-                <strong>${opts.kind === 'edit' ? 'AI 精修伙伴' : 'AI 工作流伙伴'}</strong>
-                <span>${escapeHtml(opts.emptyText || '直接说出你的需求，我会调用 ComfyUI 工具完成。')}</span>
+                <strong>${opts.kind === 'edit' ? tr("AI 精修伙伴", "AI Retouch Partner") : tr("AI 工作流伙伴", "AI Workflow Partner")}</strong>
+                <span>${escapeHtml(opts.emptyText || tr("直接说出你的需求，我会调用 ComfyUI 工具完成。", "Describe what you need and I will use ComfyUI tools to complete it."))}</span>
                 ${tips.length ? `<div class="qin-agent-quick">${tips.map(t => `<button type="button" class="qin-btn-xs" data-agent-quick="${escapeHtml(t)}">${escapeHtml(t)}</button>`).join('')}</div>` : ''}
             </div>`;
         }
@@ -387,7 +392,7 @@ export function createAgentChat(opts) {
                     .join('');
                 const reasoning = ctl.showReasoning && reasoningBySession.get(s.id)?.get(m.id);
                 return `<div class="qin-agent-msg is-ai ${m.isError ? 'is-error' : ''}">
-                    ${reasoning ? `<details class="qin-agent-tool" data-tc="reasoning:${escapeHtml(m.id)}"><summary>模型返回的思考摘要</summary><pre class="qin-md-pre">${escapeHtml(reasoning)}</pre></details>` : ''}
+                    ${reasoning ? `<details class="qin-agent-tool" data-tc="reasoning:${escapeHtml(m.id)}"><summary>${tr("模型返回的思考摘要", "Model reasoning summary")}</summary><pre class="qin-md-pre">${escapeHtml(reasoning)}</pre></details>` : ''}
                     ${m.content ? `<div class="qin-agent-bubble">${renderMiniMarkdown(m.content)}</div>` : ''}
                     ${tools ? `<div class="qin-agent-tools">${tools}</div>` : ''}
                 </div>`;
@@ -409,25 +414,25 @@ export function createAgentChat(opts) {
         template.innerHTML = `
             <div class="qin-agent-panel">
                 <div class="qin-agent-head">
-                    <button type="button" class="qin-agent-title" data-agent-act="sessions" title="会话历史">
+                    <button type="button" class="qin-agent-title" data-agent-act="sessions" title="${tr("会话历史", "Session history")}">
                         ${icon('message', 13)}
-                        <span>${escapeHtml(ctl.session?.title || '新会话')}</span>
+                        <span>${escapeHtml(ctl.session?.title || tr("新会话", "New session"))}</span>
                         ${icon(ctl.showSessions ? 'chevronUp' : 'chevronDown', 12)}
                     </button>
                     <div class="qin-btn-group">
-                        <button type="button" class="qin-icon-btn is-sm" data-agent-act="new" title="新建会话">${icon('plus', 13)}</button>
-                        <button type="button" class="qin-icon-btn is-sm" data-agent-act="skills" title="技能包">${icon('package', 13)}</button>
+                        <button type="button" class="qin-icon-btn is-sm" data-agent-act="new" title="${tr("新建会话", "New session")}">${icon('plus', 13)}</button>
+                        <button type="button" class="qin-icon-btn is-sm" data-agent-act="skills" title="${tr("技能包", "Skill packs")}">${icon('package', 13)}</button>
                     </div>
                 </div>
                 ${
                     ctl.showSessions
                         ? `<div class="qin-agent-sessions">
-                            ${ctl.sessions.length ? '' : '<div class="qin-meta-dim" style="padding:8px;">暂无历史会话</div>'}
+                            ${ctl.sessions.length ? '' : `<div class="qin-meta-dim" style="padding:8px;">${tr("暂无历史会话", "No previous sessions")}</div>`}
                             ${ctl.sessions
                                 .map(
                                     x => `<div class="qin-agent-sess ${x.id === ctl.session?.id ? 'is-active' : ''}" data-agent-open="${escapeHtml(x.id)}">
-                                        <div><strong>${escapeHtml(x.title || '未命名')}</strong><span class="qin-meta-dim">${x.messageCount} 条 · ${escapeHtml(formatTimeAgo(x.updatedAt))}</span></div>
-                                        <button type="button" class="qin-icon-btn is-sm" data-agent-del="${escapeHtml(x.id)}" title="删除">${icon('trash', 12)}</button>
+                                        <div><strong>${escapeHtml(x.title || tr("未命名", "Untitled"))}</strong><span class="qin-meta-dim">${tr(`${x.messageCount} 条`, tr.format`${x.messageCount} messages`)} · ${escapeHtml(formatTimeAgo(x.updatedAt))}</span></div>
+                                        <button type="button" class="qin-icon-btn is-sm" data-agent-del="${escapeHtml(x.id)}" title="${tr("删除", "Delete")}">${icon('trash', 12)}</button>
                                     </div>`,
                                 )
                                 .join('')}
@@ -435,27 +440,27 @@ export function createAgentChat(opts) {
                         : ''
                 }
                 <div class="qin-agent-skillbar">
-                    ${skills.map(sk => `<span class="qin-agent-skill-chip" title="${escapeHtml(sk.description || '')}">${escapeHtml(sk.name)}</span>`).join('') || '<span class="qin-meta-dim">未启用技能</span>'}
+                    ${skills.map(sk => `<span class="qin-agent-skill-chip" title="${escapeHtml(sk.description || '')}">${escapeHtml(sk.name)}</span>`).join('') || `<span class="qin-meta-dim">${tr("未启用技能", "No skills enabled")}</span>`}
                 </div>
-                <div class="qin-agent-log">${ctl.loading ? '<div class="qin-skeleton-lines" role="status" aria-label="正在加载会话"><span></span><span></span><span></span></div>' : renderMessages()}</div>
+                <div class="qin-agent-log">${ctl.loading ? `<div class="qin-skeleton-lines" role="status" aria-label="${tr("正在加载会话", "Loading session")}"><span></span><span></span><span></span></div>` : renderMessages()}</div>
                 ${
                     ctl.running
                         ? `<div class="qin-agent-live">
                             <span class="qin-agent-spinner"></span>
                             <span class="qin-agent-live-text qin-shimmer-text">${escapeHtml(liveText())}</span>
-                            <button type="button" class="qin-btn-xs is-danger" data-agent-act="stop">${icon('square', 11)} 停止</button>
+                            <button type="button" class="qin-btn-xs is-danger" data-agent-act="stop">${icon('square', 11)} ${tr("停止", "Stop")}</button>
                         </div>`
                         : ''
                 }
                 <div class="qin-agent-input">
-                    <div class="qin-meta-dim">工具进度实时更新，模型每步完成后显示该步正文。</div>
-                    <label class="qin-inline-row" title="仅显示服务商提供的摘要，刷新后清除。">
-                        <input type="checkbox" data-agent-reasoning ${ctl.showReasoning ? 'checked' : ''} ${ctl.running ? 'disabled' : ''}>显示 API 思考摘要
+                    <div class="qin-meta-dim">${tr("工具进度实时更新，模型每步完成后显示该步正文。", "Tool progress updates in real time. The model's response appears after each step.")}</div>
+                    <label class="qin-inline-row" title="${tr("仅显示服务商提供的摘要，刷新后清除。", "Shows provider-supplied summaries only, cleared on refresh.")}">
+                        <input type="checkbox" data-agent-reasoning ${ctl.showReasoning ? 'checked' : ''} ${ctl.running ? 'disabled' : ''}><span data-agent-reasoning-label>${tr("显示 API 思考摘要", "Show API reasoning summary")}</span>
                     </label>
-                    <textarea class="qin-textarea" id="${opts.containerId}_input" rows="3" placeholder="${escapeHtml(opts.placeholder || '说说你想怎么做…（Enter 发送，Shift+Enter 换行）')}">${escapeHtml(ctl.draft)}</textarea>
+                    <textarea class="qin-textarea" id="${opts.containerId}_input" rows="3" placeholder="${escapeHtml(opts.placeholder || tr("说说你想怎么做…（Enter 发送，Shift+Enter 换行）", "Describe what you want to do… (Enter to send, Shift+Enter for a new line)"))}">${escapeHtml(ctl.draft)}</textarea>
                     <div class="qin-agent-input-bar">
                         ${renderModelPicker(modelScope, { disabled: ctl.running })}
-                        <button type="button" class="qin-btn qin-btn-primary" data-agent-act="send" ${ctl.running ? 'disabled' : ''}>${icon('send', 13)} 发送</button>
+                        <button type="button" class="qin-btn qin-btn-primary" data-agent-act="send" ${ctl.running ? 'disabled' : ''}>${icon('send', 13)} ${tr("发送", "Send")}</button>
                     </div>
                 </div>
             </div>`;
@@ -471,6 +476,10 @@ export function createAgentChat(opts) {
             input.querySelector('.qin-agent-input-bar').replaceWith(nextInput.querySelector('.qin-agent-input-bar'));
             input.querySelector('[data-agent-reasoning]').disabled = ctl.running;
             input.querySelector('[data-agent-reasoning]').checked = ctl.showReasoning;
+            oldTa.placeholder = nextInput.querySelector('textarea').placeholder;
+            input.querySelector('.qin-meta-dim').textContent = nextInput.querySelector('.qin-meta-dim').textContent;
+            input.querySelector('label').title = nextInput.querySelector('label').title;
+            input.querySelector('[data-agent-reasoning-label]').textContent = nextInput.querySelector('[data-agent-reasoning-label]').textContent;
         } else {
             el.replaceChildren(template.content);
         }
@@ -557,25 +566,25 @@ export async function openSkillsModal({ enabledIds = [], onChange, scope = 'any'
         <div class="qin-dialog-card qin-skills-card">
             <div class="qin-modal-header">
                 <div>
-                    <h3>${icon('package', 16)} 技能包</h3>
-                    <span class="qin-meta-dim">技能 = 注入给 AI 的专业知识 + 可一键加载的 ComfyUI 工作流模板。勾选后对当前${scope === 'edit' ? '精修' : '工坊'}会话生效，可导入他人分享的 JSON。</span>
+                    <h3>${icon('package', 16)} ${tr("技能包", "Skill packs")}</h3>
+                    <span class="qin-meta-dim">${tr("技能 = 注入给 AI 的专业知识 + 可一键加载的 ComfyUI 工作流模板。勾选后对当前", "Skills include expert knowledge for the AI and ready-to-load ComfyUI workflow templates. Selecting a skill applies it to this ")}${scope === 'edit' ? tr("精修", "retouch") : tr("工坊", "workshop")}${tr("会话生效，可导入他人分享的 JSON。", " session. You can import shared JSON.")}</span>
                 </div>
                 <button type="button" class="qin-icon-btn" data-close="1">${icon('x', 15)}</button>
             </div>
             ${
                 editing
                     ? `<div class="qin-field">
-                        <span>编辑技能 JSON（format / name / description / instructions / templates[]）</span>
+                        <span>${tr("编辑技能 JSON（format / name / description / instructions / templates[]）", "Edit skill JSON (format / name / description / instructions / templates[])")}</span>
                         <textarea class="qin-textarea mono" id="qin_skill_json" rows="18" style="font-size:12px;">${escapeHtml(editing.json)}</textarea>
                        </div>
                        <div class="qin-btn-group" style="justify-content:flex-end;margin-top:10px;">
-                            <button type="button" class="qin-btn" data-sk="cancel">取消</button>
-                            <button type="button" class="qin-btn qin-btn-primary" data-sk="save">${icon('save', 13)} 保存技能</button>
+                            <button type="button" class="qin-btn" data-sk="cancel">${tr("取消", "Cancel")}</button>
+                            <button type="button" class="qin-btn qin-btn-primary" data-sk="save">${icon('save', 13)} ${tr("保存技能", "Save skill")}</button>
                        </div>`
                     : `<div class="qin-btn-group" style="margin-bottom:10px;">
-                            <button type="button" class="qin-btn-xs" data-sk="import">${icon('upload', 12)} 导入 JSON</button>
-                            <button type="button" class="qin-btn-xs" data-sk="new">${icon('plus', 12)} 新建技能</button>
-                            <button type="button" class="qin-btn-xs" data-sk="export">${icon('download', 12)} 导出已勾选</button>
+                            <button type="button" class="qin-btn-xs" data-sk="import">${icon('upload', 12)} ${tr("导入 JSON", "Import JSON")}</button>
+                            <button type="button" class="qin-btn-xs" data-sk="new">${icon('plus', 12)} ${tr("新建技能", "New skill")}</button>
+                            <button type="button" class="qin-btn-xs" data-sk="export">${icon('download', 12)} ${tr("导出已勾选", "Export selected")}</button>
                             <input type="file" id="qin_skill_file" accept=".json,application/json" multiple hidden />
                        </div>
                        <div class="qin-skill-list">
@@ -586,22 +595,22 @@ export async function openSkillsModal({ enabledIds = [], onChange, scope = 'any'
                                     <div class="qin-skill-main">
                                         <div class="qin-skill-title">
                                             <strong>${escapeHtml(s.name)}</strong>
-                                            ${s.builtin ? '<span class="qin-badge">内置</span>' : ''}
-                                            ${s.scope && s.scope !== 'any' ? `<span class="qin-badge">${s.scope === 'edit' ? '精修' : '工坊'}</span>` : ''}
-                                            ${(s.templates || []).length ? `<span class="qin-badge is-accent">${s.templates.length} 个模板</span>` : ''}
+                                            ${s.builtin ? `<span class="qin-badge">${tr("内置", "Built-in")}</span>` : ''}
+                                            ${s.scope && s.scope !== 'any' ? `<span class="qin-badge">${s.scope === 'edit' ? tr("精修", "Retouch") : tr("工坊", "Workshop")}</span>` : ''}
+                                            ${(s.templates || []).length ? `<span class="qin-badge is-accent">${tr(`${s.templates.length} 个模板`, tr.format`${s.templates.length} templates`)}</span>` : ''}
                                         </div>
                                         <span class="qin-meta-dim">${escapeHtml(s.description || '')}</span>
                                     </div>
                                     <div class="qin-btn-group">
-                                        <button type="button" class="qin-icon-btn is-sm" data-sk-edit="${escapeHtml(s.id)}" title="${s.builtin ? '复制为自定义后编辑' : '编辑'}">${icon('edit', 12)}</button>
-                                        ${s.builtin ? '' : `<button type="button" class="qin-icon-btn is-sm" data-sk-del="${escapeHtml(s.id)}" title="删除">${icon('trash', 12)}</button>`}
+                                        <button type="button" class="qin-icon-btn is-sm" data-sk-edit="${escapeHtml(s.id)}" title="${s.builtin ? tr("复制为自定义后编辑", "Copy as custom skill to edit") : tr("编辑", "Edit")}">${icon('edit', 12)}</button>
+                                        ${s.builtin ? '' : `<button type="button" class="qin-icon-btn is-sm" data-sk-del="${escapeHtml(s.id)}" title="${tr("删除", "Delete")}">${icon('trash', 12)}</button>`}
                                     </div>
                                 </label>`,
                             )
                             .join('')}
                        </div>
                        <div class="qin-btn-group" style="justify-content:flex-end;margin-top:12px;">
-                            <button type="button" class="qin-btn qin-btn-primary" data-sk="apply">${icon('check', 13)} 应用到当前会话（${enabled.size}）</button>
+                            <button type="button" class="qin-btn qin-btn-primary" data-sk="apply">${icon('check', 13)} ${tr(`应用到当前会话（${enabled.size}）`, tr.format`Apply to session (${enabled.size})`)}</button>
                        </div>`
             }
         </div>`;
@@ -617,7 +626,7 @@ export async function openSkillsModal({ enabledIds = [], onChange, scope = 'any'
         modal.querySelector('[data-sk="apply"]')?.addEventListener('click', () => {
             onChange?.([...enabled]);
             close();
-            showToast(`已启用 ${enabled.size} 个技能`, 'success');
+            showToast(tr(`已启用 ${enabled.size} 个技能`, tr.format`Enabled ${enabled.size} skills`), 'success');
         });
         const fileInput = modal.querySelector('#qin_skill_file');
         modal.querySelector('[data-sk="import"]')?.addEventListener('click', () => fileInput?.click());
@@ -630,7 +639,7 @@ export async function openSkillsModal({ enabledIds = [], onChange, scope = 'any'
                     else if (Array.isArray(parsed?.skills)) items.push(...parsed.skills);
                     else items.push(parsed);
                 } catch {
-                    showToast(`${f.name} 不是合法 JSON`, 'error');
+                    showToast(tr(`${f.name} 不是合法 JSON`, tr.format`${f.name} is not valid JSON`), 'error');
                 }
             }
             if (!items.length) return;
@@ -638,7 +647,7 @@ export async function openSkillsModal({ enabledIds = [], onChange, scope = 'any'
             if (res?.skills) {
                 res.skills.forEach(s => enabled.add(s.id));
                 skills = await loadSkills(true);
-                showToast(`已导入 ${res.skills.length} 个技能并勾选`, 'success');
+                showToast(tr(`已导入 ${res.skills.length} 个技能并勾选`, tr.format`Imported and selected ${res.skills.length} skills`), 'success');
                 render();
             }
         });
@@ -651,7 +660,7 @@ export async function openSkillsModal({ enabledIds = [], onChange, scope = 'any'
                     chosen.push(rest);
                 }
             }
-            if (!chosen.length) return showToast('请先勾选要导出的技能', 'warn');
+            if (!chosen.length) return showToast(tr("请先勾选要导出的技能", "Select skills to export first"), 'warn');
             downloadTextFile(`qin-skills-${Date.now()}.json`, JSON.stringify(chosen.length === 1 ? chosen[0] : { format: 'qin-agent-skill-bundle', skills: chosen }, null, 2));
         });
         modal.querySelector('[data-sk="new"]')?.addEventListener('click', () => {
@@ -675,7 +684,7 @@ export async function openSkillsModal({ enabledIds = [], onChange, scope = 'any'
         modal.querySelectorAll('[data-sk-del]').forEach(btn =>
             btn.addEventListener('click', async e => {
                 e.preventDefault();
-                if (!confirm('删除这个自定义技能？')) return;
+                if (!confirm(tr("删除这个自定义技能？", "Delete this custom skill?"))) return;
                 await studioApi.agentDeleteSkill(btn.dataset.skDel).catch(err => showToast(err.message, 'error'));
                 enabled.delete(btn.dataset.skDel);
                 skills = await loadSkills(true);
@@ -691,14 +700,14 @@ export async function openSkillsModal({ enabledIds = [], onChange, scope = 'any'
             try {
                 parsed = JSON.parse(modal.querySelector('#qin_skill_json').value);
             } catch (err) {
-                return showToast(`JSON 格式错误：${err.message}`, 'error');
+                return showToast(tr(`JSON 格式错误：${err.message}`, tr.format`Invalid JSON: ${err.message}`), 'error');
             }
             const res = await studioApi.agentSaveSkills([parsed]).catch(err => showToast(err.message, 'error'));
             if (res?.skills?.[0]) {
                 enabled.add(res.skills[0].id);
                 skills = await loadSkills(true);
                 editing = null;
-                showToast('技能已保存', 'success');
+                showToast(tr("技能已保存", "Skill saved"), 'success');
                 render();
             }
         });

@@ -6,6 +6,7 @@
  * - 支持另存为独立账号主题 JSON（持久化至 data/users/<uid>/themes/）、导入/导出（兼容 SillyTavern 主题 JSON 字段！）
  */
 
+import { t as tr } from './i18n.js';
 import { store } from './state.js';
 import { studioApi } from './api.js';
 import { escapeHtml, downloadTextFile, readFileAsDataUrl } from './canvas-utils.js';
@@ -14,10 +15,10 @@ import { showToast } from './ui-kit.js';
 import { dismissElement, runThemeTransition } from './motion.js';
 
 export const FONT_PRESETS = [
-    { id: 'sans', label: '现代无衬线 (Inter / 雅黑)', stack: "'Inter', -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei UI', sans-serif" },
-    { id: 'serif', label: '书卷宋体 (Noto Serif / 宋体 · 适合长文阅读)', stack: "'Noto Serif SC', 'Source Han Serif SC', 'Songti SC', 'SimSun', Georgia, serif" },
-    { id: 'kai', label: '雅致楷体 (楷体 · 轻小说感)', stack: "'LXGW WenKai', 'Kaiti SC', 'STKaiti', 'KaiTi', serif" },
-    { id: 'mono', label: '极客等宽 (JetBrains Mono)', stack: "'JetBrains Mono', 'Cascadia Code', Consolas, monospace" },
+    { id: 'sans', get label() { return tr("现代无衬线 (Inter / 雅黑)", "Modern Sans (Inter / YaHei)"); }, stack: "'Inter', -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei UI', sans-serif" },
+    { id: 'serif', get label() { return tr("书卷宋体 (Noto Serif / 宋体 · 适合长文阅读)", "Book Serif (Noto Serif / Songti, for long-form reading)"); }, stack: "'Noto Serif SC', 'Source Han Serif SC', 'Songti SC', 'SimSun', Georgia, serif" },
+    { id: 'kai', get label() { return tr("雅致楷体 (楷体 · 轻小说感)", "Elegant Kai (Kai style, for light novels)"); }, stack: "'LXGW WenKai', 'Kaiti SC', 'STKaiti', 'KaiTi', serif" },
+    { id: 'mono', get label() { return tr("极客等宽 (JetBrains Mono)", "Monospace (JetBrains Mono)"); }, stack: "'JetBrains Mono', 'Cascadia Code', Consolas, monospace" },
 ];
 
 /**
@@ -27,9 +28,9 @@ export const FONT_PRESETS = [
  * 光斑配色写在 experience.css 里，跟随 kind 切换；面板通透度沿用 layout.surfaceOpacity
  */
 export const SCENE_KINDS = [
-    { id: 'none', label: '无（纯色底）' },
-    { id: 'aurora', label: '暗房极光 · 冷光流动' },
-    { id: 'mist', label: '白瓷晨雾 · 暖雾流动' },
+    { id: 'none', get label() { return tr("无（纯色底）", "None (solid background)"); } },
+    { id: 'aurora', get label() { return tr("暗房极光 · 冷光流动", "Darkroom Aurora · cool glowing light"); } },
+    { id: 'mist', get label() { return tr("白瓷晨雾 · 暖雾流动", "Porcelain Mist · warm flowing mist"); } },
 ];
 
 export function normalizeScene(raw) {
@@ -615,7 +616,7 @@ export function applyThemeProfileToDom(profile) {
  * 导入主题 JSON（原生 qin-ui-theme 或自动兼容 SillyTavern 主题 JSON！）
  */
 export function normalizeImportedThemeJson(raw, fallbackName = '导入主题') {
-    if (!raw || typeof raw !== 'object') throw new Error('无效的主题 JSON');
+    if (!raw || typeof raw !== 'object') throw new Error(tr("无效的主题 JSON", "Invalid theme JSON"));
     if (raw.format === 'qin-ui-theme' && raw.colors && raw.layout) {
         return {
             ...raw,
@@ -659,12 +660,29 @@ export function normalizeImportedThemeJson(raw, fallbackName = '导入主题') {
         base.customCss = String(raw.custom_css || '');
         return base;
     }
-    throw new Error('未能识别主题格式，请导入 Qin 主题 JSON 或 SillyTavern 主题 JSON');
+    throw new Error(tr("未能识别主题格式，请导入 Qin 主题 JSON 或 SillyTavern 主题 JSON", "Unrecognized theme format. Import Qin or SillyTavern theme JSON."));
 }
 
 /**
  * 打开完整的 ST 级可视化「主题与外观工坊」模态弹窗
  */
+function themeDisplayName(theme, compact = false) {
+    const name = theme.name || '';
+    const match = name.match(/\s*[(（]([^)）]*)[)）]\s*$/);
+    const shortName = match ? name.slice(0, match.index) : name;
+    if (theme.builtin && match) return tr(compact ? shortName : name, match[1]);
+    return compact ? shortName : name;
+}
+
+function themeDisplayTagline(theme) {
+    if (!theme.builtin) return theme.tagline || '';
+    const english = {
+        darkroom_aurora: 'Aurora light in a midnight darkroom: frosted glass, flowing cool glows and amber accents.',
+        porcelain_mist: 'Porcelain in the morning mist: frosted glass, flowing warm mist and vermilion accents.',
+    }[theme.id];
+    return tr(theme.tagline || '', english || theme.tagline || '');
+}
+
 export function openThemeStudioModal() {
     const old = document.getElementById('qin_theme_modal');
     if (old) old.remove();
@@ -685,8 +703,8 @@ export function openThemeStudioModal() {
             <div class="qin-dialog-card" style="width:min(820px, 95vw);max-height:90dvh;overflow-y:auto;">
                 <div class="qin-modal-header">
                     <div>
-                        <h3>外观与主题</h3>
-                        <span class="qin-meta-dim">调整即时生效，可导入 SillyTavern 主题 JSON</span>
+                        <h3>${tr("外观与主题", "Appearance and themes")}</h3>
+                        <span class="qin-meta-dim">${tr("调整即时生效，可导入 SillyTavern 主题 JSON", "Changes apply instantly. SillyTavern theme JSON can be imported.")}</span>
                     </div>
                     <button type="button" class="qin-icon-btn" data-close="1">${icon('x', 15)}</button>
                 </div>
@@ -694,11 +712,11 @@ export function openThemeStudioModal() {
                 <!-- 预设主题切换与 JSON 导入导出 -->
                 <div class="qin-box" style="margin-top:0;">
                     <div class="qin-field-bar" style="margin-bottom:8px;">
-                        <span>主题</span>
+                        <span>${tr("主题", "Theme")}</span>
                         <div class="qin-btn-group">
-                            <button type="button" class="qin-btn-xs" id="thm_import_btn">${icon('upload', 11)} 导入主题 JSON</button>
-                            <button type="button" class="qin-btn-xs" id="thm_export_btn">${icon('download', 11)} 导出 JSON</button>
-                            <button type="button" class="qin-btn-xs qin-btn-accent" id="thm_save_new_btn">${icon('save', 11)} 另存为新主题</button>
+                            <button type="button" class="qin-btn-xs" id="thm_import_btn">${icon('upload', 11)} ${tr("导入主题 JSON", "Import theme JSON")}</button>
+                            <button type="button" class="qin-btn-xs" id="thm_export_btn">${icon('download', 11)} ${tr("导出 JSON", "Export JSON")}</button>
+                            <button type="button" class="qin-btn-xs qin-btn-accent" id="thm_save_new_btn">${icon('save', 11)} ${tr("另存为新主题", "Save as new theme")}</button>
                             ${isCustomSaved ? `<button type="button" class="qin-btn-xs is-danger" id="thm_del_btn">${icon('trash', 11)}</button>` : ''}
                             <input type="file" id="thm_import_file" accept=".json" hidden />
                         </div>
@@ -715,8 +733,8 @@ export function openThemeStudioModal() {
                                         <span class="qin-theme-hero-glass"><b></b><b></b><b style="background:${escapeHtml(t.colors.accent)}"></b></span>
                                     </span>
                                     <span class="qin-theme-hero-text">
-                                        <strong>${escapeHtml(t.name.replace(/\s*\(.*\)$/, ''))}<em>${t.baseMode === 'dark' ? '深色' : '浅色'}</em></strong>
-                                        <small>${escapeHtml(t.tagline || '')}</small>
+                                        <strong>${escapeHtml(themeDisplayName(t, true))}<em>${t.baseMode === 'dark' ? tr("深色", "Dark") : tr("浅色", "Light")}</em></strong>
+                                        <small>${escapeHtml(themeDisplayTagline(t))}</small>
                                     </span>
                                     ${cur.id === t.id ? `<span class="qin-theme-hero-check">${icon('check', 12)}</span>` : ''}
                                 </button>`,
@@ -734,7 +752,7 @@ export function openThemeStudioModal() {
                                         <i style="background:${escapeHtml(t.colors.accent)};"></i>
                                         <i style="background:${escapeHtml(t.colors.textPrimary)};"></i>
                                     </span>
-                                    <span class="qin-swatch-name" title="${escapeHtml(t.name)}">${escapeHtml(t.name.replace(/\s*[(（][^)）]*[)）]\s*$/, ''))}</span>
+                                    <span class="qin-swatch-name" title="${escapeHtml(themeDisplayName(t))}">${escapeHtml(themeDisplayName(t, true))}</span>
                                 </button>
                             `,
                                 )
@@ -746,33 +764,33 @@ export function openThemeStudioModal() {
                 <!-- 材质与氛围：任何主题都能叠加流动光斑 + 玻璃面板 -->
                 <div class="qin-box">
                     <div class="qin-field-bar" style="margin-bottom:10px;">
-                        <strong>材质与氛围</strong>
-                        <span class="qin-meta-dim">${l.bgImageUrl ? '已使用自定义壁纸，氛围背景暂停' : '流动光斑 + 磨砂玻璃面板，任何主题都能叠加'}</span>
+                        <strong>${tr("材质与氛围", "Materials and atmosphere")}</strong>
+                        <span class="qin-meta-dim">${l.bgImageUrl ? tr("已使用自定义壁纸，氛围背景暂停", "Atmospheric background is paused while custom wallpaper is active") : tr("流动光斑 + 磨砂玻璃面板，任何主题都能叠加", "Add flowing glows and frosted glass panels to any theme")}</span>
                     </div>
                     <div class="qin-two-col" style="gap:12px;">
                         <div style="display:flex;flex-direction:column;gap:10px;">
                             <label class="qin-field">
-                                <span>氛围背景</span>
+                                <span>${tr("氛围背景", "Atmospheric background")}</span>
                                 <select class="qin-select" id="thm_scene_kind">
                                     ${SCENE_KINDS.map(k => `<option value="${k.id}" ${(sceneCfg?.kind || 'none') === k.id ? 'selected' : ''}>${escapeHtml(k.label)}</option>`).join('')}
                                 </select>
                             </label>
                             <div class="qin-check-row">
-                                <label class="qin-check-mini"><input type="checkbox" id="thm_scene_motion" ${sceneCfg?.motion !== false ? 'checked' : ''} ${sceneCfg ? '' : 'disabled'} /><span>光斑缓慢流动</span></label>
-                                <label class="qin-check-mini"><input type="checkbox" id="thm_scene_grain" ${sceneCfg?.grain !== false ? 'checked' : ''} ${sceneCfg ? '' : 'disabled'} /><span>胶片颗粒</span></label>
+                                <label class="qin-check-mini"><input type="checkbox" id="thm_scene_motion" ${sceneCfg?.motion !== false ? 'checked' : ''} ${sceneCfg ? '' : 'disabled'} /><span>${tr("光斑缓慢流动", "Animated glow")}</span></label>
+                                <label class="qin-check-mini"><input type="checkbox" id="thm_scene_grain" ${sceneCfg?.grain !== false ? 'checked' : ''} ${sceneCfg ? '' : 'disabled'} /><span>${tr("胶片颗粒", "Film grain")}</span></label>
                             </div>
                         </div>
                         <div style="display:flex;flex-direction:column;gap:8px;">
                             <label class="qin-slider-row">
-                                <span>玻璃模糊 <strong class="mono">${sceneCfg ? sceneCfg.blur : 0}px</strong></span>
+                                <span>${tr("玻璃模糊", "Glass blur")} <strong class="mono">${sceneCfg ? sceneCfg.blur : 0}px</strong></span>
                                 <input type="range" min="0" max="40" step="1" value="${sceneCfg ? sceneCfg.blur : 0}" data-s-range="blur" ${sceneCfg ? '' : 'disabled'} />
                             </label>
                             <label class="qin-slider-row">
-                                <span>光斑强度 <strong class="mono">${Math.round((sceneCfg?.intensity ?? 1) * 100)}%</strong></span>
+                                <span>${tr("光斑强度", "Glow intensity")} <strong class="mono">${Math.round((sceneCfg?.intensity ?? 1) * 100)}%</strong></span>
                                 <input type="range" min="0.2" max="1.4" step="0.05" value="${sceneCfg?.intensity ?? 1}" data-s-range="intensity" ${sceneCfg ? '' : 'disabled'} />
                             </label>
                             <label class="qin-slider-row">
-                                <span>面板不透明度 <strong class="mono">${Math.round((l.surfaceOpacity ?? 1) * 100)}%</strong></span>
+                                <span>${tr("面板不透明度", "Panel opacity")} <strong class="mono">${Math.round((l.surfaceOpacity ?? 1) * 100)}%</strong></span>
                                 <input type="range" min="0.35" max="1" step="0.02" value="${l.surfaceOpacity ?? 1}" data-l-range="surfaceOpacity" />
                             </label>
                         </div>
@@ -782,33 +800,33 @@ export function openThemeStudioModal() {
                 <!-- 阅读排版与防拥挤控制 -->
                 <div class="qin-two-col" style="margin-top:12px;">
                     <div class="qin-box" style="margin-top:0;">
-                        <div class="qin-field-bar" style="margin-bottom:10px;"><strong>排版与阅读舒适度</strong></div>
+                        <div class="qin-field-bar" style="margin-bottom:10px;"><strong>${tr("排版与阅读舒适度", "Typography and readability")}</strong></div>
                         <div style="display:flex;flex-direction:column;gap:10px;">
                             <label class="qin-slider-row">
-                                <span>剧场阅读宽度 <strong class="mono" id="lbl_chat_w">${l.chatWidthPx}px</strong></span>
+                                <span>${tr("剧场阅读宽度", "Storyboard reading width")} <strong class="mono" id="lbl_chat_w">${l.chatWidthPx}px</strong></span>
                                 <input type="range" min="560" max="1320" step="20" value="${l.chatWidthPx || 840}" data-l-range="chatWidthPx" />
                             </label>
                             <label class="qin-slider-row">
-                                <span>正文字号 <strong class="mono" id="lbl_fs">${l.fontSizePx}px</strong></span>
+                                <span>${tr("正文字号", "Body font size")} <strong class="mono" id="lbl_fs">${l.fontSizePx}px</strong></span>
                                 <input type="range" min="13" max="22" step="0.5" value="${l.fontSizePx || 15}" data-l-range="fontSizePx" />
                             </label>
                             <label class="qin-slider-row">
-                                <span>段落行高 <strong class="mono" id="lbl_lh">${l.lineHeight}</strong></span>
+                                <span>${tr("段落行高", "Line height")} <strong class="mono" id="lbl_lh">${l.lineHeight}</strong></span>
                                 <input type="range" min="1.4" max="2.2" step="0.05" value="${l.lineHeight || 1.8}" data-l-range="lineHeight" />
                             </label>
                             <label class="qin-slider-row">
-                                <span>组件圆角 <strong class="mono" id="lbl_rad">${l.radiusPx}px</strong></span>
+                                <span>${tr("组件圆角", "Corner radius")} <strong class="mono" id="lbl_rad">${l.radiusPx}px</strong></span>
                                 <input type="range" min="0" max="18" step="1" value="${l.radiusPx ?? 10}" data-l-range="radiusPx" />
                             </label>
                             <label class="qin-field">
-                                <span>字体风格</span>
+                                <span>${tr("字体风格", "Font style")}</span>
                                 <select class="qin-select" id="thm_font_preset">
                                     ${FONT_PRESETS.map(f => `<option value="${f.id}" ${l.fontPreset === f.id ? 'selected' : ''}>${escapeHtml(f.label)}</option>`).join('')}
                                 </select>
                             </label>
                             <div class="qin-check-row" style="margin-top:2px;">
-                                <label class="qin-check-mini"><input type="checkbox" id="thm_borderless" ${l.borderlessChat ? 'checked' : ''} /><span>无框纯纸张对话流（ST 风）</span></label>
-                                <label class="qin-check-mini"><input type="checkbox" id="thm_hide_av" ${l.hideAvatars ? 'checked' : ''} /><span>隐藏对话头像</span></label>
+                                <label class="qin-check-mini"><input type="checkbox" id="thm_borderless" ${l.borderlessChat ? 'checked' : ''} /><span>${tr("无框纯纸张对话流（ST 风）", "Borderless chat layout (ST style)")}</span></label>
+                                <label class="qin-check-mini"><input type="checkbox" id="thm_hide_av" ${l.hideAvatars ? 'checked' : ''} /><span>${tr("隐藏对话头像", "Hide chat avatars")}</span></label>
                             </div>
                         </div>
                     </div>
@@ -816,22 +834,22 @@ export function openThemeStudioModal() {
                     <!-- 色彩调色板与壁纸毛玻璃 -->
                     <div class="qin-box" style="margin-top:0;">
                         <div class="qin-field-bar" style="margin-bottom:10px;">
-                            <strong>色彩与背景壁纸</strong>
+                            <strong>${tr("色彩与背景壁纸", "Colors and wallpaper")}</strong>
                             <div class="qin-seg-ctrl is-sm" id="thm_base_seg">
-                                <button type="button" class="${cur.baseMode !== 'dark' ? 'is-active' : ''}" data-bm="light">浅色基底</button>
-                                <button type="button" class="${cur.baseMode === 'dark' ? 'is-active' : ''}" data-bm="dark">深色基底</button>
+                                <button type="button" class="${cur.baseMode !== 'dark' ? 'is-active' : ''}" data-bm="light">${tr("浅色基底", "Light base")}</button>
+                                <button type="button" class="${cur.baseMode === 'dark' ? 'is-active' : ''}" data-bm="dark">${tr("深色基底", "Dark base")}</button>
                             </div>
                         </div>
                         <div class="qin-color-grid">
                             ${[
-                                ['bgApp', '页面底色'],
-                                ['bgSurface', '卡片表面'],
-                                ['bgSurface2', '次级面板'],
-                                ['border', '分割线色'],
-                                ['textPrimary', '正文主色'],
-                                ['textQuote', '对话引号'],
-                                ['textItalic', '斜体描写'],
-                                ['accent', '强调主色'],
+                                ['bgApp', tr("页面底色", "App background")],
+                                ['bgSurface', tr("卡片表面", "Card surface")],
+                                ['bgSurface2', tr("次级面板", "Secondary panel")],
+                                ['border', tr("分割线色", "Border color")],
+                                ['textPrimary', tr("正文主色", "Primary text")],
+                                ['textQuote', tr("对话引号", "Dialogue quotes")],
+                                ['textItalic', tr("斜体描写", "Italic narration")],
+                                ['accent', tr("强调主色", "Accent")],
                             ]
                                 .map(
                                     ([k, label]) => `
@@ -847,16 +865,16 @@ export function openThemeStudioModal() {
                         <div class="qin-divider" style="margin:10px 0;"></div>
 
                         <div class="qin-field-bar">
-                            <span>自定义背景壁纸</span>
+                            <span>${tr("自定义背景壁纸", "Custom wallpaper")}</span>
                             <div class="qin-btn-group">
-                                <button type="button" class="qin-btn-xs" id="thm_upload_bg">${icon('upload', 11)} 上传壁纸</button>
-                                ${l.bgImageUrl ? `<button type="button" class="qin-btn-xs is-danger" id="thm_clear_bg">清除壁纸</button>` : ''}
+                                <button type="button" class="qin-btn-xs" id="thm_upload_bg">${icon('upload', 11)} ${tr("上传壁纸", "Upload wallpaper")}</button>
+                                ${l.bgImageUrl ? `<button type="button" class="qin-btn-xs is-danger" id="thm_clear_bg">${tr("清除壁纸", "Clear wallpaper")}</button>` : ''}
                                 <input type="file" id="thm_bg_file" accept="image/*" hidden />
                             </div>
                         </div>
                         <div style="display:flex;flex-direction:column;gap:8px;margin-top:8px;">
                             <label class="qin-slider-row">
-                                <span>壁纸模糊度 <strong class="mono">${l.bgBlurPx || 0}px</strong></span>
+                                <span>${tr("壁纸模糊度", "Wallpaper blur")} <strong class="mono">${l.bgBlurPx || 0}px</strong></span>
                                 <input type="range" min="0" max="24" step="1" value="${l.bgBlurPx || 0}" data-l-range="bgBlurPx" />
                             </label>
                         </div>
@@ -865,8 +883,8 @@ export function openThemeStudioModal() {
 
                 <!-- 自定义 CSS -->
                 <details class="qin-box" style="margin-top:12px;">
-                    <summary class="qin-param-group-head"><span>${icon('sliders', 13)} 高级自定义 CSS（实时注入，随主题导出）</span></summary>
-                    <textarea id="thm_custom_css" class="qin-textarea mono" rows="4" style="margin-top:8px;font-size:12px;" placeholder="/* 例如：.qin-rp-prose { letter-spacing: 0.03em; } */">${escapeHtml(cur.customCss || '')}</textarea>
+                    <summary class="qin-param-group-head"><span>${icon('sliders', 13)} ${tr("高级自定义 CSS（实时注入，随主题导出）", "Advanced custom CSS (applied instantly and exported with theme)")}</span></summary>
+                    <textarea id="thm_custom_css" class="qin-textarea mono" rows="4" style="margin-top:8px;font-size:12px;" placeholder="${tr("/* 例如：.qin-rp-prose { letter-spacing: 0.03em; } */", "/* Example: .qin-rp-prose { letter-spacing: 0.03em; } */")}">${escapeHtml(cur.customCss || '')}</textarea>
                 </details>
             </div>
         `;
@@ -965,9 +983,9 @@ export function openThemeStudioModal() {
                     if ((t.layout.surfaceOpacity ?? 1) >= 0.98) t.layout.surfaceOpacity = 0.86;
                 });
                 draw();
-                showToast('背景壁纸已生效，可拖动毛玻璃不透明度与模糊度微调', 'success');
+                showToast(tr("背景壁纸已生效，可拖动毛玻璃不透明度与模糊度微调", "Wallpaper applied. Adjust glass opacity and blur to fine-tune the effect."), 'success');
             } catch (err) {
-                showToast(err?.message || '上传壁纸失败', 'error');
+                showToast(err?.message || tr("上传壁纸失败", "Failed to upload wallpaper"), 'error');
             }
         });
         modal.querySelector('#thm_clear_bg')?.addEventListener('click', () => {
@@ -976,7 +994,7 @@ export function openThemeStudioModal() {
         });
 
         modal.querySelector('#thm_save_new_btn')?.addEventListener('click', async () => {
-            const name = prompt('请输入新主题名称（例如：Qin_Paper_Yellow_My）：', cur.name);
+            const name = prompt(tr("请输入新主题名称（例如：Qin_Paper_Yellow_My）：", "Enter a new theme name (e.g. Qin_Paper_Yellow_My):"), cur.name);
             if (!name?.trim()) return;
             const copy = JSON.parse(JSON.stringify(getActiveThemeProfile()));
             delete copy.id;
@@ -989,21 +1007,21 @@ export function openThemeStudioModal() {
             store.config.uiTheme = res.theme;
             store.scheduleSave(true);
             draw();
-            showToast(`已保存自定义主题「${res.theme.name}」`, 'success');
+            showToast(tr(`已保存自定义主题「${res.theme.name}」`, tr.format`Saved custom theme “${res.theme.name}”`), 'success');
         });
 
         modal.querySelector('#thm_del_btn')?.addEventListener('click', async () => {
-            if (!isCustomSaved || !confirm(`确定删除自定义主题「${cur.name}」吗？`)) return;
+            if (!isCustomSaved || !confirm(tr(`确定删除自定义主题「${cur.name}」吗？`, tr.format`Delete the custom theme “${cur.name}”?`))) return;
             await studioApi.deleteTheme(cur.id);
             await store.refreshCustomThemes();
             draw();
-            showToast('主题已删除', 'success');
+            showToast(tr("主题已删除", "Theme deleted"), 'success');
         });
 
         modal.querySelector('#thm_export_btn')?.addEventListener('click', () => {
             const p = getActiveThemeProfile();
             downloadTextFile(`${(p.name || 'qin_theme').replace(/[^\w\u4e00-\u9fa5-]/g, '_')}.qin-theme.json`, JSON.stringify(p, null, 2));
-            showToast('已导出主题 JSON', 'success');
+            showToast(tr("已导出主题 JSON", "Theme JSON exported"), 'success');
         });
 
         const impFile = modal.querySelector('#thm_import_file');
@@ -1020,9 +1038,9 @@ export function openThemeStudioModal() {
                 applyThemeProfileToDom(res.theme);
                 store.scheduleSave(true);
                 draw();
-                showToast(`已导入并应用主题「${res.theme.name}」`, 'success');
+                showToast(tr(`已导入并应用主题「${res.theme.name}」`, tr.format`Imported and applied theme “${res.theme.name}”`), 'success');
             } catch (err) {
-                showToast(err?.message || '主题导入失败', 'error');
+                showToast(err?.message || tr("主题导入失败", "Failed to import theme"), 'error');
             }
         });
     };

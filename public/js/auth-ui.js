@@ -10,25 +10,26 @@ import { icon } from './icons.js';
 import { showToast } from './ui-kit.js';
 import { EASE_OUT, dismissElement, prefersReducedMotion } from './motion.js';
 import { queueEngine } from './queue-engine.js';
+import { languageOptionsHtml, setLanguage, t } from './i18n.js';
 
 const LAST_USER_KEY = 'qin_last_username';
 const USERNAME_RE = /^[A-Za-z0-9_-]{2,32}$/;
 let gateThemeObserver = null;
 const AUTH_COPY = {
     login: {
-        sub: '登录后进入你的独立创作空间',
-        submit: '登录',
-        busy: '正在验证…',
-        done: '欢迎回来',
-        placeholder: '输入密码',
+        get sub() { return t('登录后进入你的独立创作空间', 'Sign in to your private creative workspace'); },
+        get submit() { return t('登录', 'Sign in'); },
+        get busy() { return t('正在验证…', 'Signing in…'); },
+        get done() { return t('欢迎回来', 'Welcome back'); },
+        get placeholder() { return t('输入密码', 'Enter password'); },
         autocomplete: 'current-password',
     },
     register: {
-        sub: '创建账号后会得到一份独立的数据目录',
-        submit: '创建账号',
-        busy: '正在创建…',
-        done: '空间已建好',
-        placeholder: '至少 4 位',
+        get sub() { return t('创建账号后会得到一份独立的数据目录', 'Create an account for your own private workspace'); },
+        get submit() { return t('创建账号', 'Create account'); },
+        get busy() { return t('正在创建…', 'Creating…'); },
+        get done() { return t('空间已建好', 'Workspace ready'); },
+        get placeholder() { return t('至少 4 位', 'At least 4 characters'); },
         autocomplete: 'new-password',
     },
 };
@@ -64,18 +65,18 @@ function rememberUsername(name) {
  */
 export function describeAuthError(err) {
     const msg = String(err?.message || '').trim();
-    if (!err?.status) return { message: '连不上工作室服务。请确认工作室还在运行，网络正常后再试。', fields: [] };
+    if (!err?.status) return { message: t('连不上工作室服务。请确认工作室还在运行，网络正常后再试。', 'Cannot reach the studio. Check that the server is running and your network is connected.'), fields: [] };
     if (err.status === 401) {
-        return { message: '用户名或密码不对。密码区分大小写，可以点右侧的眼睛看看输入的内容。', fields: ['username', 'password'] };
+        return { message: t('用户名或密码不对。密码区分大小写，可以点右侧的眼睛看看输入的内容。', 'Incorrect username or password. Passwords are case-sensitive. Use the eye button to check your entry.'), fields: ['username', 'password'] };
     }
-    if (err.status === 409) return { message: `${msg || '这个用户名已被占用'}，换一个用户名试试。`, fields: ['username'] };
-    if (err.status === 403) return { message: msg || '没有权限执行这个操作。', fields: [] };
+    if (err.status === 409) return { message: t(`${msg || '这个用户名已被占用'}，换一个用户名试试。`, 'That username is already taken. Try another.'), fields: ['username'] };
+    if (err.status === 403) return { message: msg || t('没有权限执行这个操作。', 'Permission denied.'), fields: [] };
     if (err.status === 400) {
         if (/用户名/.test(msg)) return { message: msg, fields: ['username'] };
         if (/密码/.test(msg)) return { message: msg, fields: ['password'] };
     }
-    if (err.status >= 500) return { message: `工作室服务出错了（${msg || err.status}）。稍后再试，或查看服务端日志。`, fields: [] };
-    return { message: msg || '登录失败，请稍后再试。', fields: [] };
+    if (err.status >= 500) return { message: t(`工作室服务出错了（${msg || err.status}）。稍后再试，或查看服务端日志。`, t.format`Studio server error (${msg || err.status}). Try again later or check the server logs.`), fields: [] };
+    return { message: msg || t('登录失败，请稍后再试。', 'Sign-in failed. Please try again later.'), fields: [] };
 }
 
 function authFieldMarkup({ name, label, iconName, input, extraLabel = '', eye = false }) {
@@ -85,7 +86,7 @@ function authFieldMarkup({ name, label, iconName, input, extraLabel = '', eye = 
             <div class="qin-auth-control ${eye ? 'has-eye' : ''}">
                 ${icon(iconName, 16)}
                 ${input}
-                ${eye ? `<button type="button" class="qin-auth-eye" data-auth-eye aria-label="显示密码" aria-pressed="false">${icon('eye', 16)}</button>` : ''}
+                ${eye ? `<button type="button" class="qin-auth-eye" data-auth-eye aria-label="${t('显示密码', 'Show password')}" aria-pressed="false">${icon('eye', 16)}</button>` : ''}
             </div>
         </div>`;
 }
@@ -99,38 +100,38 @@ function authGateMarkup({ sceneKind, allowRegistration, lastUsername }) {
             <span class="qin-auth-ring" aria-hidden="true"></span>
             <header class="qin-auth-brand">
                 <div class="qin-auth-mark">${AUTH_MARK_SVG}</div>
-                <h1 id="qin_auth_title">Qin 图视工作室</h1>
+                <h1 id="qin_auth_title">${t('Qin 图视工作室', 'Qin Vision Studio')}</h1>
                 <p data-auth-sub>${copy.sub}</p>
             </header>
             ${allowRegistration ? `
-            <div class="qin-auth-seg" role="group" aria-label="登录或注册">
-                <button type="button" data-auth-mode="login" aria-pressed="true">登录</button>
-                <button type="button" data-auth-mode="register" aria-pressed="false">注册新账号</button>
+            <div class="qin-auth-seg" role="group" aria-label="${t('登录或注册', 'Sign in or register')}">
+                <button type="button" data-auth-mode="login" aria-pressed="true">${t('登录', 'Sign in')}</button>
+                <button type="button" data-auth-mode="register" aria-pressed="false">${t('注册新账号', 'Register')}</button>
             </div>` : ''}
             <form class="qin-auth-form" id="qin_auth_form" novalidate>
                 ${authFieldMarkup({
                     name: 'username',
-                    label: '用户名',
+                    label: t('用户名', 'Username'),
                     iconName: 'user',
-                    input: `<input id="auth_username" name="username" type="text" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" maxlength="32" enterkeyhint="next" placeholder="字母、数字、下划线" value="${escapeHtml(lastUsername)}" aria-describedby="qin_auth_error" />`,
+                    input: `<input id="auth_username" name="username" type="text" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" maxlength="32" enterkeyhint="next" placeholder="${t('字母、数字、下划线', 'Letters, numbers, underscores')}" value="${escapeHtml(lastUsername)}" aria-describedby="qin_auth_error" />`,
                 })}
                 <div class="qin-auth-collapse" data-collapse="display">
                     <div>
                         ${authFieldMarkup({
                             name: 'display',
-                            label: '显示昵称',
+                            label: t('显示昵称', 'Display name'),
                             iconName: 'sparkles',
-                            extraLabel: '<span>可选</span>',
-                            input: '<input id="auth_display" name="display" type="text" autocomplete="nickname" maxlength="40" enterkeyhint="next" placeholder="例如：导演阿清" />',
+                            extraLabel: `<span>${t('可选', 'Optional')}</span>`,
+                            input: `<input id="auth_display" name="display" type="text" autocomplete="nickname" maxlength="40" enterkeyhint="next" placeholder="${t('例如：导演阿清', 'e.g. Director Qin')}" />`,
                         })}
                     </div>
                 </div>
                 ${authFieldMarkup({
                     name: 'password',
-                    label: '密码',
+                    label: t('密码', 'Password'),
                     iconName: 'key',
                     eye: true,
-                    extraLabel: `<span class="qin-auth-caps" role="status">${icon('capsLock', 12)} 大写锁定已开启</span>`,
+                    extraLabel: `<span class="qin-auth-caps" role="status">${icon('capsLock', 12)} ${t('大写锁定已开启', 'Caps Lock is on')}</span>`,
                     input: `<input id="auth_password" name="password" type="password" autocomplete="${copy.autocomplete}" enterkeyhint="go" placeholder="${copy.placeholder}" aria-describedby="qin_auth_error" />`,
                 })}
                 <div class="qin-auth-error" id="qin_auth_error" role="alert">
@@ -143,7 +144,11 @@ function authGateMarkup({ sceneKind, allowRegistration, lastUsername }) {
                     <span class="qin-auth-done" aria-hidden="true">${icon('check', 16)}</span>
                 </button>
             </form>
-            <p class="qin-auth-foot">每个账号的数据独立存放，互不可见</p>
+            <p class="qin-auth-foot">${t('每个账号的数据独立存放，互不可见', 'Each account has its own private data.')}</p>
+            <div class="qin-inline-row" style="justify-content:center;margin-top:12px;">
+                <label for="qin_auth_language">${icon('globe', 14)} <span data-auth-language-label>${t('语言', 'Language')}</span></label>
+                <select id="qin_auth_language" class="qin-select" style="width:auto;">${languageOptionsHtml()}</select>
+            </div>
         </section>`;
 }
 
@@ -241,6 +246,7 @@ export function renderAuthGateOverlay(onSuccess) {
 
     function setBusy(on) {
         busy = on;
+        gate.querySelector('#qin_auth_language').disabled = on;
         submit.setAttribute('aria-busy', String(on));
         submitLabel.textContent = on ? AUTH_COPY[mode].busy : AUTH_COPY[mode].submit;
     }
@@ -265,6 +271,33 @@ export function renderAuthGateOverlay(onSuccess) {
         if (btn) setMode(btn.dataset.authMode);
     });
 
+    gate.querySelector('#qin_auth_language').addEventListener('change', e => {
+        if (busy || !setLanguage(e.target.value)) return;
+        const copy = AUTH_COPY[mode];
+        gate.querySelector('#qin_auth_title').textContent = t('Qin 图视工作室', 'Qin Vision Studio');
+        sub.textContent = copy.sub;
+        submitLabel.textContent = copy.submit;
+        const seg = gate.querySelector('.qin-auth-seg');
+        if (seg) {
+            seg.setAttribute('aria-label', t('登录或注册', 'Sign in or register'));
+            seg.querySelector('[data-auth-mode="login"]').textContent = t('登录', 'Sign in');
+            seg.querySelector('[data-auth-mode="register"]').textContent = t('注册新账号', 'Register');
+        }
+        gate.querySelector('label[for="auth_username"]').textContent = t('用户名', 'Username');
+        gate.querySelector('label[for="auth_display"]').textContent = t('显示昵称', 'Display name');
+        collapse.querySelector('.qin-auth-label span').textContent = t('可选', 'Optional');
+        gate.querySelector('label[for="auth_password"]').textContent = t('密码', 'Password');
+        userInput.placeholder = t('字母、数字、下划线', 'Letters, numbers, underscores');
+        displayInput.placeholder = t('例如：导演阿清', 'e.g. Director Qin');
+        passInput.placeholder = copy.placeholder;
+        caps.innerHTML = `${icon('capsLock', 12)} ${t('大写锁定已开启', 'Caps Lock is on')}`;
+        eye.setAttribute('aria-label', passInput.type === 'password' ? t('显示密码', 'Show password') : t('隐藏密码', 'Hide password'));
+        gate.querySelector('.qin-auth-foot').textContent = t('每个账号的数据独立存放，互不可见', 'Each account has its own private data.');
+        gate.querySelector('[data-auth-language-label]').textContent = t('语言', 'Language');
+        clearError();
+        store.emit('language');
+    });
+
     // 改动了标红的那一栏 = 正在修正，整条错误提示收起
     form.addEventListener('input', e => {
         const name = e.target.closest('.qin-auth-field')?.dataset.field;
@@ -283,7 +316,7 @@ export function renderAuthGateOverlay(onSuccess) {
         const { selectionStart, selectionEnd } = passInput;
         passInput.type = show ? 'text' : 'password';
         eye.setAttribute('aria-pressed', String(show));
-        eye.setAttribute('aria-label', show ? '隐藏密码' : '显示密码');
+        eye.setAttribute('aria-label', show ? t('隐藏密码', 'Hide password') : t('显示密码', 'Show password'));
         eye.innerHTML = icon(show ? 'eyeOff' : 'eye', 16);
         if (document.activeElement === passInput && selectionStart !== null) passInput.setSelectionRange(selectionStart, selectionEnd);
     });
@@ -296,12 +329,12 @@ export function renderAuthGateOverlay(onSuccess) {
         const displayName = displayInput.value.trim();
         clearError();
         // 先在本地把能查的查掉，不必等服务端返回
-        if (!username) return showError({ message: '先填写用户名。', fields: ['username'] });
+        if (!username) return showError({ message: t('先填写用户名。', 'Enter a username.'), fields: ['username'] });
         if (mode === 'register' && !USERNAME_RE.test(username)) {
-            return showError({ message: '用户名需为 2~32 位字母、数字、下划线或连字符。', fields: ['username'] });
+            return showError({ message: t('用户名需为 2~32 位字母、数字、下划线或连字符。', 'Use 2–32 letters, numbers, underscores or hyphens.'), fields: ['username'] });
         }
-        if (!password) return showError({ message: '还没有输入密码。', fields: ['password'] });
-        if (mode === 'register' && password.length < 4) return showError({ message: '密码至少需要 4 位。', fields: ['password'] });
+        if (!password) return showError({ message: t('还没有输入密码。', 'Enter a password.'), fields: ['password'] });
+        if (mode === 'register' && password.length < 4) return showError({ message: t('密码至少需要 4 位。', 'Use at least 4 characters.'), fields: ['password'] });
 
         setBusy(true);
         try {
@@ -321,7 +354,7 @@ export function renderAuthGateOverlay(onSuccess) {
         } catch (err) {
             submit.classList.remove('is-success');
             setBusy(false);
-            showError({ message: `已登录，但载入工作室失败：${err?.message || err}。刷新页面重试。`, fields: [] });
+            showError({ message: t(`已登录，但载入工作室失败：${err?.message || err}。刷新页面重试。`, t.format`Signed in, but the workspace could not load: ${err?.message || err}. Refresh and try again.`), fields: [] });
             return;
         }
         leaveGate();
@@ -364,7 +397,7 @@ export function openAccountModal() {
     const changeWorkspace = async changeSession => {
         if (switchingWorkspace) return;
         if (queueEngine.getSnapshot().activeCount > 0) {
-            showToast('请先完成或取消正在运行及排队的任务，再切换账号。', 'warn');
+            showToast(t('请先完成或取消正在运行及排队的任务，再切换账号。', 'Finish or cancel running and queued tasks before switching accounts.'), 'warn');
             return;
         }
         switchingWorkspace = true;
@@ -375,7 +408,7 @@ export function openAccountModal() {
             // 新页面重新建立所有运行态，不复用前一个账号的队列、参考图或对话。
             window.location.reload();
         } catch (err) {
-            showToast(`未切换账号：${err.message || err}`, 'error');
+            showToast(t(`未切换账号：${err.message || err}`, t.format`Account switch failed: ${err.message || err}`), 'error');
             switchingWorkspace = false;
             modal.inert = false;
         }
@@ -390,8 +423,8 @@ export function openAccountModal() {
             <div class="qin-dialog-card is-wide">
                 <div class="qin-modal-header">
                     <div>
-                        <h3>${icon('shield', 16)} 账号与多端隔离空间管理</h3>
-                        <span class="qin-meta-dim">每个账号拥有完全独立的物理存储目录 <code>data/users/${escapeHtml(user?.userId || '')}/</code>，预设、角色卡、聊天记录与图库互不可见</span>
+                        <h3>${icon('shield', 16)} ${t('账号与多端隔离空间管理', 'Accounts and private workspaces')}</h3>
+                        <span class="qin-meta-dim">${t('每个账号拥有完全独立的物理存储目录', 'Each account has its own storage directory')} <code>data/users/${escapeHtml(user?.userId || '')}/</code>${t('，预设、角色卡、聊天记录与图库互不可见', ' with private presets, character cards, chats and gallery.')}</span>
                     </div>
                     <button type="button" class="qin-icon-btn" data-close="1">${icon('x', 15)}</button>
                 </div>
@@ -399,13 +432,13 @@ export function openAccountModal() {
                 <div class="qin-box" style="margin-top:0;">
                     <div class="qin-field-bar">
                         <div class="qin-inline-row" style="gap:8px;">
-                            <strong>${escapeHtml(user?.displayName || user?.username || '本地账号')}</strong>
-                            <span class="qin-badge is-accent">${user?.role === 'admin' ? '管理员' : '成员'}</span>
+                            <strong>${escapeHtml(user?.displayName || user?.username || t('本地账号', 'Local account'))}</strong>
+                            <span class="qin-badge is-accent">${user?.role === 'admin' ? t('管理员', 'Admin') : t('成员', 'Member')}</span>
                             <code class="qin-meta-dim">@${escapeHtml(user?.username || '')}</code>
                         </div>
                         <div class="qin-btn-group">
-                            <button type="button" class="qin-btn-xs" id="acc_change_pwd">${icon('key', 11)} 修改密码</button>
-                            ${isMulti ? `<button type="button" class="qin-btn-xs is-danger" id="acc_logout">${icon('logout', 11)} 退出登录</button>` : ''}
+                            <button type="button" class="qin-btn-xs" id="acc_change_pwd">${icon('key', 11)} ${t('修改密码', 'Change password')}</button>
+                            ${isMulti ? `<button type="button" class="qin-btn-xs is-danger" id="acc_logout">${icon('logout', 11)} ${t('退出登录', 'Sign out')}</button>` : ''}
                         </div>
                     </div>
                 </div>
@@ -413,16 +446,16 @@ export function openAccountModal() {
                 ${isAdmin
                 ? `<div class="qin-box">
                             <div class="qin-field-bar">
-                                <span>运行模式（支持本机单账号 / 局域网与公网多账号密码隔离）</span>
-                                <span class="qin-badge ${isMulti ? 'is-ok' : ''}">${isMulti ? '多账号登录保护已开启' : '本地单账号免密模式'}</span>
+                                <span>${t('运行模式（支持本机单账号 / 局域网与公网多账号密码隔离）', 'Access mode (local or multi-account with password protection)')}</span>
+                                <span class="qin-badge ${isMulti ? 'is-ok' : ''}">${isMulti ? t('多账号登录保护已开启', 'Multi-account protection on') : t('本地单账号免密模式', 'Local password-free mode')}</span>
                             </div>
                             <div class="qin-inline-row" style="margin-top:10px;justify-content:space-between;flex-wrap:wrap;">
                                 <label class="qin-check-mini">
                                     <input type="checkbox" id="acc_allow_reg" ${system?.allowRegistration ? 'checked' : ''} />
-                                    <span>允许局域网/公网访客自主注册新账号</span>
+                                    <span>${t('允许局域网/公网访客自主注册新账号', 'Allow visitors to register accounts')}</span>
                                 </label>
                                 <button type="button" class="qin-btn ${isMulti ? '' : 'qin-btn-primary'}" id="acc_toggle_mode">
-                                    ${isMulti ? '切回本地单账号免密模式' : '开启局域网/公网多账号保护模式'}
+                                    ${isMulti ? t('切回本地单账号免密模式', 'Switch to local mode') : t('开启局域网/公网多账号保护模式', 'Enable multi-account protection')}
                                 </button>
                             </div>
                         </div>`
@@ -432,8 +465,8 @@ export function openAccountModal() {
                 ${(!isMulti || isAdmin)
                 ? `<div class="qin-box">
                             <div class="qin-field-bar">
-                                <span>${isMulti ? '系统全部隔离账号' : '本地多工作空间账号（可免密一键切换隔离空间）'} (${accounts.length})</span>
-                                <button type="button" class="qin-btn-xs qin-btn-accent" id="acc_create_sub">${icon('plus', 11)} 新建隔离账号</button>
+                                <span>${isMulti ? t('系统全部隔离账号', 'All private accounts') : t('本地多工作空间账号（可免密一键切换隔离空间）', 'Local workspaces (quick switching)')} (${accounts.length})</span>
+                                <button type="button" class="qin-btn-xs qin-btn-accent" id="acc_create_sub">${icon('plus', 11)} ${t('新建隔离账号', 'Create account')}</button>
                             </div>
                             <div class="qin-endpoints-list" id="acc_list">
                                 ${accounts
@@ -442,12 +475,12 @@ export function openAccountModal() {
                                     <div class="qin-ep-chip">
                                         <span class="qin-ep-name">${escapeHtml(a.displayName)}</span>
                                         <code class="qin-meta-dim">@${escapeHtml(a.username)}</code>
-                                        <span class="qin-badge">${a.role === 'admin' ? '管理员' : '成员'}</span>
+                                        <span class="qin-badge">${a.role === 'admin' ? t('管理员', 'Admin') : t('成员', 'Member')}</span>
                                         <div class="qin-ep-actions">
                                             ${a.userId === user?.userId
-                                ? `<span class="qin-badge is-ok">当前使用中</span>`
+                                ? `<span class="qin-badge is-ok">${t('当前使用中', 'Active')}</span>`
                                 : !isMulti
-                                    ? `<button type="button" class="qin-btn-xs" data-acc-switch="${escapeHtml(a.userId)}">切换空间</button>`
+                                    ? `<button type="button" class="qin-btn-xs" data-acc-switch="${escapeHtml(a.userId)}">${t('切换空间', 'Switch workspace')}</button>`
                                     : ''
                             }
                                         </div>
@@ -463,13 +496,13 @@ export function openAccountModal() {
         `;
 
         modal.querySelector('#acc_change_pwd')?.addEventListener('click', async () => {
-            const pwd = prompt('请输入新密码（至少 4 位）：');
+            const pwd = prompt(t('请输入新密码（至少 4 位）：', 'Enter a new password (at least 4 characters):'));
             if (!pwd) return;
             try {
                 await studioApi.updatePassword({ newPassword: pwd });
-                showToast('密码已更新', 'success');
+                showToast(t('密码已更新', 'Password updated'), 'success');
             } catch (err) {
-                showToast(err?.message || '修改失败', 'error');
+                showToast(err?.message || t('修改失败', 'Update failed'), 'error');
             }
         });
 
@@ -480,9 +513,9 @@ export function openAccountModal() {
                 await studioApi.updateSystemMode({ allowRegistration: e.target.checked });
                 await store.init();
                 draw();
-                showToast('注册策略已更新', 'success');
+                showToast(t('注册策略已更新', 'Registration policy updated'), 'success');
             } catch (err) {
-                showToast(err?.message || '更新失败', 'error');
+                showToast(err?.message || t('更新失败', 'Update failed'), 'error');
             }
         });
 
@@ -491,36 +524,36 @@ export function openAccountModal() {
                 if (!isMulti) {
                     let adminPassword = '';
                     if (!user?.hasPassword) {
-                        adminPassword = prompt('首次开启多账号登录保护，请为当前管理员账号设置登录密码（至少 4 位）：') || '';
-                        if (adminPassword.length < 4) return showToast('已取消：密码至少 4 位', 'warn');
+                        adminPassword = prompt(t('首次开启多账号登录保护，请为当前管理员账号设置登录密码（至少 4 位）：', 'Set a password for the current admin account (at least 4 characters):')) || '';
+                        if (adminPassword.length < 4) return showToast(t('已取消：密码至少 4 位', 'Cancelled: password must have at least 4 characters'), 'warn');
                     }
                     await studioApi.updateSystemMode({ authMode: 'multi_account', adminPassword });
-                    showToast('已开启局域网/公网多账号保护模式！其他设备需账号密码登录', 'success');
+                    showToast(t('已开启局域网/公网多账号保护模式！其他设备需账号密码登录', 'Multi-account protection enabled. Other devices must sign in.'), 'success');
                 } else {
-                    if (!confirm('确认切回本地单账号免密模式吗？')) return;
+                    if (!confirm(t('确认切回本地单账号免密模式吗？', 'Switch back to local password-free mode?'))) return;
                     await studioApi.updateSystemMode({ authMode: 'local_single' });
-                    showToast('已切回本地单账号模式', 'info');
+                    showToast(t('已切回本地单账号模式', 'Switched to local mode'), 'info');
                 }
                 await store.init();
                 draw();
             } catch (err) {
-                showToast(err?.message || '切换失败', 'error');
+                showToast(err?.message || t('切换失败', 'Switch failed'), 'error');
             }
         });
 
         modal.querySelector('#acc_create_sub')?.addEventListener('click', async () => {
-            const username = prompt('新账号用户名（字母/数字/下划线，例如 studio2）：');
+            const username = prompt(t('新账号用户名（字母/数字/下划线，例如 studio2）：', 'Username for the new account (letters, numbers and underscores, e.g. studio2):'));
             if (!username?.trim()) return;
-            const displayName = prompt('显示名称（例如：私密分镜空间）：', username.trim()) || username.trim();
-            const password = isMulti ? prompt('为该账号设置初始密码（至少 4 位）：') || '' : '';
-            if (isMulti && password.length < 4) return showToast('密码至少 4 位', 'warn');
+            const displayName = prompt(t('显示名称（例如：私密分镜空间）：', 'Display name (e.g. Private Storyboard):'), username.trim()) || username.trim();
+            const password = isMulti ? prompt(t('为该账号设置初始密码（至少 4 位）：', 'Set an initial password (at least 4 characters):')) || '' : '';
+            if (isMulti && password.length < 4) return showToast(t('密码至少 4 位', 'Password must have at least 4 characters'), 'warn');
             try {
                 await studioApi.register({ username: username.trim(), displayName: displayName.trim(), password, asAdminCreate: true });
                 await store.init();
                 draw();
-                showToast(`已创建隔离账号「${displayName}」`, 'success');
+                showToast(t(`已创建隔离账号「${displayName}」`, t.format`Created private account “${displayName}”`), 'success');
             } catch (err) {
-                showToast(err?.message || '创建失败', 'error');
+                showToast(err?.message || t('创建失败', 'Creation failed'), 'error');
             }
         });
 

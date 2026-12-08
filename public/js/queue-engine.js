@@ -37,6 +37,155 @@ import { CUSTOM_MEDIA_PROTOCOL, cloudReferenceSettings, mediaRatioDimensions } f
 import { cloudEditProblem } from './core/director-cloud-edit.js';
 import { requestTela, telaPrivacyEnabled, telaWorkspaceMediaPath, uploadTelaAsset, waitForTelaPoll } from './core/tela-client.js';
 import { normalizeGenerationDurationMs } from './core/generation-timing.js';
+import { getLanguage, t } from './i18n.js';
+
+// 队列保留原始状态和诊断信息，在界面渲染时翻译工作室自身生成的进度文案。
+const QUEUE_STAGE_LABELS_EN = new Map([
+    ['队列已暂停（等待恢复）', 'Queue paused (waiting to resume)'],
+    ['等待排队中...', 'Waiting in queue...'],
+    ['等待精修管线排队...', 'Waiting in the retouch queue...'],
+    ['已取消排队', 'Removed from queue'],
+    ['正在取消 Tela 任务准备…', 'Cancelling Tela task preparation…'],
+    ['正在取消云端请求...', 'Cancelling cloud request...'],
+    ['正在中止并释放显存...', 'Interrupting and releasing VRAM...'],
+    ['已批量取消', 'Cancelled in batch'],
+    ['正在中止当前渲染...', 'Interrupting current render...'],
+    ['正在装配工作流与参数...', 'Preparing workflow and parameters...'],
+    ['已手动停止', 'Stopped manually'],
+    ['已生成，成品待取回', 'Generated, awaiting retrieval'],
+    ['已受理，成品待取回', 'Accepted, awaiting retrieval'],
+    ['正在检查 Tela 连接…', 'Checking Tela connection…'],
+    ['正在导入分镜首帧…', 'Importing storyboard first frame…'],
+    ['Tela 正在出片，本镜等待上一单完成…', 'Waiting for the previous Tela render…'],
+    ['正在提交分镜到 Tela…', 'Submitting storyboard shot to Tela…'],
+    ['Tela 已接单，正在等待成片…', 'Tela accepted the task. Waiting for the video…'],
+    ['正在落盘保存至图视资产库...', 'Saving to the gallery...'],
+    ['正在落盘保存 NovelAI 成图...', 'Saving NovelAI image...'],
+    ['正在准备视频首帧图片...', 'Preparing first video frame...'],
+    ['正在读取首帧尺寸并按 32 倍数计算分辨率...', 'Reading first frame dimensions and aligning resolution to multiples of 32...'],
+    ['正在落盘保存生成视频...', 'Saving generated video...'],
+    ['上传无涂鸦干净底图与参考图至精修端 ComfyUI...', 'Uploading clean base image and references to ComfyUI...'],
+    ['阶段 1：运行 MiniMax-H3-Image 6步空间改图...', 'Stage 1: Running MiniMax-H3-Image 6-step spatial edit...'],
+    ['阶段 2：将 H3 中间图送入 MOSS V3 低重绘精修...', 'Stage 2: Sending H3 output to MOSS V3 for low-denoise retouch...'],
+    ['运行 MOSS V3 局部质感直修管线...', 'Running MOSS V3 local texture retouch...'],
+    ['正在保存精修成品...', 'Saving retouched image...'],
+    ['渲染完成，正在接收图片...', 'Rendering complete. Receiving images...'],
+    ['正在解压 NovelAI 返回的图像包...', 'Unpacking NovelAI image archive...'],
+    ['NovelAI 生图完成', 'NovelAI image generation complete'],
+    ['正在提交工作流到 ComfyUI...', 'Submitting workflow to ComfyUI...'],
+    ['ComfyUI 开始执行工作流...', 'ComfyUI has started executing the workflow...'],
+    ['ComfyUI 正在执行工作流...', 'ComfyUI is executing the workflow...'],
+    ['已提交至 ComfyUI，等待开始执行...', 'Submitted to ComfyUI. Waiting to start...'],
+    ['渲染完成，正在下载生成的视频...', 'Rendering complete. Downloading video...'],
+    ['渲染完成，正在下载生成的图片...', 'Rendering complete. Downloading images...'],
+    ['正在取回渠道成品…', 'Retrieving output from the provider…'],
+    ['Mupixart 已出图，正在取回成品…', 'Mupixart image generated. Retrieving output…'],
+    ['正在下载高清成图...', 'Downloading full-resolution image...'],
+    ['正在拉取成品图并写入资产库...', 'Downloading image and saving it to the gallery...'],
+    ['正在由服务端下载海螺/H3 成片 MP4...', 'Server is downloading the Hailuo/H3 MP4...'],
+    ['正在下载即梦 Seedance 成片 MP4...', 'Downloading the Seedance MP4...'],
+    ['正在拉取 OpenAI /content 视频二进制流...', 'Retrieving OpenAI /content video stream...'],
+    ['正在由服务端下载视频并永久落盘...', 'Server is downloading and saving the video...'],
+    ['正在由服务端免跨域下载视频...', 'Server is downloading the video...'],
+    ['正在由服务端免跨域下载成品图...', 'Server is downloading the image...'],
+    ['正在保存到工作室素材库…', 'Saving to the gallery…'],
+]);
+
+const QUEUE_STAGE_PATTERNS_EN = [
+    [/^正在准备分镜参考图 (\d+\/\d+)…$/, 'Preparing storyboard references $1…'],
+    [/^正在导入参考图 (\d+\/\d+)…$/, 'Importing reference images $1…'],
+    [/^正在调度云端中转生图 \((.*)\)\.\.\.$/, 'Dispatching cloud image generation ($1)...'],
+    [/^正在提交云端视频 \((.*)\)\.\.\.$/, 'Submitting cloud video ($1)...'],
+    [/^上传首帧至视频 ComfyUI \((.*)\)\.\.\.$/, 'Uploading first frame to ComfyUI ($1)...'],
+    [/^正在调度云端改图 \((.*)\)\.\.\.$/, 'Dispatching cloud edit ($1)...'],
+    [/^已发送至 NovelAI \((.*)\)，云端渲染中\.\.\.$/, 'Submitted to NovelAI ($1). Rendering...'],
+    [/^正在执行：(.*)$/, 'Executing: $1'],
+    [/^采样进度 (.*)$/, 'Sampling progress $1'],
+    [/^ComfyUI 队列排队中（前方还有 (\d+) 个任务，开始执行后才计时）\.\.\.$/, 'Waiting in ComfyUI queue ($1 ahead; timer starts when execution begins)...'],
+    [/^ComfyUI 正在执行工作流（已运行 (.*)）\.\.\.$/, (label, duration) => t(label, t.format`ComfyUI is executing the workflow (elapsed ${duration.replace(/ 小时/g, 'h').replace(/ 分钟/g, 'm').replace(/ 秒/g, 's').replace('超时上限', t('超时上限', 'timeout')).replace('不限时', t('不限时', 'no time limit'))})...`)],
+    [/^视频生成完成（共 (\d+) 个）$/, 'Generated $1 videos'],
+    [/^生成完成（共 (\d+) 张）$/, 'Generated $1 images'],
+    [/^正在连接对话流中转 \((.*)\)\.\.\.$/, 'Connecting to chat relay ($1)...'],
+    [/^中转流式生成中 \((.*)\)\.\.\.$/, 'Streaming relay generation ($1)...'],
+    [/^正在提交 Mupixart SD55 (.*) 生图任务…$/, 'Submitting Mupixart SD55 $1 image task…'],
+    [/^Mupixart SD55 续查，任务 ID (.*)$/, 'Resuming Mupixart SD55, task ID $1'],
+    [/^Mupixart SD55 已受理，任务 ID (.*)$/, 'Mupixart SD55 accepted, task ID $1'],
+    [/^正在调用 Gemini 原生画图 \((.*)\)\.\.\.$/, 'Calling native Gemini image generation ($1)...'],
+    [/^正在提交异步生图任务 \((.*)\)\.\.\.$/, 'Submitting asynchronous image task ($1)...'],
+    [/^正在上传 (\d+) 张参考图并调用改图接口 \((.*)\)\.\.\.$/, 'Uploading $1 references and calling edit API ($2)...'],
+    [/^正在调用云端生图接口 \((.*)\)\.\.\.$/, 'Calling cloud image API ($1)...'],
+    [/^云端任务 \[(.*)\] · 第 (\d+) 次轮询 \((.*)\)$/, 'Cloud task [$1] · Poll $2 ($3)'],
+    [/^正在提交海螺 \/ H3 视频任务 \((.*)\)\.\.\.$/, 'Submitting Hailuo / H3 video task ($1)...'],
+    [/^已拿到 file_id \((.*)\)，正在取件下载链接\.\.\.$/, 'Received file_id ($1). Retrieving download link...'],
+    [/^正在提交火山方舟 \/ 即梦 Seedance 视频任务 \((.*)\)\.\.\.$/, 'Submitting Volcengine / Seedance video task ($1)...'],
+    [/^正在上传首帧并提交云端视频 \((.*)\)\.\.\.$/, 'Uploading first frame and submitting cloud video ($1)...'],
+    [/^正在提交云端视频任务 \((.*)\)\.\.\.$/, 'Submitting cloud video task ($1)...'],
+    [/^正在提交 (.*)…$/, 'Submitting $1…'],
+    [/^正在续查任务 (.*)$/, 'Resuming task $1'],
+    [/^渠道已受理任务 (.*)$/, 'Provider accepted task $1'],
+    [/^渠道任务状态 (.*) · 第 (\d+) 次查询$/, 'Provider task status $1 · Poll $2'],
+    [/^云端暂时无响应（(.*)），(\d+) 秒后重试（第 (\d+\/\d+) 次）$/, (label, reason, delay, attempts) => t(label, t.format`Cloud provider temporarily unresponsive (${reason === '网络异常' ? t('网络异常', 'network error') : reason}). Retrying in ${delay}s (attempt ${attempts})`)],
+];
+
+function localizedQueueStage(label) {
+    const exact = QUEUE_STAGE_LABELS_EN.get(label);
+    if (exact) return t(label, exact);
+    const pipeline = /^(H3 改图|MOSS 精修|MOSS 直修)：(.*)$/.exec(label);
+    if (pipeline) {
+        const names = { 'H3 改图': 'H3 edit', 'MOSS 精修': 'MOSS retouch', 'MOSS 直修': 'MOSS direct' };
+        return `${t(pipeline[1], names[pipeline[1]])}: ${localizedQueueStage(pipeline[2])}`;
+    }
+    for (const [pattern, replacement] of QUEUE_STAGE_PATTERNS_EN) {
+        if (pattern.test(label)) return label.replace(pattern, typeof replacement === 'function' ? replacement : t(label, replacement));
+    }
+    return label;
+}
+
+export function formatQueueStageText(task) {
+    const label = task?.stageText || '';
+    if (task?.status === 'done' && task.resultItem) {
+        const { width, height, durationMs } = task.resultItem;
+        return `${t('完成', 'Completed')} (${width || '?'}×${height || '?'}) · ${formatGenerationDuration(durationMs)}`;
+    }
+    if (task?.status === 'error' && label === task.error) return label;
+    return getLanguage() === 'zh-CN' ? label : localizedQueueStage(label);
+}
+
+const QUEUE_TITLE_LABELS = [
+    ['图像生成', 'Image generation'],
+    ['云端视频 (Relay)', 'Cloud video (Relay)'],
+    ['图生视频 (I2V)', 'Image-to-video (I2V)'],
+    ['局部精修 · H3 6步改图', 'Retouch · H3 6-step edit'],
+    ['局部精修 · H3→MOSS 两段', 'Retouch · H3→MOSS'],
+    ['局部精修 · MOSS 直修', 'Retouch · MOSS direct'],
+    ['局部精修 · 云端改图', 'Retouch · Cloud edit'],
+    ['局部精修', 'Retouch'],
+];
+
+export function formatQueueTaskTitle(task) {
+    const title = task?.title || '';
+    const retry = /(?: \((?:重试|Retry)\))+$/.exec(title);
+    const base = retry ? title.slice(0, retry.index) : title;
+    const known = QUEUE_TITLE_LABELS.find(([zh, en]) => base === zh || base === en);
+    let label = known ? t(...known) : base;
+    const batch = /^(?:生图|Image) #(\d+\/\d+)$/.exec(base);
+    if (batch) label = t(`生图 #${batch[1]}`, t.format`Image #${batch[1]}`);
+    if (task?.sourceTag === 'storyboard') {
+        const shotLabels = [
+            ['分镜', 'Storyboard'],
+            ['分镜视频', 'Storyboard video'],
+            ['自由分镜', 'Freeform shot'],
+            ['自由分镜视频', 'Freeform video shot'],
+        ];
+        const shot = /^(.*?) #(\d+)(?: · (取回成图|取回视频|Retrieve image|Retrieve video))?$/.exec(base);
+        const kind = shot && shotLabels.find(([zh, en]) => shot[1] === zh || shot[1] === en);
+        if (kind) {
+            const retrieval = shot[3] ? (['取回成图', 'Retrieve image'].includes(shot[3]) ? t(' · 取回成图', ' · Retrieve image') : t(' · 取回视频', ' · Retrieve video')) : '';
+            label = `${t(...kind)} #${shot[2]}${retrieval}`;
+        }
+    }
+    return label + (retry ? retry[0].replace(/ \((?:重试|Retry)\)/g, t(' (重试)', ' (Retry)')) : '');
+}
 
 export const imageComfyClient = new ComfyClient({ baseUrl: 'http://127.0.0.1:8188' });
 export const videoComfyClient = new ComfyClient({ baseUrl: 'http://127.0.0.1:8188' });

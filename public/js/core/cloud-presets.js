@@ -67,6 +67,50 @@ export const CLOUD_VIDEO_PROTOCOLS = [
     },
 ];
 
+// 独立的展示译文，避免影响共享协议声明、配置序列化及默认档案名称。
+export const CLOUD_PROTOCOLS_EN = {
+    openai_images: {
+        label: 'OpenAI standard image generation (/images/generations · Seedream/GPT-Image)',
+        hint: 'Standard New-API, One-API, Volcengine Seedream and OpenAI protocol. Supports synchronous results or asynchronous polling.',
+    },
+    openai_chat_image: {
+        label: 'Chat-stream image generation (/chat/completions · GPT-Image/Nano Banana)',
+        hint: 'For relay providers that expose image models through chat/completions. Parses Markdown image links or Base64 data from streams.',
+    },
+    gemini_native_image: {
+        label: 'Native Google Gemini image generation (Nano Banana / generateContent)',
+        hint: 'Calls /v1beta/models/{model}:generateContent with responseModalities: ["TEXT","IMAGE"]. Supports multiple reference images.',
+    },
+    async_image_task: {
+        label: 'Generic asynchronous image generation (custom paths · Jimeng/H3/APIMart)',
+        hint: 'For high-resolution 2K/4K providers returning a task_id for polling or third-party image APIs with custom paths.',
+    },
+    [MUPIXART_SD55_PROTOCOL]: {
+        label: 'Mupixart · Seedream 5.5',
+        hint: 'Use a Mupixart API key. Supports 1K, 2K and up to 10 public reference images.',
+    },
+    openai_videos: {
+        label: 'New-API / OpenAI unified video (/video/generations or /videos · Sora2/Veo/Jimeng/Kling/H3)',
+        hint: 'Compatible with New-API aggregated video and OpenAI Sora /v1/videos, including binary /content retrieval. Polls until completion.',
+    },
+    minimax_hailuo: {
+        label: 'Native MiniMax Hailuo / H3 (/v1/video_generation · includes retrieval)',
+        hint: 'Submit, poll task_id and retrieve a download URL by file_id. Also supports H3 relays that return video_url directly.',
+    },
+    volcengine_seedance: {
+        label: 'Volcengine Ark · Jimeng Seedance (/contents/generations/tasks)',
+        hint: 'Standard Volcengine Ark and compatible relay format, supporting image-to-video from a first frame and --ratio --duration --resolution parameters.',
+    },
+    openai_chat_video: {
+        label: 'Chat-stream video relay (/chat/completions · sora_video / veo / Jimeng)',
+        hint: 'Passes first frames and camera prompts through a multimodal chat API, tracks streamed progress and extracts MP4 download links.',
+    },
+    custom_async_video: {
+        label: 'Custom asynchronous video relay (custom submit/poll paths and first-frame fields)',
+        hint: 'For niche relays, native Kling, Vidu or third-party H3 endpoints. Configure their paths directly.',
+    },
+};
+
 /**
  * 一键开箱中转模板：填入标准协议与路径，用户只需贴自己的中转 Base URL 与 Key 即可
  */
@@ -244,6 +288,21 @@ export const CLOUD_VIDEO_TEMPLATES = [
         extraBodyText: '{}',
     },
 ];
+
+export const CLOUD_TEMPLATE_NAMES_EN = {
+    relay_openai_img: 'General image relay (GPT-Image / Flux / Seedream)',
+    relay_chat_img: 'Chat image relay (GPT-Image 2.6 / Nano Banana / Jimeng)',
+    ark_seedream: 'Volcengine Ark · Jimeng Seedream',
+    gemini_nano_banana: 'Native Google Gemini image generation (Nano Banana)',
+    async_relay_img: 'Async image generation (H3 / Jimeng / APIMart task polling)',
+    [MUPIXART_SD55_PROTOCOL]: 'Mupixart · Seedream 5.5',
+    newapi_video: 'New-API / General video relay (Sora2 / Veo / Jimeng / Kling / H3)',
+    minimax_h3: 'MiniMax Hailuo / third-party H3 video',
+    ark_seedance: 'Volcengine Ark · Jimeng Seedance video',
+    openai_sora_v1: 'OpenAI /v1/videos standard protocol (Sora 2)',
+    relay_chat_video: 'Chat video relay (/chat/completions · sora_video / veo / Jimeng)',
+    custom_async_vid: 'Custom asynchronous video relay (Kling / Vidu / third-party H3)',
+};
 
 /**
  * 将宽高像素映射到最接近的标准纵横比（供 Gemini / Seedance / 中转站 aspect_ratio 使用）

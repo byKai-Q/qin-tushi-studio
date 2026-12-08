@@ -1,3 +1,4 @@
+import { getLanguage, t as tr } from '../i18n.js';
 /**
  * 视图：剧本分镜 RP 剧场（Storyboard & RP Theater）
  * ST 级清爽沉浸式阅读体验 + 一键捕捉出图/图生视频/进导演台：
@@ -24,7 +25,7 @@ import {
 } from '../core/rp-engine.js';
 import { store } from '../state.js';
 import { studioApi } from '../api.js';
-import { queueEngine, buildPreviewPrompts } from '../queue-engine.js';
+import { queueEngine, buildPreviewPrompts, formatQueueStageText } from '../queue-engine.js';
 import {
     escapeHtml,
     copyTextToClipboard,
@@ -48,7 +49,8 @@ const rpRuntime = {
     streamingMsgId: null,
     streamStartedAt: 0,
     get isStreaming() { return this.streamingMsgId !== null; },
-    get isBusy() { return this.isSubmitting || this.isStreaming; },
+    isBranching: false,
+    get isBusy() { return this.isSubmitting || this.isStreaming || this.isBranching; },
     streamAbort: null,
     editingMsgId: null,
     draftInput: '',
@@ -102,20 +104,27 @@ const STICK_THRESHOLD_PX = 48;
 // 公开思考文本仅随当前页面的消息对象保留，不写入聊天文件或下一轮提示词。
 const replyReasoning = new WeakMap();
 
-const replyTimeFormat = new Intl.DateTimeFormat('zh-CN', {
+const replyTimeOptions = {
     year: 'numeric', month: '2-digit', day: '2-digit',
     hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false,
-});
+};
+const replyTimeFormats = new Map();
+
+function replyTimeFormat() {
+    const language = getLanguage();
+    if (!replyTimeFormats.has(language)) replyTimeFormats.set(language, new Intl.DateTimeFormat(language, replyTimeOptions));
+    return replyTimeFormats.get(language);
+}
 
 function renderReplyTime(timestamp) {
     if (!timestamp) return '';
     const date = new Date(timestamp);
     if (!Number.isFinite(date.getTime())) return '';
-    return `<time class="qin-meta-dim" datetime="${date.toISOString()}">${replyTimeFormat.format(date)}</time>`;
+    return `<time class="qin-meta-dim" datetime="${date.toISOString()}">${replyTimeFormat().format(date)}</time>`;
 }
 
 function elapsedReplyTime() {
-    return `已用 ${Math.floor((performance.now() - rpRuntime.streamStartedAt) / 1000)} 秒`;
+    return tr(`已用 ${Math.floor((performance.now() - rpRuntime.streamStartedAt) / 1000)} 秒`, tr.format`Elapsed ${Math.floor((performance.now() - rpRuntime.streamStartedAt) / 1000)}s`);
 }
 
 function isNearBottom(box) {
@@ -266,7 +275,7 @@ function removePrivateVideoItem(key, id) {
 
 function privateVideoRequest(item, method) {
     const url = new URL(item.url, location.origin);
-    if (url.origin !== location.origin || !url.pathname.startsWith('/api/studio/tela/private-media/')) throw new Error('无效的临时视频地址');
+    if (url.origin !== location.origin || !url.pathname.startsWith('/api/studio/tela/private-media/')) throw new Error(tr('无效的临时视频地址', "Invalid temporary video URL"));
     return fetch(url, { method, cache: 'no-store', credentials: 'same-origin', headers: { 'X-Studio-Workspace': store.auth.user?.userId || '' } });
 }
 
@@ -308,7 +317,7 @@ function checkPrivateVideoAvailability() {
 
 function renderMediaTiming(item) {
     const known = item?.durationMs != null && Number(item.durationMs) > 0;
-    return `<span class="qin-meta-dim mono" title="${known ? '实际任务生成耗时' : '此历史作品未记录生成耗时'}"><strong>${escapeHtml(formatGenerationDuration(item?.durationMs))}</strong></span>`;
+    return `<span class="qin-meta-dim mono" title="${known ? tr('实际任务生成耗时', "Actual generation duration") : tr('此历史作品未记录生成耗时', "Generation duration was not recorded for this item")}"><strong>${escapeHtml(formatGenerationDuration(item?.durationMs))}</strong></span>`;
 }
 
 async function persistActiveChat(chat = store.activeRpChat, ch = getActiveCharacter(), workspaceId = store.auth.user?.userId, replyId) {
@@ -336,19 +345,7 @@ async function persistActiveChat(chat = store.activeRpChat, ch = getActiveCharac
     const res = await save;
     if (res?.chat && store.auth.user?.userId === workspaceId && getActiveCharacter()?.id === ch.id) {
         if (store.activeRpChat === chat) chat.updatedAt = res.chat.updatedAt;
-        const idx = store.rpChatList.findIndex(x => x.id === res.chat.id);
-        const lastMsg = res.chat.messages[res.chat.messages.length - 1];
-        const summary = {
-            id: res.chat.id,
-            characterId: ch.id,
-            title: res.chat.title,
-            messageCount: res.chat.messages.length,
-            preview: lastMsg ? String(lastMsg.content || '').slice(0, 72) : '',
-            createdAt: res.chat.createdAt,
-            updatedAt: res.chat.updatedAt,
-        };
-        if (idx >= 0) store.rpChatList[idx] = summary;
-        else store.rpChatList.unshift(summary);
+        store.upsertRpChatSummary(res.chat);
     }
 }
 
@@ -411,8 +408,8 @@ function renderMessageBody(msg, character, snap, renderCard) {
     if (msg.role === 'user') return prose(text);
     if (!text.trim()) {
         // 等首个字之前：三行流光骨架占位正文，读屏仍能读到状态
-        if (rpRuntime.streamingMsgId === msg.id) return '<div class="qin-skeleton-lines is-prose" role="status" aria-label="正在等待模型返回正文"><span></span><span></span><span></span></div>';
-        return msg.swipeErrors?.[msg.activeSwipe || 0] ? '' : '<span class="qin-meta-dim">这次回复没有正文，当时没有保存错误详情。</span>';
+        if (rpRuntime.streamingMsgId === msg.id) return ('<div class="qin-skeleton-lines is-prose" role="status" aria-label="' + tr("正在等待模型返回正文", "Waiting for the model's reply") + '"><span></span><span></span><span></span></div>');
+        return msg.swipeErrors?.[msg.activeSwipe || 0] ? '' : ('<span class="qin-meta-dim">' + tr("这次回复没有正文，当时没有保存错误详情。", "This reply has no content, and error details were not saved.") + '</span>');
     }
     const tagConfig = getReplyTagConfig(msg);
     renderCard ??= (match, slot) => renderInlineMediaCard(msg, match, slot, character, snap);
@@ -426,7 +423,7 @@ function renderMessageBody(msg, character, snap, renderCard) {
         if (i === parts.length - 1 && rpRuntime.streamingMsgId === msg.id) {
             const visible = streamingProsePrefix(part.text, tagConfig);
             if (visible.length < part.text.length) {
-                return (visible.trim() ? prose(visible.trimEnd()) : '') + '<span class="qin-meta-dim qin-shimmer-text">正在编写分镜…</span>';
+                return (visible.trim() ? prose(visible.trimEnd()) : '') + ('<span class="qin-meta-dim qin-shimmer-text">' + tr("正在编写分镜…", "Writing storyboard…") + '</span>');
             }
         }
         return prose(part.text);
@@ -438,14 +435,14 @@ function renderReplyFailure(msg) {
     const failure = msg.swipeErrors?.[index];
     if (!failure) return '';
     const key = `chat:${msg.id}:${index}`;
-    return `<details class="qin-error-details" data-error-key="${escapeHtml(key)}"><summary>${escapeHtml(failure.message)} · 查看错误详情</summary><pre>${escapeHtml(failure.detail)}</pre></details>`;
+    return `<details class="qin-error-details" data-error-key="${escapeHtml(key)}"><summary>${escapeHtml(failure.message)} ${tr("· 查看错误详情", "· View error details")}</summary><pre>${escapeHtml(failure.detail)}</pre></details>`;
 }
 
 function renderReplyReasoning(msg) {
     if (!store.config.rp?.showReasoning) return '';
     const text = replyReasoning.get(msg)?.[msg.activeSwipe || 0];
     if (!text && rpRuntime.streamingMsgId !== msg.id) return '';
-    return `<details data-rp-reasoning ${text ? '' : 'hidden'}><summary style="cursor:pointer">查看模型思考文本</summary><pre style="white-space:pre-wrap;overflow-wrap:anywhere">${escapeHtml(text)}</pre></details>`;
+    return `<details data-rp-reasoning ${text ? '' : 'hidden'}><summary style="cursor:pointer">${tr("查看模型思考文本", "View model reasoning")}</summary><pre style="white-space:pre-wrap;overflow-wrap:anywhere">${escapeHtml(text)}</pre></details>`;
 }
 
 /**
@@ -486,7 +483,7 @@ function mediaFailureRecord(task) {
     return {
         id: task.id, kind: task.kind, engine: task.engine, finishedAt: task.finishedAt,
         failureStage: redactDiagnostic(task.failureStage || ''),
-        error: redactDiagnostic(task.error || task.stageText || '执行失败'),
+        error: redactDiagnostic(task.error || task.stageText || tr('执行失败', "Execution failed")),
         errorDetails: redactDiagnostic(task.errorDetails || ''),
         ...(task.remoteTaskId && (task.cloudImageProfileId || task.cloudVideoProfileId) ? {
             remoteTaskId: task.remoteTaskId, cloudImageProfileId: task.cloudImageProfileId, cloudVideoProfileId: task.cloudVideoProfileId,
@@ -497,29 +494,29 @@ function mediaFailureRecord(task) {
 
 function renderMediaFailure(failure) {
     if (!failure) return '';
-    const summary = redactDiagnostic(failure.error || '执行失败').replace('（点击展开查看详细日志）', '');
+    const summary = redactDiagnostic(failure.error || tr('执行失败', "Execution failed")).replace('（点击展开查看详细日志）', '');
     const log = [
-        `任务：${failure.id} · ${failure.engine}`,
-        failure.finishedAt && `失败时间：${new Date(failure.finishedAt).toLocaleString('zh-CN')}`,
-        failure.failureStage && `执行阶段：${failure.failureStage}`,
-        `错误：${summary}`,
-        failure.errorDetails || '未收到额外的错误日志。',
+        tr(`任务：${failure.id} · ${failure.engine}`, tr.format`Task: ${failure.id} · ${failure.engine}`),
+        failure.finishedAt && `${tr('失败时间：', 'Failed at: ')}${new Date(failure.finishedAt).toLocaleString(getLanguage())}`,
+        failure.failureStage && tr(`执行阶段：${failure.failureStage}`, tr.format`Stage: ${failure.failureStage}`),
+        tr(`错误：${summary}`, tr.format`Error: ${summary}`),
+        failure.errorDetails || tr('未收到额外的错误日志。', "No additional error log received."),
     ].filter(Boolean).join('\n');
     return `<details class="qin-error-details" data-error-key="media-${escapeHtml(failure.id)}">
-        <summary>${failure.kind === 'video' ? '视频' : '生图'}失败 · ${escapeHtml(summary)} · 查看错误详情</summary>
+        <summary>${failure.kind === 'video' ? tr('视频', "Video") : tr('生图', "Image")}${tr('失败 ·', ' failed ·')} ${escapeHtml(summary)} ${tr("· 查看错误详情", "· View error details")}</summary>
         <pre>${escapeHtml(redactDiagnostic(log))}</pre>
     </details>`;
 }
 
 function renderPendingMediaTask(pending) {
     if (!pending) return '';
-    const heading = `${pending.remoteTaskPhase === 'result_ready' ? '已生成' : '已受理'} · 成品待取回`;
+    const heading = tr(`${pending.remoteTaskPhase === 'result_ready' ? tr('已生成', "Generated") : tr('已受理', "Accepted")} · 成品待取回`, tr.format`${pending.remoteTaskPhase === 'result_ready' ? tr('已生成', "Generated") : tr('已受理', "Accepted")} · Output awaiting retrieval`);
     const details = [pending.error, pending.errorDetails].filter(Boolean).join('\n');
     return `<div class="qin-box">
-        <strong>${pending.kind === 'video' ? '视频 · ' : ''}${heading}</strong>
-        <div class="qin-meta-dim" style="overflow-wrap:anywhere;">任务 ID · <code>${escapeHtml(pending.remoteTaskId)}</code></div>
+        <strong>${pending.kind === 'video' ? tr('视频 · ', "Video · ") : ''}${heading}</strong>
+        <div class="qin-meta-dim" style="overflow-wrap:anywhere;">${tr("任务 ID ·", "Task ID ·")} <code>${escapeHtml(pending.remoteTaskId)}</code></div>
         ${details ? `<details data-error-key="remote-${escapeHtml(pending.remoteTaskId)}">
-            <summary>取回详情</summary><pre class="qin-prompt-pre">${escapeHtml(redactDiagnostic(details))}</pre>
+            <summary>${tr("取回详情", "Retrieval details")}</summary><pre class="qin-prompt-pre">${escapeHtml(redactDiagnostic(details))}</pre>
         </details>` : ''}
     </div>`;
 }
@@ -560,7 +557,7 @@ function renderInlineMediaCard(msg, match, slotIdx, character, snap) {
     const canStop = runningTask && (queueEngine.canCancelTask?.(runningTask) ?? true);
     const pendingImage = getPendingMediaTask(hist, tasks, 'image');
     const pendingVideo = getPendingMediaTask(hist, tasks, 'video');
-    const videoAction = pendingVideo ? '取回视频' : getRpVideoEngine() === 'tela' ? 'Tela 生成视频' : '生成视频';
+    const videoAction = pendingVideo ? tr('取回视频', "Retrieve video") : getRpVideoEngine() === 'tela' ? tr('Tela 生成视频', "Generate video with Tela") : tr('生成视频', "Generate video");
     const failure = cardTask ? (cardTask.status === 'error' && !cardTask.remoteTaskId ? mediaFailureRecord(cardTask) : null) : hist.lastError;
     const visibleFailure = (pendingImage && failure?.kind === 'image') || (pendingVideo && failure?.kind === 'video') ? null : failure;
     const isExpanded = rpRuntime.expandedCards.has(scopedKey);
@@ -570,22 +567,22 @@ function renderInlineMediaCard(msg, match, slotIdx, character, snap) {
         <div class="qin-rp-media-card ${activeImg ? 'has-image' : 'is-compact'}" data-rp-card="${escapeHtml(cardKey)}">
             <div class="qin-rp-media-head" data-rp-card-part="head">
                 <div class="qin-rp-media-lead">
-                    <span class="qin-badge is-accent">${match.hasVideo ? '图 + 视频' : '画面'} #${slotIdx + 1}</span>
+                    <span class="qin-badge is-accent">${match.hasVideo ? tr('图 + 视频', "Image + video") : tr('画面', "Image")} #${slotIdx + 1}</span>
                     ${
                         activeImg
                             ? `<span class="qin-meta-dim mono">${mediaDimensionsLabel(activeImg)}</span>${renderMediaTiming(activeImg)}`
-                            : `<span class="qin-rp-prompt-preview" title="${escapeHtml(previewOneLine)}">${escapeHtml(previewOneLine || '空画面提示词')}</span>`
+                            : `<span class="qin-rp-prompt-preview" title="${escapeHtml(previewOneLine)}">${escapeHtml(previewOneLine || tr('空画面提示词', "Empty image prompt"))}</span>`
                     }
                 </div>
                 <div class="qin-btn-group qin-rp-media-actions">
-                    <button type="button" class="qin-btn-xs ${isExpanded ? 'qin-btn-accent' : ''}" data-rp-toggle-edit="${escapeHtml(cardKey)}" title="展开或折叠画面/视频提示词微调">
-                        ${icon('edit', 11)} ${isExpanded ? '收起词' : '微调词'}
+                    <button type="button" class="qin-btn-xs ${isExpanded ? 'qin-btn-accent' : ''}" data-rp-toggle-edit="${escapeHtml(cardKey)}" title="${tr("展开或折叠画面/视频提示词微调", "Expand or collapse image/video prompt editing")}">
+                        ${icon('edit', 11)} ${isExpanded ? tr('收起词', "Collapse prompt") : tr('微调词', "Edit prompt")}
                     </button>
-                    <button type="button" class="qin-btn-xs" data-rp-copy-pos="${escapeHtml(cardKey)}" title="复制完整合并后的正面提示词">${icon('copy', 11)} 正面</button>
+                    <button type="button" class="qin-btn-xs" data-rp-copy-pos="${escapeHtml(cardKey)}" title="${tr("复制完整合并后的正面提示词", "Copy the complete merged positive prompt")}">${icon('copy', 11)} ${tr("正面", "Positive")}</button>
                     ${
                         runningTask
-                            ? canStop ? `<button type="button" class="qin-btn-xs is-danger" data-rp-stop-task="${escapeHtml(runningTask.id)}">${icon('square', 11)} 停止</button>` : ''
-                            : `<button type="button" class="qin-btn-xs qin-btn-accent" data-rp-gen-img="${escapeHtml(cardKey)}" data-msg-id="${escapeHtml(msg.id)}" data-slot-idx="${slotIdx}">${icon(pendingImage ? 'download' : 'play', 11)} ${pendingImage ? '取回成图' : activeImg ? '重绘' : '生成图片'}</button>`
+                            ? canStop ? `<button type="button" class="qin-btn-xs is-danger" data-rp-stop-task="${escapeHtml(runningTask.id)}">${icon('square', 11)} ${tr("停止", "Stop")}</button>` : ''
+                            : `<button type="button" class="qin-btn-xs qin-btn-accent" data-rp-gen-img="${escapeHtml(cardKey)}" data-msg-id="${escapeHtml(msg.id)}" data-slot-idx="${slotIdx}">${icon(pendingImage ? 'download' : 'play', 11)} ${pendingImage ? tr('取回成图', "Retrieve image") : activeImg ? tr('重绘', "Regenerate") : tr('生成图片', "Generate image")}</button>`
                     }
                     ${(!usesStoryboardFrame || pendingVideo) && !activeImg && !runningTask ? `<button type="button" class="qin-btn-xs" data-rp-gen-vid="${escapeHtml(cardKey)}" data-msg-id="${escapeHtml(msg.id)}" data-slot-idx="${slotIdx}">${icon(pendingVideo ? 'download' : 'film', 11)} ${videoAction}</button>` : ''}
                 </div>
@@ -595,7 +592,7 @@ function renderInlineMediaCard(msg, match, slotIdx, character, snap) {
                 runningTask
                     ? `<div class="qin-live-progress is-compact" data-live-task="${escapeHtml(runningTask.id)}">
                         <div class="qin-live-progress-top">
-                            <span data-live-stage>${escapeHtml(runningTask.stageText)}</span>
+                            <span data-live-stage>${escapeHtml(formatQueueStageText(runningTask))}</span>
                             <strong class="mono" data-live-percent>${runningTask.progress}%</strong>
                         </div>
                         <div class="qin-progress-track"><div class="qin-progress-fill" style="width:${Math.max(5, runningTask.progress)}%"></div></div>
@@ -612,16 +609,16 @@ function renderInlineMediaCard(msg, match, slotIdx, character, snap) {
                                 ${
                                     hist.images.length > 1
                                         ? `<label class="qin-inline-row" style="gap:6px;">
-                                               <span class="qin-meta-dim">首帧版本</span>
+                                               <span class="qin-meta-dim">${tr("首帧版本", "First-frame versions")}</span>
                                                <select class="qin-select" style="height:30px;" data-rp-img-version="${escapeHtml(cardKey)}" data-msg-id="${escapeHtml(msg.id)}">
-                                                   ${hist.images.map((img, index) => `<option value="${escapeHtml(img.id)}" ${img.id === activeImg.id ? 'selected' : ''}>${img.refinedFromItemId ? '精修' : '原图'} · 版本 ${index + 1}</option>`).join('')}
+                                                   ${hist.images.map((img, index) => `<option value="${escapeHtml(img.id)}" ${img.id === activeImg.id ? 'selected' : ''}>${img.refinedFromItemId ? tr('精修', "Refined") : tr('原图', "Original")} · ${tr('版本', 'Version')} ${index + 1}</option>`).join('')}
                                                </select>
                                            </label>`
                                         : ''
                                 }
                             </div>
                             <div class="qin-btn-group">
-                                <button type="button" class="qin-btn-xs" data-rp-to-director="${escapeHtml(activeImg.id)}">${icon('crosshair', 11)} 局部精修</button>
+                                <button type="button" class="qin-btn-xs" data-rp-to-director="${escapeHtml(activeImg.id)}">${icon('crosshair', 11)} ${tr("局部精修", "Refine")}</button>
                                 <button type="button" class="qin-btn-xs" data-rp-gen-vid="${escapeHtml(cardKey)}" data-msg-id="${escapeHtml(msg.id)}" data-slot-idx="${slotIdx}" ${runningTask ? 'disabled' : ''}>${icon(pendingVideo ? 'download' : 'film', 11)} ${videoAction}</button>
                             </div>
                         </div>
@@ -633,21 +630,21 @@ function renderInlineMediaCard(msg, match, slotIdx, character, snap) {
                 activeVid
                     ? `<div class="qin-rp-video-bar" data-rp-card-part="video-controls" data-rp-video-id="${escapeHtml(activeVid.id)}">
                         <label class="qin-inline-row" style="gap:6px;">
-                            <span class="qin-meta-dim">视频版本</span>
+                            <span class="qin-meta-dim">${tr("视频版本", "Video versions")}</span>
                             <select class="qin-select" style="height:30px;" data-rp-vid-version="${escapeHtml(cardKey)}" data-msg-id="${escapeHtml(msg.id)}">
                                 ${videoHistory.versions.map((vid, index) => {
                                     const imageVersion = hist.images?.findIndex(img => img.id === vid.sourceItemId) ?? -1;
-                                    const suffix = [vid.ephemeral && '临时', imageVersion >= 0 && `首帧 ${imageVersion + 1}`].filter(Boolean).join(' · ');
-                                    return `<option value="${escapeHtml(vid.id)}" ${vid.id === activeVid.id ? 'selected' : ''}>版本 ${index + 1}${suffix ? ` · ${suffix}` : ''}</option>`;
+                                    const suffix = [vid.ephemeral && tr('临时', "Temporary"), imageVersion >= 0 && tr(`首帧 ${imageVersion + 1}`, tr.format`First frame ${imageVersion + 1}`)].filter(Boolean).join(' · ');
+                                    return `<option value="${escapeHtml(vid.id)}" ${vid.id === activeVid.id ? 'selected' : ''}>${tr("版本", "Version")} ${index + 1}${suffix ? ` · ${suffix}` : ''}</option>`;
                                 }).join('')}
                             </select>
                         </label>
                         ${renderMediaTiming(activeVid)}
                         <button type="button" class="qin-btn qin-btn-soft qin-btn-sm" data-rp-play-vid="${escapeHtml(cardKey)}" data-msg-id="${escapeHtml(msg.id)}">
-                            ${icon('play', 13)} 单活播放分镜视频${videoDimensions ? ` (${videoDimensions})` : ''}
+                            ${icon('play', 13)} ${tr('单活播放分镜视频', 'Play storyboard video')}${videoDimensions ? ` (${videoDimensions})` : ''}
                         </button>
                         <a class="qin-btn-xs" href="${escapeHtml(activeVid.url)}" download="${escapeHtml(activeVid.filename || `shot.${mediaFileExtension({ ...activeVid, mediaType: 'video' })}`)}">${icon('download', 11)} ${mediaFileExtension({ ...activeVid, mediaType: 'video' }).toUpperCase()}</a>
-                        ${activeVid.ephemeral ? `<button type="button" class="qin-btn-xs" data-rp-remove-private-vid="${escapeHtml(cardKey)}" data-msg-id="${escapeHtml(msg.id)}" data-vid-id="${escapeHtml(activeVid.id)}">${icon('trash', 11)} 清理临时版本</button>` : ''}
+                        ${activeVid.ephemeral ? `<button type="button" class="qin-btn-xs" data-rp-remove-private-vid="${escapeHtml(cardKey)}" data-msg-id="${escapeHtml(msg.id)}" data-vid-id="${escapeHtml(activeVid.id)}">${icon('trash', 11)} ${tr("清理临时版本", "Clear temporary versions")}</button>` : ''}
                     </div>`
                     : ''
             }
@@ -657,18 +654,18 @@ function renderInlineMediaCard(msg, match, slotIdx, character, snap) {
                 isExpanded
                     ? `<div class="qin-rp-prompt-editors">
                         <div class="qin-field-bar" style="margin-bottom:4px;font-size:11px;">
-                            <span>画面提示词</span>
-                            <span class="qin-meta-dim">修改后点击「生成图片」即时生效</span>
+                            <span>${tr("画面提示词", "Image prompt")}</span>
+                            <span class="qin-meta-dim">${tr("修改后点击「生成图片」即时生效", "Changes take effect when you click Generate Image")}</span>
                         </div>
                         <textarea class="qin-textarea mono" rows="2" data-rp-edit-img="${escapeHtml(cardKey)}" style="font-size:11.5px;">${escapeHtml(imgPrompt)}</textarea>
                         ${
                             match.hasVideo || activeImg || !usesStoryboardFrame
                                 ? `<div data-rp-video-editor style="margin-top:6px;">
                                     <div class="qin-field-bar" style="margin-bottom:4px;font-size:11px;">
-                                        <span>${match.videoIncomplete && rpRuntime.streamingMsgId !== msg.id ? '视频动态提示词（回复中断，可补全）' : '视频动态提示词'}</span>
-                                        ${!activeImg && usesStoryboardFrame ? `<span class="qin-meta-dim" data-rp-image-needed>出图后可一键接力图生视频</span>` : ''}
+                                        <span>${match.videoIncomplete && rpRuntime.streamingMsgId !== msg.id ? tr('视频动态提示词（回复中断，可补全）', "Video motion prompt (reply interrupted, can complete)") : tr('视频动态提示词', "Video motion prompt")}</span>
+                                        ${!activeImg && usesStoryboardFrame ? `<span class="qin-meta-dim" data-rp-image-needed>${tr("出图后可一键接力图生视频", "Generate an image first to make a video from it")}</span>` : ''}
                                     </div>
-                                    <textarea class="qin-textarea mono" rows="2" data-rp-edit-vid="${escapeHtml(cardKey)}" placeholder="视频动作/运镜词..." style="font-size:11.5px;">${escapeHtml(vidPrompt)}</textarea>
+                                    <textarea class="qin-textarea mono" rows="2" data-rp-edit-vid="${escapeHtml(cardKey)}" placeholder="${tr("视频动作/运镜词...", "Video action/camera prompt...")}" style="font-size:11.5px;">${escapeHtml(vidPrompt)}</textarea>
                                 </div>`
                                 : ''
                         }
@@ -738,11 +735,11 @@ function renderLeftDrawerHtml(activeChar, activeChat) {
     return `
         <aside class="qin-rp-float-drawer is-left" id="rp_drawer_left">
             <div class="qin-dir-col-head">
-                <span style="display:inline-flex;align-items:center;gap:6px;">${icon('users', 14)} 角色卡 (${store.rpCharacters.length})</span>
+                <span style="display:inline-flex;align-items:center;gap:6px;">${icon('users', 14)} ${tr('角色卡', 'Characters')} (${store.rpCharacters.length})</span>
                 <div class="qin-btn-group" style="flex-wrap:nowrap;">
-                    <button type="button" class="qin-btn-xs" id="rp_import_char_btn" title="导入角色卡 JSON（兼容酒馆 V2）">${icon('upload', 11)}</button>
-                    <button type="button" class="qin-btn-xs qin-btn-accent" id="rp_new_char_btn">${icon('plus', 11)} 新建</button>
-                    <button type="button" class="qin-icon-btn" data-rp-close-panel="1" title="关闭抽屉" style="width:26px;height:26px;">${icon('x', 13)}</button>
+                    <button type="button" class="qin-btn-xs" id="rp_import_char_btn" title="${tr("导入角色卡 JSON（兼容酒馆 V2）", "Import character card JSON (SillyTavern V2 compatible)")}">${icon('upload', 11)}</button>
+                    <button type="button" class="qin-btn-xs qin-btn-accent" id="rp_new_char_btn">${icon('plus', 11)} ${tr("新建", "New")}</button>
+                    <button type="button" class="qin-icon-btn" data-rp-close-panel="1" title="${tr("关闭抽屉", "Close drawer")}" style="width:26px;height:26px;">${icon('x', 13)}</button>
                     <input type="file" id="rp_import_char_file" accept=".json" hidden />
                 </div>
             </div>
@@ -756,9 +753,9 @@ function renderLeftDrawerHtml(activeChar, activeChat) {
                         </div>
                         <div class="qin-rp-char-meta">
                             <strong>${escapeHtml(c.name)}</strong>
-                            <span>${escapeHtml(c.tagline || '点击进入角色剧场')}</span>
+                            <span>${escapeHtml(c.tagline || tr('点击进入角色剧场', "Click to enter character theater"))}</span>
                         </div>
-                        <button type="button" class="qin-btn-xs" data-char-edit="${escapeHtml(c.id)}" title="编辑角色设定" style="height:22px;padding:0 5px;">${icon('edit', 11)}</button>
+                        <button type="button" class="qin-btn-xs" data-char-edit="${escapeHtml(c.id)}" title="${tr("编辑角色设定", "Edit character")}" style="height:22px;padding:0 5px;">${icon('edit', 11)}</button>
                     </div>
                 `,
                     )
@@ -766,8 +763,8 @@ function renderLeftDrawerHtml(activeChar, activeChat) {
             </div>
 
             <div class="qin-dir-col-head" style="border-top:1px solid var(--border-subtle);">
-                <span>聊天历史 (${store.rpChatList.length})</span>
-                <button type="button" class="qin-btn-xs" id="rp_new_chat_btn" ${activeChar ? '' : 'disabled'}>${icon('plus', 11)} 新剧本</button>
+                <span>${tr("聊天历史 (", "Chat history (")}${store.rpChatList.length})</span>
+                <button type="button" class="qin-btn-xs" id="rp_new_chat_btn" ${activeChar ? '' : 'disabled'}>${icon('plus', 11)} ${tr("新剧本", "New chat")}</button>
             </div>
             <div class="qin-rp-chat-list" id="rp_chat_list">
                 ${
@@ -778,14 +775,14 @@ function renderLeftDrawerHtml(activeChar, activeChat) {
                             <div class="qin-rp-chat-item ${ch.id === activeChat?.id ? 'is-active' : ''}" data-chat-select="${escapeHtml(ch.id)}">
                                 <div class="qin-rp-chat-title">${escapeHtml(ch.title)}</div>
                                 <div class="qin-rp-chat-sub">
-                                    <span>${ch.messageCount || 0} 条 · ${formatTimeAgo(ch.updatedAt)}</span>
+                                    <span>${ch.messageCount || 0} ${tr('条', 'messages')}${ch.branchFrom ? ` · ${icon('gitBranch', 10)} ${tr('分支', 'Branch')} #${ch.branchFrom.messageCount}` : ''} · ${formatTimeAgo(ch.updatedAt)}</span>
                                     <button type="button" class="qin-btn-xs is-danger" data-chat-del="${escapeHtml(ch.id)}" style="height:18px;padding:0 4px;">${icon('x', 10)}</button>
                                 </div>
                             </div>
                         `,
                               )
                               .join('')
-                        : `<div class="qin-meta-dim" style="padding:12px;text-align:center;">暂无记录，点击右上角「新剧本」开启</div>`
+                        : `<div class="qin-meta-dim" style="padding:12px;text-align:center;">${tr("暂无记录，点击右上角「新剧本」开启", "No chats yet. Click New Chat to start.")}</div>`
                 }
             </div>
         </aside>
@@ -800,48 +797,63 @@ function renderCaptureRuleHtml(preset) {
     </label>`;
     return `<details class="qin-box" id="rp_capture_rules" ${rpRuntime.captureRuleOpen ? 'open' : ''}>
         <summary class="qin-param-group-head">
-            <span>${icon('sliders', 12)} 媒体捕捉规则</span>
-            <span class="qin-meta-dim">${preset.mediaCapture ? '当前预设' : '沿用全局'}</span>
+            <span>${icon('sliders', 12)} ${tr("媒体捕捉规则", "Media capture rules")}</span>
+            <span class="qin-meta-dim">${preset.mediaCapture ? tr('当前预设', "Current preset") : tr('沿用全局', "Use global")}</span>
         </summary>
         <form id="rp_capture_form">
-            <label class="qin-field"><span>图片捕捉方式</span>
+            <label class="qin-field"><span>${tr("图片捕捉方式", "Image capture method")}</span>
                 <select class="qin-select" name="mode">
-                    <option value="tag_pair" ${cfg.mode !== 'regex' ? 'selected' : ''}>起止标签</option>
-                    <option value="regex" ${cfg.mode === 'regex' ? 'selected' : ''}>正则表达式</option>
+                    <option value="tag_pair" ${cfg.mode !== 'regex' ? 'selected' : ''}>${tr("起止标签", "Opening and closing tags")}</option>
+                    <option value="regex" ${cfg.mode === 'regex' ? 'selected' : ''}>${tr("正则表达式", "Regular expression")}</option>
                 </select>
             </label>
-            <label class="qin-field" data-capture-tag-template ${cfg.mode === 'regex' ? 'hidden' : ''}><span>套用图片标签</span>
+            <label class="qin-field" data-capture-tag-template ${cfg.mode === 'regex' ? 'hidden' : ''}><span>${tr("套用图片标签", "Image tag template")}</span>
                 <select class="qin-select" data-capture-template>
-                    <option value="">手动填写</option>
+                    <option value="">${tr("手动填写", "Enter manually")}</option>
                     <option value="zh_image">[图片]…[/图片]</option>
                     ${Object.entries(TAG_PRESETS).filter(([id]) => id !== 'custom').map(([id, value]) =>
                         `<option value="${id}">${escapeHtml(value.label)}</option>`).join('')}
                 </select>
             </label>
-            <label class="qin-field" data-capture-regex ${cfg.mode !== 'regex' ? 'hidden' : ''}><span>图片正则（第一个捕获组为提示词）</span>
+            <label class="qin-field" data-capture-regex ${cfg.mode !== 'regex' ? 'hidden' : ''}><span>${tr("图片正则（第一个捕获组为提示词）", "Image regex (first capture group is the prompt)")}</span>
                 <input type="text" name="regexPattern" class="qin-input mono" value="${escapeHtml(cfg.regexPattern)}" ${cfg.mode === 'regex' ? 'required' : ''} />
             </label>
             <div class="qin-two-col qin-rp-capture-pair">
-                ${tagField('startTag', '图片起始标签', cfg.mode !== 'regex')}${tagField('endTag', '图片结束标签', cfg.mode !== 'regex')}
-                ${tagField('videoStartTag', '视频起始标签')}${tagField('videoEndTag', '视频结束标签')}
-                ${tagField('mediaStartTag', '外层起始标签')}${tagField('mediaEndTag', '外层结束标签')}
+                ${tagField('startTag', tr('图片起始标签', "Image opening tag"), cfg.mode !== 'regex')}${tagField('endTag', tr('图片结束标签', "Image closing tag"), cfg.mode !== 'regex')}
+                ${tagField('videoStartTag', tr('视频起始标签', "Video opening tag"))}${tagField('videoEndTag', tr('视频结束标签', "Video closing tag"))}
+                ${tagField('mediaStartTag', tr('外层起始标签', "Outer opening tag"))}${tagField('mediaEndTag', tr('外层结束标签', "Outer closing tag"))}
             </div>
-            <p class="qin-meta-dim">外层或视频标签可成对留空。格式条例可用 <code>{{image_start}}</code>、<code>{{video_start}}</code>、<code>{{media_start}}</code> 和对应的结束宏。</p>
+            <p class="qin-meta-dim">${tr("外层或视频标签可成对留空。格式条例可用", "Leave outer or video tag pairs blank if unused. Format rules can use")} <code>{{image_start}}</code>、<code>{{video_start}}</code>、<code>{{media_start}}</code> ${tr("和对应的结束宏。", "and corresponding closing macros.")}</p>
             <div class="qin-btn-group">
-                <button type="submit" class="qin-btn-xs qin-btn-accent">保存捕捉规则</button>
-                <button type="button" class="qin-btn-xs" data-capture-output-rule>编写输出格式条例</button>
-                ${preset.mediaCapture ? '<button type="button" class="qin-btn-xs" data-capture-reset>沿用全局</button>' : ''}
+                <button type="submit" class="qin-btn-xs qin-btn-accent">${tr("保存捕捉规则", "Save capture rules")}</button>
+                <button type="button" class="qin-btn-xs" data-capture-output-rule>${tr("编写输出格式条例", "Write output format rule")}</button>
+                ${preset.mediaCapture ? ('<button type="button" class="qin-btn-xs" data-capture-reset>' + tr("沿用全局", "Use global") + '</button>') : ''}
             </div>
         </form>
     </details>`;
 }
 
-const contextNumber = new Intl.NumberFormat('zh-CN');
+const contextNumberFormats = new Map();
+function contextNumber() {
+    const language = getLanguage();
+    if (!contextNumberFormats.has(language)) contextNumberFormats.set(language, new Intl.NumberFormat(language));
+    return contextNumberFormats.get(language);
+}
 const contextKindLabels = {
-    top: '顶层条例', character: '角色卡', after_char: '角色后条例',
-    chat: '聊天记录', history: '聊天记录', depth: '深度插入', draft: '待发送草稿', fallback: '默认输入',
+    get top() { return tr('顶层条例', "Top rules"); },
+    get character() { return tr('角色卡', "Character card"); },
+    get after_char() { return tr('角色后条例', "After-character rules"); },
+    get chat() { return tr('聊天记录', "Chat history"); },
+    get history() { return tr('聊天记录', "Chat history"); },
+    get depth() { return tr('深度插入', "Depth insertion"); },
+    get draft() { return tr('待发送草稿', "Outgoing draft"); },
+    get fallback() { return tr('默认输入', "Default input"); },
 };
-const contextRoleLabels = { system: '系统', user: '用户', assistant: '助手' };
+const contextRoleLabels = {
+    get system() { return tr('系统', "System"); },
+    get user() { return tr('用户', "User"); },
+    get assistant() { return tr('助手', "Assistant"); },
+};
 
 function getDrawerContextOptions(preset) {
     const character = getActiveCharacter();
@@ -863,12 +875,12 @@ function getDrawerContextOptions(preset) {
 
 function contextTokenBadge(tokens) {
     const estimate = tokens ? '≈ ' : '';
-    return `<span class="qin-rp-context-tokens mono">${estimate}${contextNumber.format(tokens)}<span class="qin-rp-context-token-unit"> Token</span></span>`;
+    return `<span class="qin-rp-context-tokens mono">${estimate}${contextNumber().format(tokens)}<span class="qin-rp-context-token-unit"> Token</span></span>`;
 }
 
 function contextRequestLabel(part) {
     if (!part.requestIndex) return '';
-    return part.section === 'system' ? `第 ${part.requestIndex} 段 · 系统段` : `第 ${part.requestIndex} 段`;
+    return part.section === 'system' ? tr(`第 ${part.requestIndex} 段 · 系统段`, tr.format`Segment ${part.requestIndex} · System`) : tr(`第 ${part.requestIndex} 段`, tr.format`Segment ${part.requestIndex}`);
 }
 
 function contextRowLabel(label, meta) {
@@ -882,43 +894,43 @@ function renderContextEntryEditor(entry, part, options, sections) {
     const moving = rpRuntime.movingContextPresets.has(options.preset);
     const canMoveUp = !moving && Boolean(moveStoryboardContextEntry(options, idx, -1, sections));
     const canMoveDown = !moving && Boolean(moveStoryboardContextEntry(options, idx, 1, sections));
-    const moveHint = moving ? '正在保存条例位置' : options.provider === 'gemini'
-        ? '已到当前发送区边界，Gemini 的系统段和聊天段分别发送' : '已到发送列表边界';
+    const moveHint = moving ? tr('正在保存条例位置', "Saving rule placement") : options.provider === 'gemini'
+        ? tr('已到当前发送区边界，Gemini 的系统段和聊天段分别发送', "Current section boundary reached. Gemini sends system and chat separately.") : tr('已到发送列表边界', "Sending order boundary reached");
     return `<div class="qin-rp-entry-body">
-        <input type="text" class="qin-input" data-ent-field="name" value="${escapeHtml(entry.name)}" aria-label="条例名称" placeholder="条例名称" />
+        <input type="text" class="qin-input" data-ent-field="name" value="${escapeHtml(entry.name)}" aria-label="${tr("条例名称", "Rule name")}" placeholder="${tr("条例名称", "Rule name")}" />
         <div class="qin-rp-entry-options">
-            <select class="qin-select" data-ent-field="role" aria-label="消息角色">
-                <option value="system" ${role === 'system' ? 'selected' : ''}>系统</option>
-                <option value="user" ${role === 'user' ? 'selected' : ''}>用户</option>
-                <option value="assistant" ${role === 'assistant' ? 'selected' : ''}>助手</option>
+            <select class="qin-select" data-ent-field="role" aria-label="${tr("消息角色", "Message role")}">
+                <option value="system" ${role === 'system' ? 'selected' : ''}>${tr("系统", "System")}</option>
+                <option value="user" ${role === 'user' ? 'selected' : ''}>${tr("用户", "User")}</option>
+                <option value="assistant" ${role === 'assistant' ? 'selected' : ''}>${tr("助手", "Assistant")}</option>
             </select>
-            <select class="qin-select" data-ent-field="position" aria-label="发送位置">
-                <option value="top" ${position === 'top' ? 'selected' : ''}>顶层</option>
-                <option value="after_char" ${position === 'after_char' ? 'selected' : ''}>角色后</option>
-                <option value="depth" ${position === 'depth' ? 'selected' : ''}>按深度插入</option>
+            <select class="qin-select" data-ent-field="position" aria-label="${tr("发送位置", "Placement")}">
+                <option value="top" ${position === 'top' ? 'selected' : ''}>${tr("顶层", "Top")}</option>
+                <option value="after_char" ${position === 'after_char' ? 'selected' : ''}>${tr("角色后", "After character")}</option>
+                <option value="depth" ${position === 'depth' ? 'selected' : ''}>${tr("按深度插入", "Insert by depth")}</option>
             </select>
-            ${position === 'depth' ? `<input type="number" class="qin-input mono" data-ent-field="depth" value="${part.depth ?? 0}" min="0" max="${MAX_RP_ENTRY_DEPTH}" aria-label="插入深度，0 为末尾" title="0 为末尾" />` : ''}
+            ${position === 'depth' ? `<input type="number" class="qin-input mono" data-ent-field="depth" value="${part.depth ?? 0}" min="0" max="${MAX_RP_ENTRY_DEPTH}" aria-label="${tr("插入深度，0 为末尾", "Insertion depth, 0 is the end")}" title="${tr("0 为末尾", "0 is the end")}" />` : ''}
         </div>
-        <textarea class="qin-textarea mono" rows="5" data-ent-field="content" aria-label="条例内容" placeholder="支持 {{char}}、{{user}}、{{image_start}} 等宏">${escapeHtml(entry.content || '')}</textarea>
+        <textarea class="qin-textarea mono" rows="5" data-ent-field="content" aria-label="${tr("条例内容", "Rule content")}" placeholder="${tr('支持 {{char}}、{{user}}、{{image_start}} 等宏', 'Supports macros such as {{char}}, {{user}}, {{image_start}}')}">${escapeHtml(entry.content || '')}</textarea>
         <div class="qin-rp-entry-actions">
-            <button type="button" class="qin-btn-xs" data-ent-up="${idx}" ${canMoveUp ? '' : `disabled title="${moveHint}"`}>${icon('chevronUp', 12)} 上移</button>
-            <button type="button" class="qin-btn-xs" data-ent-down="${idx}" ${canMoveDown ? '' : `disabled title="${moveHint}"`}>${icon('chevronDown', 12)} 下移</button>
-            <button type="button" class="qin-btn-xs is-danger" data-ent-del="${idx}">${icon('trash', 12)} 删除条例</button>
+            <button type="button" class="qin-btn-xs" data-ent-up="${idx}" ${canMoveUp ? '' : `disabled title="${moveHint}"`}>${icon('chevronUp', 12)} ${tr("上移", "Move up")}</button>
+            <button type="button" class="qin-btn-xs" data-ent-down="${idx}" ${canMoveDown ? '' : `disabled title="${moveHint}"`}>${icon('chevronDown', 12)} ${tr("下移", "Move down")}</button>
+            <button type="button" class="qin-btn-xs is-danger" data-ent-del="${idx}">${icon('trash', 12)} ${tr("删除条例", "Delete rule")}</button>
         </div>
     </div>`;
 }
 
 function renderContextEntry(part, entry, options, sections) {
-    const label = part.label || '预设条例';
+    const label = part.label || tr('预设条例', "Preset rule");
     const open = rpRuntime.expandedEntryId === entry.id;
     const meta = [
-        entry.enabled === false ? '已停用' : part.included === false ? '内容为空' : contextRequestLabel(part),
-        part.kind === 'depth' ? `深度 ${part.depth}` : contextKindLabels[part.kind],
+        entry.enabled === false ? tr('已停用', "Disabled") : part.included === false ? tr('内容为空', "Empty content") : contextRequestLabel(part),
+        part.kind === 'depth' ? tr(`深度 ${part.depth}`, tr.format`Depth ${part.depth}`) : contextKindLabels[part.kind],
         part.section === 'system' && part.requestIndex ? '' : contextRoleLabels[part.role],
     ].filter(Boolean).join(' · ');
     return `<li class="qin-rp-entry${entry.enabled === false ? ' is-disabled' : ''}" data-entry-idx="${part.entryIndex}" data-context-kind="${part.kind}">
         <div class="qin-rp-entry-head">
-            <input type="checkbox" data-ent-toggle="${part.entryIndex}" aria-label="启用${escapeHtml(label)}" ${entry.enabled !== false ? 'checked' : ''} />
+            <input type="checkbox" data-ent-toggle="${part.entryIndex}" aria-label="${tr('启用', 'Enable ')}${escapeHtml(label)}" ${entry.enabled !== false ? 'checked' : ''} />
             <button type="button" class="qin-rp-entry-title" data-ent-expand="${escapeHtml(entry.id)}" aria-expanded="${open}">
                 ${contextRowLabel(label, meta)}${contextTokenBadge(part.tokens)}${icon(open ? 'chevronDown' : 'chevronRight', 12)}
             </button>
@@ -928,7 +940,7 @@ function renderContextEntry(part, entry, options, sections) {
 }
 
 function renderFixedContextRow(part, { label, meta, key = part.kind, renderDetail }) {
-    const rowLabel = contextRowLabel(label, ['固定', meta].filter(Boolean).join(' · '));
+    const rowLabel = contextRowLabel(label, [tr('固定', "Fixed"), meta].filter(Boolean).join(' · '));
     const open = rpRuntime.expandedContextRows.has(key);
     const rowBody = `${rowLabel}${contextTokenBadge(part.tokens)}`;
     return `<li class="qin-rp-entry is-fixed" data-context-kind="${part.kind}">
@@ -944,19 +956,19 @@ function renderFixedContextRow(part, { label, meta, key = part.kind, renderDetai
 function renderChatContext(items) {
     const first = items[0];
     const last = items.at(-1);
-    const meta = first.kind === 'history' ? '当前没有可发送的消息' : [
-        first.requestIndex === last.requestIndex ? contextRequestLabel(first) : `第 ${first.requestIndex}–${last.requestIndex} 段`,
-        `${items.length} 条`,
+    const meta = first.kind === 'history' ? tr('当前没有可发送的消息', "No outgoing messages") : [
+        first.requestIndex === last.requestIndex ? contextRequestLabel(first) : tr(`第 ${first.requestIndex}–${last.requestIndex} 段`, tr.format`Segments ${first.requestIndex}–${last.requestIndex}`),
+        tr(`${items.length} 条`, tr.format`${items.length} messages`),
     ].filter(Boolean).join(' · ');
     const key = `history-${first.floor || 0}`;
-    const renderDetail = first.kind === 'chat' ? () => `<ol class="qin-rp-context-details" aria-label="发送的聊天楼层">
+    const renderDetail = first.kind === 'chat' ? () => `<ol class="qin-rp-context-details" aria-label="${tr("发送的聊天楼层", "Chat messages sent")}">
         ${items.map(part => {
-            const messageMeta = [contextRequestLabel(part), part.imagePrompts ? `图 ${part.imagePrompts}` : '', part.videoPrompts ? `视频 ${part.videoPrompts}` : ''].filter(Boolean).join(' · ');
-            return `<li><div><strong>第 ${part.floor} 楼 · ${contextRoleLabels[part.role] || ''}</strong><span>${escapeHtml(messageMeta)}</span></div>${contextTokenBadge(part.tokens)}
+            const messageMeta = [contextRequestLabel(part), part.imagePrompts ? tr(`图 ${part.imagePrompts}`, tr.format`Image ${part.imagePrompts}`) : '', part.videoPrompts ? tr(`视频 ${part.videoPrompts}`, tr.format`Video ${part.videoPrompts}`) : ''].filter(Boolean).join(' · ');
+            return `<li><div><strong>${tr(`第 ${part.floor} 楼`, tr.format`Message #${part.floor}`)} · ${contextRoleLabels[part.role] || ''}</strong><span>${escapeHtml(messageMeta)}</span></div>${contextTokenBadge(part.tokens)}
                 <p>${escapeHtml(part.content)}</p></li>`;
         }).join('')}
         </ol>` : null;
-    return renderFixedContextRow({ ...first, kind: 'history', tokens: items.reduce((sum, item) => sum + item.tokens, 0) }, { label: '聊天记录', meta, key, renderDetail });
+    return renderFixedContextRow({ ...first, kind: 'history', tokens: items.reduce((sum, item) => sum + item.tokens, 0) }, { label: tr('聊天记录', "Chat history"), meta, key, renderDetail });
 }
 
 function renderContextRows({ sections }, options) {
@@ -972,10 +984,10 @@ function renderContextRows({ sections }, options) {
         if (entry) return renderContextEntry(part, entry, options, sections);
         if (part.kind === 'chat' || part.kind === 'history') return renderChatContext(items);
 
-        const labels = [contextRequestLabel(part), part.kind === 'character' && part.included === false ? '尚未选择或填写' : '',
-            part.label !== contextKindLabels[part.kind] && part.kind === 'character' ? part.label : '',
-            part.floor ? `第 ${part.floor} 楼` : ''];
-        const renderDetail = part.components?.length ? () => `<ul class="qin-rp-context-details" aria-label="角色卡组成">
+        const labels = [contextRequestLabel(part), part.kind === 'character' && part.included === false ? tr('尚未选择或填写', "Not selected or filled in yet") : '',
+            part.label !== '角色卡' && part.kind === 'character' ? part.label : '',
+            part.floor ? tr(`第 ${part.floor} 楼`, tr.format`Message ${part.floor}`) : ''];
+        const renderDetail = part.components?.length ? () => `<ul class="qin-rp-context-details" aria-label="${tr("角色卡组成", "Character card details")}">
             ${part.components.map(component => `<li><strong>${escapeHtml(component.label)}</strong>${contextTokenBadge(component.tokens)}<p>${escapeHtml(component.content)}</p></li>`).join('')}
             </ul>` : part.content ? () => `<div class="qin-rp-context-details is-single"><p>${escapeHtml(part.content)}</p></div>` : null;
         return renderFixedContextRow(part, { label: contextKindLabels[part.kind] || part.label, meta: labels.filter(Boolean).join(' · '), renderDetail });
@@ -983,13 +995,13 @@ function renderContextRows({ sections }, options) {
 }
 
 function contextHistorySummary(history) {
-    return `${history.messages} 条聊天 · 图片词 ${history.imagePrompts}/${history.availableImagePrompts} · 视频词 ${history.videoPrompts}/${history.availableVideoPrompts}`;
+    return tr(`${history.messages} 条聊天 · 图片词 ${history.imagePrompts}/${history.availableImagePrompts} · 视频词 ${history.videoPrompts}/${history.availableVideoPrompts}`, tr.format`${history.messages} messages · image prompts ${history.imagePrompts}/${history.availableImagePrompts} · video prompts ${history.videoPrompts}/${history.availableVideoPrompts}`);
 }
 
 function contextOrderNote(context) {
     return context.sections.some(part => part.section === 'system')
-        ? '按下一次请求排列。Gemini 将系统段合并发送，Token 为估算值。'
-        : '按下一次请求排列，Token 为估算值。';
+        ? tr('按下一次请求排列。Gemini 将系统段合并发送，Token 为估算值。', "Sorted by the next request. Gemini combines system segments. Token counts are estimates.")
+        : tr('按下一次请求排列，Token 为估算值。', "Sorted by the next request. Token counts are estimates.");
 }
 
 function refreshDrawerContextPreview() {
@@ -998,7 +1010,7 @@ function refreshDrawerContextPreview() {
     if (!preview || !preset) return;
     const options = getDrawerContextOptions(preset);
     const context = buildStoryboardContextPreview(options);
-    preview.querySelector('[data-rp-context-total]').textContent = `≈ ${contextNumber.format(context.totalTokens)} Token`;
+    preview.querySelector('[data-rp-context-total]').textContent = `≈ ${contextNumber().format(context.totalTokens)} Token`;
     preview.querySelector('[data-rp-context-history]').textContent = contextHistorySummary(context.history);
     preview.querySelector('[data-rp-context-note]').textContent = contextOrderNote(context);
     const entries = preview.querySelector('#rp_entries_list');
@@ -1016,7 +1028,7 @@ function checkCaptureTagOverlap(capture) {
     for (const [a, b, isOuter] of [[image, video, false], [image, outer, true], [video, outer, true]]) {
         if (!a || !b) continue;
         if (overlaps(a[0], b[0]) || overlaps(a[1], b[0]) || overlaps(a[0], b[1]) || (isOuter && overlaps(a[1], b[1]))) {
-            throw new Error('图片、视频和外层标签有字面重叠，可能截断另一段提示词。请换成不同的标签。');
+            throw new Error(tr('图片、视频和外层标签有字面重叠，可能截断另一段提示词。请换成不同的标签。', "Image, video and outer tags overlap and may truncate other prompts. Use distinct tags."));
         }
     }
 }
@@ -1044,17 +1056,17 @@ function bindCaptureRuleForm(root, preset, savePresetPatch) {
         event.preventDefault();
         try {
             const capture = normalizeMediaCapture({ ...getTagConfig(preset), ...Object.fromEntries(new FormData(form)) });
-            if (capture.mode === 'tag_pair' && (!capture.startTag || !capture.endTag)) throw new Error('请填写图片的起止标签。');
-            if (capture.mode === 'regex' && !buildTagRegExp(capture)) throw new Error('请填写图片捕捉正则。');
+            if (capture.mode === 'tag_pair' && (!capture.startTag || !capture.endTag)) throw new Error(tr('请填写图片的起止标签。', "Enter both image opening and closing tags."));
+            if (capture.mode === 'regex' && !buildTagRegExp(capture)) throw new Error(tr('请填写图片捕捉正则。', "Enter an image capture regular expression."));
             for (const [open, close, label] of [
-                [capture.mediaStartTag, capture.mediaEndTag, '外层'],
-                [capture.videoStartTag, capture.videoEndTag, '视频'],
+                [capture.mediaStartTag, capture.mediaEndTag, tr('外层', "Outer")],
+                [capture.videoStartTag, capture.videoEndTag, tr('视频', "Video")],
             ]) {
-                if (Boolean(open) !== Boolean(close)) throw new Error(`${label}标签的起止两项需一起填写或一起留空。`);
+                if (Boolean(open) !== Boolean(close)) throw new Error(tr(`${label}标签的起止两项需一起填写或一起留空。`, tr.format`Enter both ${label} tags or leave both blank.`));
             }
             checkCaptureTagOverlap(capture);
             await savePresetPatch(p => (p.mediaCapture = capture));
-            showToast('媒体捕捉规则已保存', 'success');
+            showToast(tr('媒体捕捉规则已保存', "Media capture rules saved"), 'success');
         } catch (err) {
             showToast(err.message, 'error');
         }
@@ -1062,7 +1074,7 @@ function bindCaptureRuleForm(root, preset, savePresetPatch) {
     form.querySelector('[data-capture-reset]')?.addEventListener('click', async () => {
         try {
             await savePresetPatch(p => { delete p.mediaCapture; });
-            showToast('当前预设已恢复沿用全局标签', 'success');
+            showToast(tr('当前预设已恢复沿用全局标签', "Current preset restored to global tags"), 'success');
         } catch (err) {
             showToast(err.message, 'error');
         }
@@ -1097,12 +1109,12 @@ function renderRightDrawerHtml(activePreset, cfg) {
     return `
         <aside class="qin-rp-float-drawer is-right" id="rp_drawer_right">
             <div class="qin-dir-col-head">
-                <span style="display:inline-flex;align-items:center;gap:6px;">${icon('sliders', 14)} 分镜主预设 (JSON)</span>
+                <span style="display:inline-flex;align-items:center;gap:6px;">${icon('sliders', 14)} ${tr("分镜主预设 (JSON)", "Storyboard preset (JSON)")}</span>
                 <div class="qin-btn-group" style="flex-wrap:nowrap;flex-shrink:0;">
-                    <button type="button" class="qin-btn-xs" id="rp_import_preset_btn" title="导入预设 JSON（兼容酒馆预设）">${icon('upload', 11)}</button>
-                    <button type="button" class="qin-btn-xs" id="rp_export_preset_btn" title="导出当前预设 JSON" ${activePreset ? '' : 'disabled'}>${icon('download', 11)}</button>
-                    <button type="button" class="qin-btn-xs qin-btn-accent" id="rp_new_preset_btn">${icon('plus', 11)} 新建</button>
-                    <button type="button" class="qin-icon-btn" data-rp-close-panel="1" title="关闭抽屉" style="width:26px;height:26px;">${icon('x', 13)}</button>
+                    <button type="button" class="qin-btn-xs" id="rp_import_preset_btn" title="${tr("导入预设 JSON（兼容酒馆预设）", "Import preset JSON (SillyTavern compatible)")}">${icon('upload', 11)}</button>
+                    <button type="button" class="qin-btn-xs" id="rp_export_preset_btn" title="${tr("导出当前预设 JSON", "Export current preset JSON")}" ${activePreset ? '' : 'disabled'}>${icon('download', 11)}</button>
+                    <button type="button" class="qin-btn-xs qin-btn-accent" id="rp_new_preset_btn">${icon('plus', 11)} ${tr("新建", "New")}</button>
+                    <button type="button" class="qin-icon-btn" data-rp-close-panel="1" title="${tr("关闭抽屉", "Close drawer")}" style="width:26px;height:26px;">${icon('x', 13)}</button>
                     <input type="file" id="rp_import_preset_file" accept=".json" hidden />
                 </div>
             </div>
@@ -1113,15 +1125,15 @@ function renderRightDrawerHtml(activePreset, cfg) {
                             .map(p => `<option value="${escapeHtml(p.id)}" ${p.id === activePreset?.id ? 'selected' : ''}>${escapeHtml(p.name)}</option>`)
                             .join('')}
                     </select>
-                    <button type="button" class="qin-btn-xs" id="rp_rename_preset_btn" title="重命名预设" ${activePreset ? '' : 'disabled'}>${icon('edit', 11)}</button>
-                    <button type="button" class="qin-btn-xs is-danger" id="rp_del_preset_btn" title="删除预设" ${store.rpPresets.length > 1 ? '' : 'disabled'}>${icon('trash', 11)}</button>
+                    <button type="button" class="qin-btn-xs" id="rp_rename_preset_btn" title="${tr("重命名预设", "Rename preset")}" ${activePreset ? '' : 'disabled'}>${icon('edit', 11)}</button>
+                    <button type="button" class="qin-btn-xs is-danger" id="rp_del_preset_btn" title="${tr("删除预设", "Delete preset")}" ${store.rpPresets.length > 1 ? '' : 'disabled'}>${icon('trash', 11)}</button>
                 </div>
 
                 ${
                     activePreset
                         ? `
                         <details class="qin-box qin-rp-context-settings" id="rp_context_settings" ${rpRuntime.contextSettingsOpen ? 'open' : ''}>
-                            <summary class="qin-param-group-head"><span>${icon('chevronDown', 12)} 生成与历史设置</span></summary>
+                            <summary class="qin-param-group-head"><span>${icon('chevronDown', 12)} ${tr("生成与历史设置", "Generation and history settings")}</span></summary>
                             <div class="qin-two-col" style="gap:8px;">
                                 <label class="qin-field">
                                     <span>Temperature</span>
@@ -1132,41 +1144,41 @@ function renderRightDrawerHtml(activePreset, cfg) {
                                     <input type="number" class="qin-input mono" id="rp_p_topp" value="${activePreset.params?.top_p ?? 0.92}" step="0.02" min="0" max="1" style="height:28px;" />
                                 </label>
                                 <label class="qin-field">
-                                    <span>回复上限（Token）</span>
+                                    <span>${tr("回复上限（Token）", "Reply limit (tokens)")}</span>
                                     <input type="number" class="qin-input mono" id="rp_p_maxtok" value="${activePreset.params?.max_tokens ?? 2048}" step="128" min="128" max="32768" style="height:28px;" />
                                 </label>
                                 <label class="qin-field">
-                                    <span>上下文条数</span>
+                                    <span>${tr("上下文条数", "Context message count")}</span>
                                     <input type="number" class="qin-input mono" id="rp_p_hist" value="${activePreset.params?.max_history_messages ?? 30}" step="2" min="2" max="200" style="height:28px;" />
                                 </label>
                             </div>
                             <div class="qin-two-col qin-rp-history-prompts">
                                 <label class="qin-field">
-                                    <span>历史图片提示词条数</span>
-                                    <input type="number" class="qin-input mono" id="rp_p_hist_img" value="${escapeHtml(activePreset.params?.max_history_image_prompts ?? '')}" step="1" min="0" max="9999" placeholder="不限" aria-describedby="rp_history_prompt_help" />
+                                    <span>${tr("历史图片提示词条数", "Max historical image prompts")}</span>
+                                    <input type="number" class="qin-input mono" id="rp_p_hist_img" value="${escapeHtml(activePreset.params?.max_history_image_prompts ?? '')}" step="1" min="0" max="9999" placeholder="${tr("不限", "Unlimited")}" aria-describedby="rp_history_prompt_help" />
                                 </label>
                                 <label class="qin-field">
-                                    <span>历史视频提示词条数</span>
-                                    <input type="number" class="qin-input mono" id="rp_p_hist_vid" value="${escapeHtml(activePreset.params?.max_history_video_prompts ?? '')}" step="1" min="0" max="9999" placeholder="不限" aria-describedby="rp_history_prompt_help" />
+                                    <span>${tr("历史视频提示词条数", "Max historical video prompts")}</span>
+                                    <input type="number" class="qin-input mono" id="rp_p_hist_vid" value="${escapeHtml(activePreset.params?.max_history_video_prompts ?? '')}" step="1" min="0" max="9999" placeholder="${tr("不限", "Unlimited")}" aria-describedby="rp_history_prompt_help" />
                                 </label>
-                                <p class="qin-meta-dim" id="rp_history_prompt_help">留空不限，填 0 则省略该类提示词。</p>
+                                <p class="qin-meta-dim" id="rp_history_prompt_help">${tr("留空不限，填 0 则省略该类提示词。", "Leave blank for unlimited. Enter 0 to omit this prompt type.")}</p>
                             </div>
                         </details>
 
                         <section class="qin-rp-context-preview" id="rp_context_preview" aria-labelledby="rp_context_heading" ${rpRuntime.movingContextPresets.has(activePreset) ? 'inert' : ''}>
                             <div class="qin-field-bar">
-                                <h3 id="rp_context_heading">发送上下文</h3>
+                                <h3 id="rp_context_heading">${tr("发送上下文", "Outgoing context")}</h3>
                                 <div class="qin-btn-group">
-                                    <strong class="mono" data-rp-context-total>≈ ${contextNumber.format(context.totalTokens)} Token</strong>
-                                    <button type="button" class="qin-btn-xs" id="rp_add_entry_btn">${icon('plus', 11)} 添加条例</button>
+                                    <strong class="mono" data-rp-context-total>≈ ${contextNumber().format(context.totalTokens)} Token</strong>
+                                    <button type="button" class="qin-btn-xs" id="rp_add_entry_btn">${icon('plus', 11)} ${tr("添加条例", "Add rule")}</button>
                                 </div>
                             </div>
                             <p class="qin-meta-dim qin-rp-context-preview-note" data-rp-context-note>${contextOrderNote(context)}</p>
-                            <p class="qin-meta-dim qin-rp-context-preview-note" data-rp-context-history title="带入的提示词数 / 选中历史里的提示词数">${contextHistorySummary(context.history)}</p>
-                            <ol class="qin-rp-entries" id="rp_entries_list" aria-label="发送顺序与各项 Token 估算">${renderContextRows(context, contextOptions)}</ol>
+                            <p class="qin-meta-dim qin-rp-context-preview-note" data-rp-context-history title="${tr("带入的提示词数 / 选中历史里的提示词数", "Included prompts / prompts in selected history")}">${contextHistorySummary(context.history)}</p>
+                            <ol class="qin-rp-entries" id="rp_entries_list" aria-label="${tr("发送顺序与各项 Token 估算", "Sending order and estimated tokens")}">${renderContextRows(context, contextOptions)}</ol>
                         </section>
                         `
-                        : `<div class="qin-empty-mini">请新建或导入一个分镜主预设 JSON</div>`
+                        : `<div class="qin-empty-mini">${tr("请新建或导入一个分镜主预设 JSON", "Create or import a storyboard preset JSON")}</div>`
                 }
 
                 ${renderCaptureRuleHtml(activePreset)}
@@ -1217,7 +1229,7 @@ function getRpQueueReferenceOptions(kind) {
             return { cloudRefUrls: parseCloudMediaUrls(rp[rpReferenceUrlField(kind)], references.maxImages) };
         }
         const urls = getRpReferenceUrls(kind);
-        if (references && urls?.length > references.maxImages) throw new Error(`当前档案最多接受 ${references.maxImages} 张参考图。`);
+        if (references && urls?.length > references.maxImages) throw new Error(tr(`当前档案最多接受 ${references.maxImages} 张参考图。`, tr.format`The current profile accepts up to ${references.maxImages} reference images.`));
         return { storyboardReferences: urls };
     } catch (err) {
         showToast(err.message, 'warn');
@@ -1226,7 +1238,7 @@ function getRpQueueReferenceOptions(kind) {
 }
 
 function rpCustomReferenceLabel(count) {
-    return `自定义 (${count} 张)`;
+    return tr(`自定义 (${count} 张)`, tr.format`Custom (${count} images)`);
 }
 
 function countReferenceUrlLines(text = '') {
@@ -1249,24 +1261,24 @@ function renderRpReferencePicker(rp, kind, label, defaultLabel) {
         <label class="qin-field">
             <span>${label}</span>
             <select class="qin-select" data-rp-reference-mode="${kind}">
-                ${tela ? '' : `<option value="auto" ${mode === 'auto' ? 'selected' : ''}>${publicUrls ? '沿用云端档案' : defaultLabel}</option>`}
-                <option value="none" ${mode === 'none' ? 'selected' : ''}>0 张</option>
+                ${tela ? '' : `<option value="auto" ${mode === 'auto' ? 'selected' : ''}>${publicUrls ? tr('沿用云端档案', "Use cloud profile") : defaultLabel}</option>`}
+                <option value="none" ${mode === 'none' ? 'selected' : ''}>${tr("0 张", "0 images")}</option>
                 <option value="custom" ${mode === 'custom' ? 'selected' : ''}>${customLabel}</option>
             </select>
         </label>
         ${mode === 'custom' ? publicUrls ? `<label class="qin-field qin-rp-reference-urls">
-            <span>公网参考图链接</span>
-            <textarea class="qin-textarea mono" rows="3" spellcheck="false" data-rp-reference-urls="${kind}" aria-describedby="rp_ref_urls_help_${kind}" placeholder="每行一条">${escapeHtml(urlsText)}</textarea>
-            <span class="qin-meta-dim" id="rp_ref_urls_help_${kind}">档案接收 0–${capabilities.maxImages} 个公网 HTTP(S) 图片链接。</span>
+            <span>${tr("公网参考图链接", "Public image reference URLs")}</span>
+            <textarea class="qin-textarea mono" rows="3" spellcheck="false" data-rp-reference-urls="${kind}" aria-describedby="rp_ref_urls_help_${kind}" placeholder="${tr("每行一条", "One per line")}">${escapeHtml(urlsText)}</textarea>
+            <span class="qin-meta-dim" id="rp_ref_urls_help_${kind}">${tr("档案接收 0–", "Profile accepts 0–")}${capabilities.maxImages} ${tr("个公网 HTTP(S) 图片链接。", "public HTTP(S) image URLs.")}</span>
         </label>` : `<div class="qin-rp-reference-items">
             ${refs.map((item, index) => `<div class="qin-rp-reference-item">
                 <img src="${escapeHtml(item.url)}" alt="" loading="lazy" />
-                <span class="qin-meta-dim" title="${escapeHtml(item.name || '')}">参考图 ${index + 1}${item.ephemeral ? ' · 临时' : ''}</span>
-                <button type="button" class="qin-icon-btn" aria-label="移除 ${label} ${index + 1}" data-rp-reference-remove="${kind}" data-reference-id="${escapeHtml(item.id)}">${icon('x', 12)}</button>
+                <span class="qin-meta-dim" title="${escapeHtml(item.name || '')}">${tr("参考图", "Reference images")} ${index + 1}${item.ephemeral ? tr(' · 临时', " · Temporary") : ''}</span>
+                <button type="button" class="qin-icon-btn" aria-label="${tr('移除', 'Remove')} ${label} ${index + 1}" data-rp-reference-remove="${kind}" data-reference-id="${escapeHtml(item.id)}">${icon('x', 12)}</button>
             </div>`).join('')}
             <label class="qin-btn-xs qin-rp-reference-add">
-                <input type="file" data-rp-reference-files="${kind}" multiple accept="image/png,image/jpeg,image/webp" aria-label="添加${label}" ${uploading ? 'disabled' : ''} />
-                ${icon('upload', 11)} ${uploading ? '上传中…' : '添加参考图'}
+                <input type="file" data-rp-reference-files="${kind}" multiple accept="image/png,image/jpeg,image/webp" aria-label="${tr('添加', 'Add ')}${label}" ${uploading ? 'disabled' : ''} />
+                ${icon('upload', 11)} ${uploading ? tr('上传中…', "Uploading…") : tr('添加参考图', "Add reference image")}
             </label>
         </div>` : ''}
     </div>`;
@@ -1276,10 +1288,10 @@ function renderRpVideoEngineField() {
     const engine = getRpVideoEngine();
     const cloud = store.getActiveCloudVideoProfile();
     return `<label class="qin-field">
-        <span>分镜视频引擎</span>
+        <span>${tr("分镜视频引擎", "Storyboard video engine")}</span>
         <select class="qin-select" id="rp_vid_engine_sel" style="height:30px;font-size:12px;">
-            <option value="comfyui" ${engine === 'comfyui' ? 'selected' : ''}>ComfyUI 图生视频</option>
-            <option value="cloud_api" ${engine === 'cloud_api' ? 'selected' : ''}>云端中转 (${escapeHtml(cloud?.model || 'H3/即梦')})</option>
+            <option value="comfyui" ${engine === 'comfyui' ? 'selected' : ''}>${tr("ComfyUI 图生视频", "ComfyUI image-to-video")}</option>
+            <option value="cloud_api" ${engine === 'cloud_api' ? 'selected' : ''}>${tr("云端中转 (", "Cloud API (")}${escapeHtml(cloud?.model || 'H3/即梦')})</option>
             <option value="tela" ${engine === 'tela' ? 'selected' : ''}>Tela</option>
         </select>
     </label>`;
@@ -1289,21 +1301,21 @@ function renderRpTelaVideoSettings(rp) {
     const mode = getRpTelaMode(rp);
     return `<div class="qin-box qin-rp-reference-settings">
         <div class="qin-field-bar">
-            <span data-rp-tela-connection class="qin-meta-dim" role="status">正在读取 Tela 连接状态…</span>
-            <button type="button" class="qin-btn-xs" id="rp_goto_tela">打开 Tela 视频画布</button>
+            <span data-rp-tela-connection class="qin-meta-dim" role="status">${tr("正在读取 Tela 连接状态…", "Checking Tela connection…")}</span>
+            <button type="button" class="qin-btn-xs" id="rp_goto_tela">${tr("打开 Tela 视频画布", "Open Tela video canvas")}</button>
         </div>
-        <label class="qin-field"><span>Tela 生成模式</span>
+        <label class="qin-field"><span>${tr("Tela 生成模式", "Tela generation mode")}</span>
             <select class="qin-select" id="rp_tela_video_mode">
-                <option value="fl2va" ${mode === 'fl2va' ? 'selected' : ''}>FL2VA · 文生视频 / 首帧</option>
-                <option value="ref2va" ${mode === 'ref2va' ? 'selected' : ''}>Ref2VA · 多参考图</option>
+                <option value="fl2va" ${mode === 'fl2va' ? 'selected' : ''}>${tr("FL2VA · 文生视频 / 首帧", "FL2VA · Text to video / first frame")}</option>
+                <option value="ref2va" ${mode === 'ref2va' ? 'selected' : ''}>${tr("Ref2VA · 多参考图", "Ref2VA · Multiple references")}</option>
             </select>
         </label>
         ${mode === 'fl2va' ? `<label class="qin-check-mini"><input type="checkbox" id="rp_tela_use_first_frame" ${rp.telaUseStoryboardFrame !== false ? 'checked' : ''} />
-            <span>有分镜成图时用作首帧</span></label>` : `<label class="qin-check-mini"><input type="checkbox" id="rp_tela_use_first_ref" ${rp.telaUseStoryboardReference !== false ? 'checked' : ''} />
-            <span>有分镜成图时用作第 1 张参考图</span></label>
-            ${renderRpReferencePicker(rp, 'video', '额外参考图', '')}
-            <p class="qin-meta-dim">Ref2VA 接收 1–5 张图片。选中的分镜成图排第一，其余按添加顺序排列。</p>`}
-        <p class="qin-meta-dim">在 Tela 视频画布点「保存为分镜参数」，这里会沿用对应模式的参数。</p>
+            <span>${tr("有分镜成图时用作首帧", "Use storyboard image as first frame when available")}</span></label>` : `<label class="qin-check-mini"><input type="checkbox" id="rp_tela_use_first_ref" ${rp.telaUseStoryboardReference !== false ? 'checked' : ''} />
+            <span>${tr("有分镜成图时用作第 1 张参考图", "Use storyboard image as the first reference when available")}</span></label>
+            ${renderRpReferencePicker(rp, 'video', tr('额外参考图', "Extra references"), '')}
+            <p class="qin-meta-dim">${tr("Ref2VA 接收 1–5 张图片。选中的分镜成图排第一，其余按添加顺序排列。", "Ref2VA accepts 1–5 images. The selected storyboard image comes first, followed by other images in the order added.")}</p>`}
+        <p class="qin-meta-dim">${tr("在 Tela 视频画布点「保存为分镜参数」，这里会沿用对应模式的参数。", "Click Save as Storyboard Settings in Tela to reuse the parameters for this mode.")}</p>
     </div>`;
 }
 
@@ -1340,8 +1352,8 @@ function bindRpVideoEngineSettings(root, ctx) {
         connection = {
             workspaceId, checkedAt: Date.now(),
             status: requestTela('/state', { workspaceId }).then(state => {
-                return state.connected ? ['Tela 已连接', state.version, state.privacy?.enabled && '隐私模式'].filter(Boolean).join(' · ') : 'Tela 尚未连接，请先在视频画布配置';
-            }).catch(() => '无法读取 Tela 连接状态，请到视频画布检查'),
+                return state.connected ? [tr('Tela 已连接', "Tela connected"), state.version, state.privacy?.enabled && tr('隐私模式', "Private mode")].filter(Boolean).join(' · ') : tr('Tela 尚未连接，请先在视频画布配置', "Tela disconnected. Configure it in the video canvas first.");
+            }).catch(() => tr('无法读取 Tela 连接状态，请到视频画布检查', "Could not check Tela connection. Check the video canvas.")),
         };
         rpRuntime.telaConnection = connection;
     }
@@ -1387,74 +1399,74 @@ function renderSettingsPopoverHtml(rp, activePreset) {
     return `
         <div class="qin-rp-popover" id="rp_settings_popover">
             <div class="qin-field-bar" style="margin-bottom:8px;">
-                <strong style="font-size:13px;display:inline-flex;align-items:center;gap:6px;">${icon('bot', 14)} 模型与剧场引擎</strong>
+                <strong style="font-size:13px;display:inline-flex;align-items:center;gap:6px;">${icon('bot', 14)} ${tr("模型与剧场引擎", "Models and theater engines")}</strong>
                 <button type="button" class="qin-icon-btn" data-rp-close-panel="1" style="width:24px;height:24px;">${icon('x', 13)}</button>
             </div>
 
             <div class="qin-field" style="margin-bottom:10px;">
-                <span>分镜对话模型</span>
+                <span>${tr("分镜对话模型", "Storyboard chat model")}</span>
                 <div class="qin-inline-row" style="gap:6px;">
                     ${renderModelPicker('storyboard', { disabled: rpRuntime.isBusy })}
-                    <button type="button" class="qin-btn-xs" id="rp_goto_llm" style="height:32px;padding:0 10px;">${icon('plug', 12)} 配置 Key</button>
+                    <button type="button" class="qin-btn-xs" id="rp_goto_llm" style="height:32px;padding:0 10px;">${icon('plug', 12)} ${tr("配置 Key", "Configure Key")}</button>
                 </div>
             </div>
 
             <div class="qin-two-col" style="gap:8px;margin-bottom:10px;">
                 <label class="qin-field">
-                    <span>分镜生图引擎</span>
+                    <span>${tr("分镜生图引擎", "Storyboard image engine")}</span>
                     <select class="qin-select" id="rp_img_engine_sel" style="height:30px;font-size:12px;">
-                        <option value="comfyui" ${cfg.imageEngine === 'comfyui' ? 'selected' : ''}>ComfyUI 工作流</option>
+                        <option value="comfyui" ${cfg.imageEngine === 'comfyui' ? 'selected' : ''}>${tr("ComfyUI 工作流", "ComfyUI workflow")}</option>
                         <option value="novelai" ${cfg.imageEngine === 'novelai' ? 'selected' : ''}>NovelAI V5</option>
-                        <option value="cloud_api" ${cfg.imageEngine === 'cloud_api' ? 'selected' : ''}>云端中转 (${escapeHtml(activeCloudImg?.model || 'API')})</option>
+                        <option value="cloud_api" ${cfg.imageEngine === 'cloud_api' ? 'selected' : ''}>${tr("云端中转 (", "Cloud API (")}${escapeHtml(activeCloudImg?.model || 'API')})</option>
                     </select>
                 </label>
                 ${renderRpVideoEngineField()}
             </div>
 
             <div class="qin-two-col qin-rp-reference-settings">
-                ${renderRpReferencePicker(rp, 'image', '生图参考图', '沿用角色规则')}
-                ${isTela ? '' : renderRpReferencePicker(rp, 'video', '视频参考图', '沿用工作流')}
+                ${renderRpReferencePicker(rp, 'image', tr('生图参考图', "Image references"), tr('沿用角色规则', "Use character rules"))}
+                ${isTela ? '' : renderRpReferencePicker(rp, 'video', tr('视频参考图', "Video references"), tr('沿用工作流', "Use workflow"))}
             </div>
             ${isTela ? renderRpTelaVideoSettings(rp) : !videoMaterials || videoMaterials.firstFrame === 'data_url' ? `<label class="qin-check-mini" style="margin-bottom:8px;">
                 <input type="checkbox" id="rp_use_storyboard_frame" ${rp.videoUseStoryboardFrame !== false ? 'checked' : ''} />
-                <span>使用分镜成图作视频首帧</span>
+                <span>${tr("使用分镜成图作视频首帧", "Use storyboard image as video first frame")}</span>
             </label>` : ''}
             ${videoMaterials?.firstFrame === 'url' || videoMaterials?.lastFrame === 'url' ? `<div class="qin-two-col qin-rp-reference-settings">
-                ${['firstFrame', 'lastFrame'].filter(type => videoMaterials[type] === 'url').map(type => `<label class="qin-field"><span>${type === 'firstFrame' ? '视频首帧' : '视频尾帧'}公网链接</span>
+                ${['firstFrame', 'lastFrame'].filter(type => videoMaterials[type] === 'url').map(type => `<label class="qin-field"><span>${type === 'firstFrame' ? tr('视频首帧', "First video frame") : tr('视频尾帧', "Last video frame")}${tr("公网链接", "Public URL")}</span>
                     <input type="url" class="qin-input mono" data-rp-video-frame-url="${type}" value="${escapeHtml(rp[`${type}Url`] || '')}" placeholder="https://…" />
                 </label>`).join('')}
             </div>` : ''}
 
             <div class="qin-rp-pop-toggles">
-                <label class="qin-check-mini" title="控制当前预设的对话回复是否逐段显示">
+                <label class="qin-check-mini" title="${tr("控制当前预设的对话回复是否逐段显示", "Control whether replies for this preset appear progressively")}">
                     <input type="checkbox" id="rp_stream_reply" ${activePreset?.params?.stream !== false ? 'checked' : ''} ${!activePreset || rpRuntime.isBusy ? 'disabled' : ''} />
-                    <span>流式输出（当前预设）</span>
+                    <span>${tr("流式输出（当前预设）", "Stream replies (current preset)")}</span>
                 </label>
-                <label class="qin-check-mini" title="模型支持时可展开其 API 返回的思考文本，仅在本页显示">
+                <label class="qin-check-mini" title="${tr("模型支持时可展开其 API 返回的思考文本，仅在本页显示", "Expand the reasoning returned by the model API when supported, visible on this page only")}">
                     <input type="checkbox" id="rp_show_reasoning" ${rp.showReasoning ? 'checked' : ''} ${rpRuntime.isBusy ? 'disabled' : ''} />
-                    <span>显示模型返回的思考文本</span>
+                    <span>${tr("显示模型返回的思考文本", "Show model reasoning")}</span>
                 </label>
-                <label class="qin-check-mini" title="AI 每次回复结束后，自动捕捉标签并顺序入队生图">
+                <label class="qin-check-mini" title="${tr("AI 每次回复结束后，自动捕捉标签并顺序入队生图", "Automatically capture tags and queue images after each AI reply")}">
                     <input type="checkbox" id="rp_auto_gen" ${rp.autoGenerateOnReply ? 'checked' : ''} />
-                    <span>回复结束后自动捕捉出图</span>
+                    <span>${tr("回复结束后自动捕捉出图", "Generate images after replies")}</span>
                 </label>
-                <label class="qin-check-mini" title="隐藏原始标签文本，在原位展示清爽的单行分镜卡片">
+                <label class="qin-check-mini" title="${tr("隐藏原始标签文本，在原位展示清爽的单行分镜卡片", "Hide raw tags and show a compact storyboard card in place")}">
                     <input type="checkbox" id="rp_collapse_tags" ${rp.collapseRawTags !== false ? 'checked' : ''} />
-                    <span>原地折叠原始画面标签</span>
+                    <span>${tr("原地折叠原始画面标签", "Collapse raw media tags")}</span>
                 </label>
-                <label class="qin-check-mini" title="生图时自动拼接当前角色卡的固定视觉外貌词">
+                <label class="qin-check-mini" title="${tr("生图时自动拼接当前角色卡的固定视觉外貌词", "Automatically add the current character card's visual appearance to image prompts")}">
                     <input type="checkbox" id="rp_inject_vis" ${rp.injectCharVisualPrompt ? 'checked' : ''} />
-                    <span>生图自动融合角色固定外貌词</span>
+                    <span>${tr("生图自动融合角色固定外貌词", "Merge character appearance into image prompts")}</span>
                 </label>
             </div>
 
             <div class="qin-divider" style="margin:10px 0;"></div>
 
             <div class="qin-field-bar">
-                <button type="button" class="qin-btn-xs" id="rp_goto_cloud">${icon('cloud', 11)} 管理云端图视中转</button>
+                <button type="button" class="qin-btn-xs" id="rp_goto_cloud">${icon('cloud', 11)} ${tr("管理云端图视中转", "Manage cloud media API")}</button>
                 <div class="qin-seg-ctrl is-sm" id="rp_mode_seg">
-                    <button type="button" class="is-active" data-rpm="rp">${icon('message', 11)} RP 对话</button>
-                    <button type="button" data-rpm="freeform">${icon('bookOpen', 11)} 粘贴拆镜</button>
+                    <button type="button" class="is-active" data-rpm="rp">${icon('message', 11)} ${tr("RP 对话", "RP chat")}</button>
+                    <button type="button" data-rpm="freeform">${icon('bookOpen', 11)} ${tr("粘贴拆镜", "Paste and split shots")}</button>
                 </div>
             </div>
         </div>
@@ -1466,15 +1478,15 @@ function renderRpMessage(msg, mIdx, messages, cfg, activeChar, snap) {
     const isEditing = rpRuntime.editingMsgId === msg.id;
     const swipes = Array.isArray(msg.swipes) ? msg.swipes : [msg.content];
     const activeSwipe = Number(msg.activeSwipe) || 0;
-    const speakerName = isUser ? cfg.llm?.userName || '导演' : activeChar?.name || 'AI';
+    const speakerName = isUser ? cfg.llm?.userName || tr('导演', "Director") : activeChar?.name || 'AI';
 
     let bodyHtml = '';
     if (isEditing) {
         bodyHtml = `
           <textarea class="qin-textarea" id="rp_edit_msg_ta" rows="6">${escapeHtml(msg.content || '')}</textarea>
           <div class="qin-btn-group" style="margin-top:6px;">
-              <button type="button" class="qin-btn-xs qin-btn-accent" data-msg-save="${escapeHtml(msg.id)}">${icon('check', 11)} 保存修改</button>
-              <button type="button" class="qin-btn-xs" data-msg-cancel-edit="1">取消</button>
+              <button type="button" class="qin-btn-xs qin-btn-accent" data-msg-save="${escapeHtml(msg.id)}">${icon('check', 11)} ${tr("保存修改", "Save changes")}</button>
+              <button type="button" class="qin-btn-xs" data-msg-cancel-edit="1">${tr("取消", "Cancel")}</button>
           </div>`;
     } else {
         bodyHtml = renderMessageBody(msg, activeChar, snap);
@@ -1496,17 +1508,18 @@ function renderRpMessage(msg, mIdx, messages, cfg, activeChar, snap) {
                       ${
                           !isUser && swipes.length > 1
                               ? `<span class="qin-rp-swipes">
-                                  <button type="button" class="qin-btn-xs" data-swipe-prev="${escapeHtml(msg.id)}" aria-label="上一个回复版本" ${rpRuntime.streamingMsgId === msg.id ? 'disabled' : ''}>${icon('chevronLeft', 11)}</button>
+                                  <button type="button" class="qin-btn-xs" data-swipe-prev="${escapeHtml(msg.id)}" aria-label="${tr("上一个回复版本", "Previous reply version")}" ${rpRuntime.isBranching || rpRuntime.streamingMsgId === msg.id ? 'disabled' : ''}>${icon('chevronLeft', 11)}</button>
                                   <span class="qin-meta-dim mono">${activeSwipe + 1}/${swipes.length}</span>
-                                  <button type="button" class="qin-btn-xs" data-swipe-next="${escapeHtml(msg.id)}" aria-label="下一个回复版本" ${rpRuntime.streamingMsgId === msg.id ? 'disabled' : ''}>${icon('chevronRight', 11)}</button>
+                                  <button type="button" class="qin-btn-xs" data-swipe-next="${escapeHtml(msg.id)}" aria-label="${tr("下一个回复版本", "Next reply version")}" ${rpRuntime.isBranching || rpRuntime.streamingMsgId === msg.id ? 'disabled' : ''}>${icon('chevronRight', 11)}</button>
                               </span>`
                               : ''
                       }
                   </div>
                   <div class="qin-rp-msg-acts">
-                      ${!isUser && mIdx === messages.length - 1 ? `<button type="button" class="qin-btn-xs" data-msg-regen="${escapeHtml(msg.id)}" aria-label="重答" title="重新生成候选版本 (Swipe)" ${rpRuntime.isBusy ? 'disabled' : ''}>${icon('refresh', 11)}<span>重答</span></button>` : ''}
-                      <button type="button" class="qin-btn-xs" data-msg-edit="${escapeHtml(msg.id)}" title="编辑此楼正文" ${rpRuntime.streamingMsgId === msg.id ? 'disabled' : ''}>${icon('edit', 11)}</button>
-                      <button type="button" class="qin-btn-xs is-danger" data-msg-del="${escapeHtml(msg.id)}" title="删除此楼" ${rpRuntime.streamingMsgId === msg.id ? 'disabled' : ''}>${icon('trash', 11)}</button>
+                      ${!isUser && mIdx === messages.length - 1 ? `<button type="button" class="qin-btn-xs" data-msg-regen="${escapeHtml(msg.id)}" aria-label="${tr("重答", "Regenerate")}" title="${tr("重新生成候选版本 (Swipe)", "Generate another reply (Swipe)")}" ${rpRuntime.isBusy ? 'disabled' : ''}>${icon('refresh', 11)}<span>${tr("重答", "Regenerate")}</span></button>` : ''}
+                      <button type="button" class="qin-btn-xs" data-msg-branch="${escapeHtml(msg.id)}" aria-label="${tr('从此处创建分支', 'Create branch from here')}" title="${tr('保留当前对话，从此条消息创建新分支', 'Keep this chat and start a new branch from this message')}" ${rpRuntime.isBusy ? 'disabled' : ''}>${icon('gitBranch', 11)}<span>${tr('分支', 'Branch')}</span></button>
+                      <button type="button" class="qin-btn-xs" data-msg-edit="${escapeHtml(msg.id)}" title="${tr("编辑此楼正文", "Edit this message")}" ${rpRuntime.isBranching || rpRuntime.streamingMsgId === msg.id ? 'disabled' : ''}>${icon('edit', 11)}</button>
+                      <button type="button" class="qin-btn-xs is-danger" data-msg-del="${escapeHtml(msg.id)}" title="${tr("删除此楼", "Delete this message")}" ${rpRuntime.isBranching || rpRuntime.streamingMsgId === msg.id ? 'disabled' : ''}>${icon('trash', 11)}</button>
                   </div>
               </div>
               ${!isUser ? renderReplyReasoning(msg) : ''}
@@ -1520,9 +1533,9 @@ function renderRpMessage(msg, mIdx, messages, cfg, activeChar, snap) {
 function renderReplyControls() {
     if (rpRuntime.isStreaming) {
         return `<span id="rp_elapsed" class="qin-meta-dim mono" role="timer" style="white-space:nowrap">${elapsedReplyTime()}</span>
-            <button type="button" class="qin-icon-btn qin-rp-send-btn is-danger" id="rp_stop_stream" title="停止输出">${icon('square', 14)}</button>`;
+            <button type="button" class="qin-icon-btn qin-rp-send-btn is-danger" id="rp_stop_stream" title="${tr("停止输出", "Stop generation")}">${icon('square', 14)}</button>`;
     }
-    return `<button type="button" class="qin-icon-btn qin-rp-send-btn is-primary" id="rp_send_btn" title="发送（Ctrl + Enter）" ${rpRuntime.isBusy ? 'disabled' : ''}>${icon('send', 15)}</button>`;
+    return `<button type="button" class="qin-icon-btn qin-rp-send-btn is-primary" id="rp_send_btn" title="${tr("发送（Ctrl + Enter）", "Send (Ctrl + Enter)")}" ${rpRuntime.isBusy ? 'disabled' : ''}>${icon('send', 15)}</button>`;
 }
 
 // 模型会反复补齐正文和分镜标签。相同分镜编号复用原有卡片和其中的播放器、输入框。
@@ -1618,6 +1631,11 @@ function refreshStoryboardReplies(messageId, { editing = false } = {}) {
             if (idx < chat.messages.length - 1) regen.remove();
             else regen.disabled = rpRuntime.isBusy;
         }
+        const branch = current?.querySelector('[data-msg-branch]');
+        if (branch) branch.disabled = rpRuntime.isBusy;
+        for (const control of current?.querySelectorAll('[data-msg-edit], [data-msg-del], [data-swipe-prev], [data-swipe-next]') || []) {
+            control.disabled = rpRuntime.isBranching || rpRuntime.streamingMsgId === msg.id;
+        }
     });
     if (inserted || messageId && !editing) followStreamIfSticky();
 }
@@ -1648,6 +1666,7 @@ export function renderStoryboardView(root, ctx) {
     const prevPresetScroll = root.querySelector('#rp_drawer_right .qin-dir-col-body')?.scrollTop;
     if ((activeChat?.id || '') !== rpRuntime.lastChatId) {
         rpRuntime.lastChatId = activeChat?.id || '';
+        rpRuntime.editingMsgId = null;
         rpRuntime.stickToBottom = true;
     }
 
@@ -1655,48 +1674,48 @@ export function renderStoryboardView(root, ctx) {
         <div class="qin-rp-shell ${isImmersive ? 'is-immersive' : ''}">
             <!-- 居中悬浮纤薄图标栏（类 ST 顶栏，不占满行、零杂讯） -->
             <header class="qin-rp-dock-wrap">
-                <nav class="qin-rp-dock" aria-label="剧场控制栏">
-                    <button type="button" class="qin-rp-dock-btn ${panel === 'left' ? 'is-active' : ''}" id="rp_toggle_left" title="角色卡与聊天历史（浮层抽屉）">
-                        ${icon('users', 15)}<span>角色</span>
+                <nav class="qin-rp-dock" aria-label="${tr("剧场控制栏", "Theater controls")}">
+                    <button type="button" class="qin-rp-dock-btn ${panel === 'left' ? 'is-active' : ''}" id="rp_toggle_left" title="${tr("角色卡与聊天历史（浮层抽屉）", "Character cards and chat history")}">
+                        ${icon('users', 15)}<span>${tr("角色", "Characters")}</span>
                     </button>
-                    <button type="button" class="qin-rp-dock-btn ${panel === 'right' ? 'is-active' : ''}" id="rp_toggle_right" title="分镜主预设 JSON 与条例（浮层抽屉）">
-                        ${icon('sliders', 15)}<span>预设</span>
+                    <button type="button" class="qin-rp-dock-btn ${panel === 'right' ? 'is-active' : ''}" id="rp_toggle_right" title="${tr("分镜主预设 JSON 与条例（浮层抽屉）", "Storyboard preset JSON and rules")}">
+                        ${icon('sliders', 15)}<span>${tr("预设", "Presets")}</span>
                     </button>
-                    <button type="button" class="qin-rp-dock-btn ${panel === 'settings' ? 'is-active' : ''}" id="rp_toggle_settings" title="选择 LLM 模型、自动出图开关与粘贴拆镜模式">
-                        ${icon('bot', 15)}<span>设置</span>
+                    <button type="button" class="qin-rp-dock-btn ${panel === 'settings' ? 'is-active' : ''}" id="rp_toggle_settings" title="${tr("选择 LLM 模型、自动出图开关与粘贴拆镜模式", "Select LLM, automatic generation, and paste-and-split mode")}">
+                        ${icon('bot', 15)}<span>${tr("设置", "Settings")}</span>
                     </button>
                     <span class="qin-rp-dock-sep"></span>
-                    <button type="button" class="qin-rp-dock-btn" id="rp_open_theme" title="外观与主题工坊（羊皮暖纸 / 护眼黄 / 配色 / 壁纸 / 阅读宽度 / 导入 ST 主题）">
-                        ${icon('palette', 15)}<span>主题</span>
+                    <button type="button" class="qin-rp-dock-btn" id="rp_open_theme" title="${tr("外观与主题工坊（羊皮暖纸 / 护眼黄 / 配色 / 壁纸 / 阅读宽度 / 导入 ST 主题）", "Appearance and theme studio (colors, wallpaper, reading width, ST themes)")}">
+                        ${icon('palette', 15)}<span>${tr("主题", "Theme")}</span>
                     </button>
-                    <button type="button" class="qin-rp-dock-btn is-icon-only" id="rp_quick_mode" title="${isDark ? '快速切回浅色主题' : '快速切回暗夜主题'}">
+                    <button type="button" class="qin-rp-dock-btn is-icon-only" id="rp_quick_mode" title="${isDark ? tr('快速切回浅色主题', "Quick switch to light theme") : tr('快速切回暗夜主题', "Quick switch to dark theme")}">
                         ${icon(isDark ? 'sun' : 'moon', 15)}
                     </button>
                     <span class="qin-rp-dock-sep"></span>
-                    <button type="button" class="qin-rp-dock-btn ${isImmersive ? 'is-primary' : ''}" id="rp_toggle_immersive" title="${isImmersive ? '退出全屏回到工作室导航' : '全屏沉浸剧场'}">
-                        ${icon(isImmersive ? 'minimize' : 'expand', 14)}<span>${isImmersive ? '退出全屏' : '全屏'}</span>
+                    <button type="button" class="qin-rp-dock-btn ${isImmersive ? 'is-primary' : ''}" id="rp_toggle_immersive" title="${isImmersive ? tr('退出全屏回到工作室导航', "Exit fullscreen and return to studio navigation") : tr('全屏沉浸剧场', "Fullscreen theater")}">
+                        ${icon(isImmersive ? 'minimize' : 'expand', 14)}<span>${isImmersive ? tr('退出全屏', "Exit fullscreen") : tr('全屏', "Fullscreen")}</span>
                     </button>
                 </nav>
             </header>
 
             <!-- 100% 满宽清爽阅读剧场（左右永不被挤窄！） -->
             <div class="qin-rp-canvas">
-                <button type="button" class="qin-rp-jump-latest" id="rp_jump_latest" title="回到最新消息并继续跟随输出">${icon('chevronDown', 14)}<span>回到最新</span></button>
+                <button type="button" class="qin-rp-jump-latest" id="rp_jump_latest" title="${tr("回到最新消息并继续跟随输出", "Jump to the latest message and follow generation")}">${icon('chevronDown', 14)}<span>${tr("回到最新", "Jump to latest")}</span></button>
                 <div class="qin-rp-messages" id="rp_messages_box" tabindex="-1" data-rp-chat-id="${escapeHtml(activeChat?.id || '')}">
                     <!-- 轻盈无框剧场信息带 -->
                     <div class="qin-rp-context-strip">
                         <div class="qin-rp-context-left">
-                            <strong>${escapeHtml(activeChar?.name || '未选角色')}</strong>
+                            <strong>${escapeHtml(activeChar?.name || tr('未选角色', "No character selected"))}</strong>
                             ${activeChat ? `<span>·</span><span class="qin-rp-chat-current" title="${escapeHtml(activeChat.title)}">${escapeHtml(activeChat.title)}</span>` : ''}
                             <span class="qin-rp-context-config">·</span>
-                            <span class="qin-rp-context-config">${escapeHtml(activePreset?.name || '默认预设')}</span>
+                            <span class="qin-rp-context-config">${escapeHtml(activePreset?.name || tr('默认预设', "Default preset"))}</span>
                             <span class="qin-rp-context-config">·</span>
-                            <span class="qin-rp-context-config mono">${escapeHtml(activeLlm?.model || '未配模型')}</span>
+                            <span class="qin-rp-context-config mono">${escapeHtml(activeLlm?.model || tr('未配模型', "No model configured"))}</span>
                         </div>
                         <div class="qin-rp-context-right">
-                            ${activeChat ? `<button type="button" class="qin-rp-ghost-link" id="rp_rename_chat_btn">改名</button>` : ''}
-                            <button type="button" class="qin-rp-ghost-link" id="rp_worldbook_btn" title="管理世界书（关键词触发的设定）">世界书${activeChar ? ` (${resolveActiveWorldBooks(store.worldBooks, activeChar).length})` : ''}</button>
-                            ${activeChar ? `<button type="button" class="qin-rp-ghost-link" id="rp_export_char_btn">导出角色</button>` : ''}
+                            ${activeChat ? `<button type="button" class="qin-rp-ghost-link" id="rp_rename_chat_btn">${tr("改名", "Rename")}</button>` : ''}
+                            <button type="button" class="qin-rp-ghost-link" id="rp_worldbook_btn" title="${tr("管理世界书（关键词触发的设定）", "Manage world books (keyword-triggered lore)")}">${tr("世界书", "World books")}${activeChar ? ` (${resolveActiveWorldBooks(store.worldBooks, activeChar).length})` : ''}</button>
+                            ${activeChar ? `<button type="button" class="qin-rp-ghost-link" id="rp_export_char_btn">${tr("导出角色", "Export character")}</button>` : ''}
                         </div>
                     </div>
 
@@ -1707,8 +1726,8 @@ export function renderStoryboardView(root, ctx) {
                                   .join('')
                             : `<div class="qin-stage-empty" data-rp-empty style="margin:auto;">
                                 <div class="qin-stage-empty-orb">${icon('message', 20)}</div>
-                                <h3>开始一段对话</h3>
-                                <p>在下方输入剧情或台词。回复里带的画面 / 视频标签可以直接拿去生成。</p>
+                                <h3>${tr("开始一段对话", "Start a conversation")}</h3>
+                                <p>${tr("在下方输入剧情或台词。回复里带的画面 / 视频标签可以直接拿去生成。", "Enter a story or dialogue below. Image and video tags in replies can be sent directly to generation.")}</p>
                             </div>`
                     }
                 </div>
@@ -1716,10 +1735,10 @@ export function renderStoryboardView(root, ctx) {
                 <!-- 底部类 ST 单行自适应纤薄输入栏 -->
                 <div class="qin-rp-composer-wrap">
                     <div class="qin-rp-slim-composer">
-                        <button type="button" class="qin-icon-btn qin-rp-bar-btn" id="rp_continue_btn" title="不发新消息，直接让 AI 继续演绎" ${rpRuntime.isBusy ? 'disabled' : ''}>
+                        <button type="button" class="qin-icon-btn qin-rp-bar-btn" id="rp_continue_btn" title="${tr("不发新消息，直接让 AI 继续演绎", "Let AI continue the story without sending a new message")}" ${rpRuntime.isBusy ? 'disabled' : ''}>
                             ${icon('play', 15)}
                         </button>
-                        <textarea id="rp_input_box" class="qin-rp-slim-input" rows="1" aria-label="台词、动作或剧情指示" aria-keyshortcuts="Control+Enter" placeholder="输入台词或动作…">${escapeHtml(rpRuntime.draftInput)}</textarea>
+                        <textarea id="rp_input_box" class="qin-rp-slim-input" rows="1" aria-label="${tr("台词、动作或剧情指示", "Dialogue, actions, or story instructions")}" aria-keyshortcuts="Control+Enter" placeholder="${tr("输入台词或动作…", "Enter dialogue or actions…")}">${escapeHtml(rpRuntime.draftInput)}</textarea>
                         <div id="rp_reply_controls" style="display:contents">${renderReplyControls()}</div>
                     </div>
                 </div>
@@ -1766,9 +1785,9 @@ export function renderStoryboardView(root, ctx) {
                 if ([404, 410].includes(response.status)) {
                     removePrivateVideoItem(key, temporary.id);
                     store.emit('rp_media');
-                    return showToast('该临时视频已自动清理', 'warn');
+                    return showToast(tr('该临时视频已自动清理', "Temporary video was automatically cleared"), 'warn');
                 }
-                if (!response.ok) throw new Error('暂时无法访问该临时视频');
+                if (!response.ok) throw new Error(tr('暂时无法访问该临时视频', "Unable to access this temporary video"));
                 entry.selectedId = temporary.id;
                 store.emit('rp_media');
             } else {
@@ -1779,7 +1798,7 @@ export function renderStoryboardView(root, ctx) {
         } catch (err) {
             if (entry) entry.selectedId = previousPrivateId;
             store.emit('rp_media');
-            showToast(err?.message || (video ? '切换视频版本失败' : '保存首帧版本失败'), 'error');
+            showToast(err?.message || (video ? tr('切换视频版本失败', "Failed to switch video version") : tr('保存首帧版本失败', "Failed to save first-frame version")), 'error');
         }
     });
     if (msgBox) {
@@ -1876,9 +1895,9 @@ function bindRpEvents(root, ctx, activePreset, activeChar) {
             const res = await studioApi.saveRpCharacter(norm);
             await store.refreshRpCharacters();
             await createAndSelectNewChat(res.character, '导入初始剧场');
-            showToast(`已导入角色卡「${res.character.name}」`, 'success');
+            showToast(tr(`已导入角色卡「${res.character.name}」`, tr.format`Imported character card “${res.character.name}”`), 'success');
         } catch (err) {
-            showToast(err?.message || '角色卡导入失败', 'error');
+            showToast(err?.message || tr('角色卡导入失败', "Character card import failed"), 'error');
         }
     });
 
@@ -1899,16 +1918,16 @@ function bindRpEvents(root, ctx, activePreset, activeChar) {
     // 聊天历史操作
     root.querySelector('#rp_new_chat_btn')?.addEventListener('click', async () => {
         if (!activeChar) return;
-        const title = prompt('新剧本对话标题：', `新剧情 ${new Date().toLocaleDateString()}`);
+        const title = prompt(tr('新剧本对话标题：', "New storyboard chat title:"), `新剧情 ${new Date().toLocaleDateString()}`);
         if (!title?.trim()) return;
         await createAndSelectNewChat(activeChar, title.trim());
         rpRuntime.activePanel = null;
-        showToast(`已创建新剧本「${title.trim()}」`, 'success');
+        showToast(tr(`已创建新剧本「${title.trim()}」`, tr.format`Created new storyboard chat “${title.trim()}”`), 'success');
     });
 
     root.querySelector('#rp_rename_chat_btn')?.addEventListener('click', async () => {
         if (!store.activeRpChat) return;
-        const next = prompt('修改剧本标题：', store.activeRpChat.title);
+        const next = prompt(tr('修改剧本标题：', "Edit storyboard chat title:"), store.activeRpChat.title);
         if (!next?.trim()) return;
         store.activeRpChat.title = next.trim();
         await persistActiveChat();
@@ -1919,7 +1938,7 @@ function bindRpEvents(root, ctx, activePreset, activeChar) {
         const delBtn = e.target.closest('[data-chat-del]');
         if (delBtn) {
             e.stopPropagation();
-            if (!activeChar || !confirm('确定永久删除该段聊天历史吗？')) return;
+            if (!activeChar || !confirm(tr('确定永久删除该段聊天历史吗？', "Permanently delete this chat history?"))) return;
             const chatId = delBtn.dataset.chatDel;
             const workspaceId = store.auth.user?.userId;
             if (rpRuntime.deletingChatIds.has(chatId)) return;
@@ -1929,7 +1948,7 @@ function bindRpEvents(root, ctx, activePreset, activeChar) {
                 if (store.auth.user?.userId !== workspaceId) return;
                 await studioApi.deleteRpChat(activeChar.id, chatId);
                 await store.selectRpCharacter(activeChar.id);
-                showToast('聊天历史已删除', 'success');
+                showToast(tr('聊天历史已删除', "Chat history deleted"), 'success');
             } finally {
                 rpRuntime.deletingChatIds.delete(chatId);
             }
@@ -1967,7 +1986,7 @@ function bindRpEvents(root, ctx, activePreset, activeChar) {
     });
 
     root.querySelector('#rp_new_preset_btn')?.addEventListener('click', async () => {
-        const name = prompt('请输入新分镜主预设名称：', `我的RP分镜预设_${store.rpPresets.length + 1}`);
+        const name = prompt(tr('请输入新分镜主预设名称：', "Enter new storyboard preset name:"), `我的RP分镜预设_${store.rpPresets.length + 1}`);
         if (!name?.trim()) return;
         const res = await studioApi.saveRpPreset({
             name: name.trim(),
@@ -1986,29 +2005,29 @@ function bindRpEvents(root, ctx, activePreset, activeChar) {
         });
         await store.refreshRpPresets();
         store.updateConfig(c => (c.rp.activePresetId = res.preset.id), { immediate: true });
-        showToast(`已新建预设「${res.preset.name}」`, 'success');
+        showToast(tr(`已新建预设「${res.preset.name}」`, tr.format`Created preset “${res.preset.name}”`), 'success');
     });
 
     root.querySelector('#rp_rename_preset_btn')?.addEventListener('click', async () => {
         if (!activePreset) return;
-        const name = prompt('重命名预设：', activePreset.name);
+        const name = prompt(tr('重命名预设：', "Rename preset:"), activePreset.name);
         if (!name?.trim()) return;
         await savePresetPatch(p => (p.name = name.trim()));
-        showToast('预设已重命名', 'success');
+        showToast(tr('预设已重命名', "Preset renamed"), 'success');
     });
 
     root.querySelector('#rp_del_preset_btn')?.addEventListener('click', async () => {
         if (!activePreset || store.rpPresets.length <= 1) return;
-        if (!confirm(`确定删除预设「${activePreset.name}」吗？`)) return;
+        if (!confirm(tr(`确定删除预设「${activePreset.name}」吗？`, tr.format`Delete preset “${activePreset.name}”?`))) return;
         await studioApi.deleteRpPreset(activePreset.id);
         await store.refreshRpPresets();
-        showToast('预设已删除', 'success');
+        showToast(tr('预设已删除', "Preset deleted"), 'success');
     });
 
     root.querySelector('#rp_export_preset_btn')?.addEventListener('click', () => {
         if (!activePreset) return;
         downloadTextFile(`${activePreset.name.replace(/[^\w\u4e00-\u9fa5-]/g, '_')}.qin-preset.json`, JSON.stringify(activePreset, null, 2));
-        showToast('已导出分镜主预设 JSON', 'success');
+        showToast(tr('已导出分镜主预设 JSON', "Exported storyboard preset JSON"), 'success');
     });
 
     const impPresetFile = root.querySelector('#rp_import_preset_file');
@@ -2021,9 +2040,9 @@ function bindRpEvents(root, ctx, activePreset, activeChar) {
             const res = await studioApi.saveRpPreset(norm);
             await store.refreshRpPresets();
             store.updateConfig(c => (c.rp.activePresetId = res.preset.id), { immediate: true });
-            showToast(`已导入预设「${res.preset.name}」（共 ${res.preset.entries.length} 条条例）`, 'success');
+            showToast(tr(`已导入预设「${res.preset.name}」（共 ${res.preset.entries.length} 条条例）`, tr.format`Imported preset “${res.preset.name}” (${res.preset.entries.length} rules)`), 'success');
         } catch (err) {
-            showToast(err?.message || '预设 JSON 导入失败', 'error', 5000);
+            showToast(err?.message || tr('预设 JSON 导入失败', "Preset JSON import failed"), 'error', 5000);
         }
     });
 
@@ -2052,7 +2071,7 @@ function bindRpEvents(root, ctx, activePreset, activeChar) {
                     if (input.isConnected) input.value = previous ?? '';
                     refreshDrawerContextPreview();
                 }
-                showToast(err?.message || '保存历史提示词条数失败', 'error');
+                showToast(err?.message || tr('保存历史提示词条数失败', "Failed to save historical prompt limits"), 'error');
             }
         });
     }
@@ -2113,7 +2132,7 @@ function bindRpEvents(root, ctx, activePreset, activeChar) {
                 });
             } catch (err) {
                 if (activePreset.entries === moved) activePreset.entries = previousEntries;
-                showToast(err?.message || '条例位置保存失败', 'error');
+                showToast(err?.message || tr('条例位置保存失败', "Failed to save rule placement"), 'error');
                 store.emit('rp');
             } finally {
                 rpRuntime.movingContextPresets.delete(activePreset);
@@ -2205,9 +2224,14 @@ function bindRpEvents(root, ctx, activePreset, activeChar) {
             }
             return;
         }
+        const branchBtn = e.target.closest('[data-msg-branch]');
+        if (branchBtn) {
+            await handleCreateChatBranch(branchBtn.dataset.msgBranch);
+            return;
+        }
         const delBtn = e.target.closest('[data-msg-del]');
         if (delBtn && store.activeRpChat) {
-            if (!confirm('删除这条消息？')) return;
+            if (!confirm(tr('删除这条消息？', "Delete this message?"))) return;
             store.activeRpChat.messages = store.activeRpChat.messages.filter(x => x.id !== delBtn.dataset.msgDel);
             await persistActiveChat();
             store.emit('rp');
@@ -2249,7 +2273,7 @@ function bindRpEvents(root, ctx, activePreset, activeChar) {
             const inputs = cloudReferenceSettings(getRpCloudProfile('image'));
             const live = buildPreviewPrompts(buildEffectiveImagePrompt(raw, activeChar), { referenceImages: inputs?.images === 'url' ? [] : getRpReferenceUrls('image') });
             const ok = await copyTextToClipboard(live.finalPositive);
-            showToast(ok ? '已复制该镜完整合并正面提示词' : '复制失败', ok ? 'success' : 'warn');
+            showToast(ok ? tr('已复制该镜完整合并正面提示词', "Full merged positive prompt copied for this shot") : tr('复制失败', "Copy failed"), ok ? 'success' : 'warn');
             return;
         }
         const stopTask = e.target.closest('[data-rp-stop-task]');
@@ -2299,12 +2323,12 @@ function bindRpEvents(root, ctx, activePreset, activeChar) {
             if (!item) return;
             try {
                 const response = await privateVideoRequest(item, 'DELETE');
-                if (!response.ok && ![404, 410].includes(response.status)) throw new Error('清理临时视频失败');
+                if (!response.ok && ![404, 410].includes(response.status)) throw new Error(tr('清理临时视频失败', "Failed to clear temporary video"));
                 if (store.auth.user?.userId !== source.workspaceId) return;
                 removePrivateVideoItem(key, item.id);
                 store.emit('rp_media');
-                showToast('临时视频已清理', 'info');
-            } catch (error) { showToast(error.message || '清理临时视频失败', 'error'); }
+                showToast(tr('临时视频已清理', "Temporary video cleared"), 'info');
+            } catch (error) { showToast(error.message || tr('清理临时视频失败', "Failed to clear temporary video"), 'error'); }
             return;
         }
         const playVid = e.target.closest('[data-rp-play-vid]');
@@ -2322,10 +2346,10 @@ function bindRpEvents(root, ctx, activePreset, activeChar) {
                     if ([404, 410].includes(response.status)) {
                         removePrivateVideoItem(scopedKey, vid.id);
                         store.emit('rp_media');
-                        return showToast('该临时视频已自动清理', 'warn');
+                        return showToast(tr('该临时视频已自动清理', "Temporary video was automatically cleared"), 'warn');
                     }
-                    if (!response.ok) throw new Error('暂时无法访问该临时视频');
-                } catch (error) { return showToast(error.message || '播放临时视频失败', 'error'); }
+                    if (!response.ok) throw new Error(tr('暂时无法访问该临时视频', "Unable to access this temporary video"));
+                } catch (error) { return showToast(error.message || tr('播放临时视频失败', "Failed to play temporary video"), 'error'); }
             }
             if (!holder.isConnected || storyboardVideoHistory(h, scopedKey).active?.id !== vid.id) return;
             mountSingleActiveVideo(holder, vid.url, vid.posterUrl || vid.thumbnailUrl || vid.sourceImageUrl || '', () => {
@@ -2390,16 +2414,23 @@ function scheduleStoryboardPromptSave(control, { immediate = false } = {}) {
     overrides.set(scopedKey, value);
     const editedAt = Math.max(Date.now(), (pending?.editedAt || 0) + 1);
     const flush = async () => {
+        clearTimeout(rpRuntime.pendingPromptSaves.get(draftKey)?.timer);
         rpRuntime.pendingPromptSaves.delete(draftKey);
         try {
             await saveStoryboardMediaChange(source, { kind: 'prompts', prompts: { [field]: value }, editedAt });
             if (overrides.get(scopedKey) === value && !rpRuntime.pendingPromptSaves.has(draftKey)) overrides.delete(scopedKey);
+            return true;
         } catch (err) {
-            if (store.auth.user?.userId === source.workspaceId) showToast(`微调词保存失败：${err.message}`, 'error');
+            if (!rpRuntime.pendingPromptSaves.has(draftKey) && overrides.get(scopedKey) === value) {
+                // 保留失败的草稿以便显式重试，分支不能从漏掉修改的快照创建。
+                rpRuntime.pendingPromptSaves.set(draftKey, { editedAt, flush });
+            }
+            if (store.auth.user?.userId === source.workspaceId) showToast(tr(`微调词保存失败：${err.message}`, tr.format`Failed to save edited prompt: ${err.message}`), 'error');
+            return false;
         }
     };
     if (immediate) void flush();
-    else rpRuntime.pendingPromptSaves.set(draftKey, { editedAt, timer: setTimeout(flush, 400) });
+    else rpRuntime.pendingPromptSaves.set(draftKey, { editedAt, timer: setTimeout(flush, 400), flush });
 }
 
 function saveRpMediaError(source, failure, finishedAt, completedRemoteTask) {
@@ -2418,7 +2449,7 @@ async function recordRpRemoteTask(source, task) {
     try {
         await saveRpMediaError(source, accepted, Date.now());
     } catch (err) {
-        if (store.auth.user?.userId === task.workspaceId) showToast(`待取回任务保存失败：${err.message}`, 'error');
+        if (store.auth.user?.userId === task.workspaceId) showToast(tr(`待取回任务保存失败：${err.message}`, tr.format`Failed to save pending retrieval task: ${err.message}`), 'error');
     }
 }
 
@@ -2448,7 +2479,7 @@ async function recordRpMediaOutcome(source, task, item) {
         const completedRemoteTaskId = task.terminalRemoteTaskId || (item ? task.remoteTaskId : undefined);
         await saveRpMediaError(source, failure, task.finishedAt, { completedRemoteTaskId, completedRemoteTaskKind: task.kind });
     } catch (err) {
-        if (store.auth.user?.userId === task.workspaceId) showToast(`分镜${item ? '成品关联' : '错误记录'}保存失败：${err.message}`, 'error');
+        if (store.auth.user?.userId === task.workspaceId) showToast(tr(`分镜${item ? tr('成品关联', "output association") : tr('错误记录', "error record")}保存失败：${err.message}`, tr.format`Failed to save storyboard ${item ? tr('成品关联', "output association") : tr('错误记录', "error record")}: ${err.message}`), 'error');
     }
 }
 
@@ -2460,7 +2491,7 @@ async function uploadRpReferences(kind, files) {
     resetPrivateVideoWorkspace();
     const tela = kind === 'video' && getRpVideoEngine() === 'tela';
     if (tela && (store.config.rp.videoReferenceItems?.length || 0) + rpRuntime.privateReferenceItems.length + files.length > 5) {
-        return showToast('Tela 最多使用 5 张参考图，请减少后再添加。', 'warn');
+        return showToast(tr('Tela 最多使用 5 张参考图，请减少后再添加。', "Tela supports up to 5 reference images. Remove one before adding more."), 'warn');
     }
     rpRuntime.referenceUploads.add(uploadKey);
     store.emit('rp');
@@ -2470,22 +2501,22 @@ async function uploadRpReferences(kind, files) {
         if (tela) {
             let privacy;
             try { privacy = (await requestTela('/state', { workspaceId })).privacy?.enabled; }
-            catch { return showToast('无法确认 Tela 隐私状态，请重试上传。', 'warn'); }
+            catch { return showToast(tr('无法确认 Tela 隐私状态，请重试上传。', "Could not check Tela privacy status. Retry upload."), 'warn'); }
             if (store.auth.user?.userId !== workspaceId) return;
-            if (typeof privacy !== 'boolean') return showToast('请重启工作室以启用 Tela 隐私状态，再添加参考图。', 'warn');
+            if (typeof privacy !== 'boolean') return showToast(tr('请重启工作室以启用 Tela 隐私状态，再添加参考图。', "Restart the studio to enable Tela privacy status before adding reference images."), 'warn');
             if (privacy) {
                 for (const file of files) {
-                    if (file.size > 20 * 1024 * 1024) errors.push(`${file.name} · 单张参考图最大 20 MB`);
+                    if (file.size > 20 * 1024 * 1024) errors.push(tr(`${file.name} · 单张参考图最大 20 MB`, tr.format`${file.name} · Each reference image must be at most 20 MB`));
                     else rpRuntime.privateReferenceItems.push({ id: crypto.randomUUID(), name: file.name, url: URL.createObjectURL(file), blob: file, ephemeral: true });
                 }
-                if (errors.length) showToast(`${errors.length} 张参考图添加失败 · ${errors[0]}`, 'error');
+                if (errors.length) showToast(tr(`${errors.length} 张参考图添加失败 · ${errors[0]}`, tr.format`Failed to add ${errors.length} reference images · ${errors[0]}`), 'error');
                 return;
             }
         }
         for (const file of files) {
             if (store.auth.user?.userId !== workspaceId) return;
             try {
-                if (file.size > 20 * 1024 * 1024) throw new Error('单张参考图最大 20 MB');
+                if (file.size > 20 * 1024 * 1024) throw new Error(tr('单张参考图最大 20 MB', "Each reference image must be at most 20 MB"));
                 const dataUrl = await readFileAsDataUrl(file);
                 const { item } = await studioApi.saveMedia({ dataUrl, isStoryboardReference: true }, { workspaceId });
                 items.push({ id: item.id, name: file.name, url: item.url });
@@ -2500,10 +2531,10 @@ async function uploadRpReferences(kind, files) {
             try {
                 await store.flushConfigSave();
             } catch (err) {
-                showToast(`参考图设置保存失败 · ${err.message}`, 'error');
+                showToast(tr(`参考图设置保存失败 · ${err.message}`, tr.format`Failed to save reference settings · ${err.message}`), 'error');
             }
         }
-        if (errors.length) showToast(`${errors.length} 张参考图上传失败 · ${errors[0]}`, 'error');
+        if (errors.length) showToast(tr(`${errors.length} 张参考图上传失败 · ${errors[0]}`, tr.format`Failed to upload ${errors.length} reference images · ${errors[0]}`), 'error');
     } finally {
         rpRuntime.referenceUploads.delete(uploadKey);
         if (store.auth.user?.userId === workspaceId) store.emit('rp');
@@ -2524,12 +2555,12 @@ function triggerRpCardImage(msgId, slotIdx, cardKey, character, imageQueueOption
     if (!options) return;
     const raw = getCardPromptText(cardKey, 'image');
     if (!pending && !String(raw || '').trim()) {
-        showToast('这一镜缺少画面提示词。可检查主预设的媒体捕捉规则，或点「微调词」手动填写。', 'warn', 6500);
+        showToast(tr('这一镜缺少画面提示词。可检查主预设的媒体捕捉规则，或点「微调词」手动填写。', "This shot has no image prompt. Check the preset media capture rules or enter a prompt in Edit Prompt."), 'warn', 6500);
         return;
     }
     const finalPrompt = buildEffectiveImagePrompt(raw, character);
     queueEngine.enqueueImage({
-        title: `分镜 #${slotIdx + 1}${pending ? ' · 取回成图' : ''}`,
+        title: tr(`分镜 #${slotIdx + 1}${pending ? tr(' · 取回成图', " · Retrieve image") : ''}`, tr.format`Storyboard #${slotIdx + 1}${pending ? tr(' · 取回成图', " · Retrieve image") : ''}`),
         prompt: finalPrompt,
         ...options,
         sourceTag: 'storyboard',
@@ -2549,12 +2580,12 @@ function getRpTelaQueueOptions(prompt, image) {
     const temporary = ref2va && rp.videoReferenceMode === 'custom' ? rpRuntime.privateReferenceItems.map(item => item.blob) : [];
     const references = ref2va ? [...new Set(getRpReferenceUrls('video') || [])].filter(url => url !== selectedImage?.url).concat(temporary) : [];
     if (!prompt.trim()) {
-        showToast('Tela 需要视频动作提示词。请在分镜「微调词」里填写。', 'warn');
+        showToast(tr('Tela 需要视频动作提示词。请在分镜「微调词」里填写。', "Tela requires a video motion prompt. Enter one in the storyboard's Edit Prompt control."), 'warn');
         return null;
     }
     const count = references.length + (selectedImage ? 1 : 0);
     if (ref2va && (count < 1 || count > 5)) {
-        showToast(count ? 'Ref2VA 最多使用 5 张图，分镜成图也计入。' : 'Ref2VA 至少需要 1 张图片。请选用分镜成图或添加参考图。', 'warn');
+        showToast(count ? tr('Ref2VA 最多使用 5 张图，分镜成图也计入。', "Ref2VA supports up to 5 images, including the storyboard image.") : tr('Ref2VA 至少需要 1 张图片。请选用分镜成图或添加参考图。', "Ref2VA requires at least 1 image. Select the storyboard image or add a reference image."), 'warn');
         return null;
     }
     return {
@@ -2578,7 +2609,7 @@ function triggerRpCardVideo(msgId, slotIdx, cardKey) {
     const usesStoryboardFrame = usesLocalStoryboardFrame();
     const activeImg = pending ? hist?.images?.find(image => image.id === pending.sourceItemId)
         : usesStoryboardFrame ? hist?.images?.[hist.activeImgIdx || 0] : null;
-    if (!pending && usesStoryboardFrame && !activeImg) return showToast('请先生成本镜图片再生成视频', 'warn');
+    if (!pending && usesStoryboardFrame && !activeImg) return showToast(tr('请先生成本镜图片再生成视频', "Generate an image for this shot before generating video"), 'warn');
     const vidPrompt = getCardPromptText(cardKey, 'video');
     let options;
     if (pending) {
@@ -2598,10 +2629,10 @@ function triggerRpCardVideo(msgId, slotIdx, cardKey) {
             return showToast(err.message, 'warn');
         }
         if (!activeImg && !vidPrompt.trim() && !options.storyboardReferences?.length && !options.cloudRefUrls?.length &&
-            !options.firstFrameUrl && !options.lastFrameUrl) return showToast('请填写视频动作提示词或添加视频素材', 'warn');
+            !options.firstFrameUrl && !options.lastFrameUrl) return showToast(tr('请填写视频动作提示词或添加视频素材', "Enter a motion prompt or add video assets"), 'warn');
     }
     queueEngine.enqueueVideo({
-        title: `分镜视频 #${slotIdx + 1}${pending ? ' · 取回视频' : ''}`,
+        title: tr(`分镜视频 #${slotIdx + 1}${pending ? tr(' · 取回视频', " · Retrieve video") : ''}`, tr.format`Storyboard video #${slotIdx + 1}${pending ? tr(' · 取回视频', " · Retrieve video") : ''}`),
         prompt: vidPrompt,
         sourceImageUrl: activeImg?.url,
         sourceItemId: activeImg?.id,
@@ -2615,7 +2646,7 @@ function triggerRpCardVideo(msgId, slotIdx, cardKey) {
         onError: (_err, task) => recordRpMediaOutcome(source, task),
         onComplete: (item, task) => recordRpMediaOutcome(source, task, item),
     });
-    showToast(pending ? '已加入视频取回队列' : '已将该分镜送入视频队列', 'info');
+    showToast(pending ? tr('已加入视频取回队列', "Added to video retrieval queue") : tr('已将该分镜送入视频队列', "Storyboard shot added to video queue"), 'info');
 }
 
 async function createAndSelectNewChat(character, title = '新剧本对话') {
@@ -2626,6 +2657,50 @@ async function createAndSelectNewChat(character, title = '新剧本对话') {
     const res = await studioApi.saveRpChat(character.id, { title, messages });
     await store.selectRpCharacter(character.id);
     if (res?.chat?.id) await store.selectRpChat(character.id, res.chat.id);
+}
+
+async function handleCreateChatBranch(messageId) {
+    const source = store.activeRpChat;
+    const character = getActiveCharacter();
+    const workspaceId = store.auth.user?.userId;
+    const selection = store.rpChatSelectionVersion;
+    if (rpRuntime.isBusy || !source || !character || !workspaceId || rpRuntime.deletingChatIds.has(source.id)) return;
+    const floor = source.messages.findIndex(message => message.id === messageId);
+    if (floor < 0) return;
+    if (rpRuntime.editingMsgId) return showToast(tr('请先保存或取消当前消息编辑', 'Save or cancel the current message edit first'), 'warn');
+
+    rpRuntime.isBranching = true;
+    refreshStoryboardReplies();
+    try {
+        const prefix = `${workspaceId}/${source.id}/`;
+        const earlierSave = await rpRuntime.chatSaveChain.then(() => true, () => false);
+        const pending = [...rpRuntime.pendingPromptSaves].filter(([key]) => key.startsWith(prefix)).map(([, save]) => save.flush());
+        if (!(await Promise.all(pending)).every(Boolean)) throw new Error(tr('请先完成分镜提示词保存', 'Finish saving storyboard prompts first'));
+        if (!earlierSave) {
+            if (store.activeRpChat !== source || store.auth.user?.userId !== workspaceId) throw new Error(tr('请返回原对话重试保存', 'Return to the original chat and retry saving'));
+            await persistActiveChat(source, character, workspaceId);
+        }
+        const title = `${source.title || tr('未命名剧本', 'Untitled chat')} · ${tr('分支', 'Branch')} #${floor + 1}`;
+        const branch = rpRuntime.chatSaveChain.then(async () => {
+            if (store.auth.user?.userId !== workspaceId || rpRuntime.deletingChatIds.has(source.id)) return null;
+            return studioApi.branchRpChat(character.id, source.id, messageId, title, workspaceId);
+        });
+        rpRuntime.chatSaveChain = branch.catch(() => {});
+        const result = await branch;
+        if (!result?.chat || store.auth.user?.userId !== workspaceId) return;
+        if (store.activeRpChat === source && store.rpChatSelectionVersion === selection) {
+            rpRuntime.editingMsgId = null;
+            rpRuntime.activePanel = null;
+            releaseActiveInlineVideo();
+        }
+        store.registerRpChatBranch(source, result.chat, workspaceId, selection);
+        showToast(tr('已创建分支。可从角色面板的聊天历史切回原对话。', 'Branch created. Switch back to the original chat in the character panel.'), 'success');
+    } catch (err) {
+        showToast(tr(`创建分支失败：${err?.message || ''}`, tr.format`Failed to create branch: ${err?.message || ''}`), 'error');
+    } finally {
+        rpRuntime.isBranching = false;
+        refreshStoryboardReplies();
+    }
 }
 
 async function runLlmIntoMessage(targetMsg, historyBeforeTarget) {
@@ -2681,7 +2756,7 @@ async function runLlmIntoMessage(targetMsg, historyBeforeTarget) {
     try {
         // 流式正文可能先露出可操作的分镜，先保存新候选，后续任务才能定位它。
         await persistActiveChat(chat, character, workspaceId);
-        if (!llm?.model) throw new Error('未配置分镜对话模型，请在「设置 → 配置 Key」选择模型');
+        if (!llm?.model) throw new Error(tr('未配置分镜对话模型，请在「设置 → 配置 Key」选择模型', "Storyboard chat model not configured. Select a model in Settings → Configure Key."));
         const assembled = buildRpMessages({
             preset, character, chatMessages: historyBeforeTarget,
             userName: store.config.llm?.userName || '导演',
@@ -2727,20 +2802,20 @@ async function runLlmIntoMessage(targetMsg, historyBeforeTarget) {
         if (Array.isArray(targetMsg.swipes)) targetMsg.swipes[index] = fullText;
     } catch (err) {
         const stopped = rpRuntime.streamAbort.signal.aborted;
-        const message = stopped ? '已手动停止模型输出' : (err?.message || '对话 API 调用失败');
+        const message = stopped ? tr('已手动停止模型输出', "Model generation stopped manually") : (err?.message || tr('对话 API 调用失败', "Chat API call failed"));
         let origin;
         try {
             origin = new URL(llm?.baseUrl || (llm?.provider === 'gemini' ? 'https://generativelanguage.googleapis.com' : 'https://api.openai.com')).origin;
         } catch { /* 填错的地址可能嵌有凭据。 */ }
-        const details = [llm?.model && `模型：${llm.model}`, llm?.model && origin && `服务地址：${origin}`, `用时：${Math.round((performance.now() - rpRuntime.streamStartedAt) / 1000)} 秒`,
-            `已收到正文：${targetMsg.content.length} 个字符`, (stopped ? message : (err?.detail || message))].filter(Boolean);
+        const details = [llm?.model && tr(`模型：${llm.model}`, tr.format`Model: ${llm.model}`), llm?.model && origin && tr(`服务地址：${origin}`, tr.format`Service URL: ${origin}`), tr(`用时：${Math.round((performance.now() - rpRuntime.streamStartedAt) / 1000)} 秒`, tr.format`Elapsed: ${Math.round((performance.now() - rpRuntime.streamStartedAt) / 1000)}s`),
+            tr(`已收到正文：${targetMsg.content.length} 个字符`, tr.format`Received content: ${targetMsg.content.length} characters`), (stopped ? message : (err?.detail || message))].filter(Boolean);
         const secrets = llm?.apiKey ? [llm.apiKey] : [];
         targetMsg.swipeErrors ??= [];
         targetMsg.swipeErrors[index] = {
             message: redactDiagnostic(message, secrets).slice(0, 180),
             detail: redactDiagnostic(details.join('\n'), secrets).slice(0, 5000),
         };
-        showToast(stopped ? message : '分镜对话失败，详情已标在这条回复下方', stopped ? 'warn' : 'error');
+        showToast(stopped ? message : tr('分镜对话失败，详情已标在这条回复下方', "Storyboard chat failed. Details appear below this reply."), stopped ? 'warn' : 'error');
     } finally {
         clearInterval(elapsedTimer);
         if (replyFrame !== null) {
@@ -2750,7 +2825,7 @@ async function runLlmIntoMessage(targetMsg, historyBeforeTarget) {
         try {
             await persistActiveChat(chat, character, workspaceId, targetMsg.id);
         } catch (err) {
-            showToast(`回复保存失败：${err?.message || '工作室连接中断'}`, 'error', 6000);
+            showToast(tr(`回复保存失败：${err?.message || tr('工作室连接中断', "Studio connection interrupted")}`, tr.format`Failed to save reply: ${err?.message || tr('工作室连接中断', "Studio connection interrupted")}`), 'error', 6000);
         } finally {
             rpRuntime.streamingMsgId = null;
             rpRuntime.streamAbort = null;
@@ -2764,7 +2839,7 @@ async function runLlmIntoMessage(targetMsg, historyBeforeTarget) {
             const imageQueueOptions = getRpImageQueueOptions();
             if (!imageQueueOptions) return;
             matches.forEach(({ index: slot }) => triggerRpCardImage(targetMsg.id, slot, storyboardCardKey(targetMsg, slot), character, imageQueueOptions));
-            showToast(`已自动捕捉到 ${matches.length} 个分镜标签并入队生图`, 'info');
+            showToast(tr(`已自动捕捉到 ${matches.length} 个分镜标签并入队生图`, tr.format`Automatically captured ${matches.length} storyboard tags and queued images`), 'info');
         }
     }
 }
@@ -2772,7 +2847,7 @@ async function runLlmIntoMessage(targetMsg, historyBeforeTarget) {
 async function handleSendOrContinue(isContinueOnly = false) {
     if (rpRuntime.isBusy) return;
     const ch = getActiveCharacter();
-    if (!ch) return showToast('请先点击顶栏「角色」选择或新建一个角色卡', 'warn');
+    if (!ch) return showToast(tr('请先点击顶栏「角色」选择或新建一个角色卡', "Select or create a character card from Characters in the toolbar"), 'warn');
     const draft = rpRuntime.draftInput;
     const text = draft.trim();
     if (!isContinueOnly && !text) return;
@@ -2816,7 +2891,7 @@ async function handleSendOrContinue(isContinueOnly = false) {
         refreshStoryboardReplies();
         if (store.activeRpChat === chat) await runLlmIntoMessage(aiMsg, historySnapshot);
     } catch (err) {
-        showToast(err?.message || '提交对话失败', 'error', 6000);
+        showToast(err?.message || tr('提交对话失败', "Failed to submit chat"), 'error', 6000);
     } finally {
         rpRuntime.isSubmitting = false;
         refreshStoryboardReplies();
@@ -2827,7 +2902,7 @@ async function handleRegenerateSwipe(msgId) {
     if (!store.activeRpChat || rpRuntime.isBusy) return;
     const idx = store.activeRpChat.messages.findIndex(x => x.id === msgId);
     if (idx < 0) return;
-    if (rpRuntime.editingMsgId === msgId) return showToast('请先保存或取消这条消息的编辑', 'warn');
+    if (rpRuntime.editingMsgId === msgId) return showToast(tr('请先保存或取消这条消息的编辑', "Save or cancel editing this message first"), 'warn');
     const targetMsg = store.activeRpChat.messages[idx];
     const historyBefore = store.activeRpChat.messages.slice(0, idx);
     if (!Array.isArray(targetMsg.swipes)) targetMsg.swipes = [targetMsg.content || ''];
@@ -2842,10 +2917,10 @@ async function handleRegenerateSwipe(msgId) {
  */
 function exportCharacterCard(character) {
     const name = character.name.trim();
-    if (!name) return showToast('请填写角色名称', 'warn');
+    if (!name) return showToast(tr('请填写角色名称', "Enter character name"), 'warn');
     const filename = `${name.replace(/[^\w\u4e00-\u9fa5-]/g, '_')}.qin-char.json`;
     downloadTextFile(filename, JSON.stringify(character, null, 2));
-    showToast('已导出角色卡 JSON', 'success');
+    showToast(tr('已导出角色卡 JSON', "Character card JSON exported"), 'success');
 }
 
 function openCharacterEditorModal(existingChar) {
@@ -2876,29 +2951,29 @@ function openCharacterEditorModal(existingChar) {
             <div class="qin-dialog-card is-wide" style="max-height:90dvh;overflow-y:auto;">
                 <div class="qin-modal-header">
                     <div>
-                        <h3>${icon('user', 16)} ${existingChar ? `编辑角色卡：${escapeHtml(existingChar.name)}` : '新建自定义角色卡'}</h3>
-                        <span class="qin-meta-dim">所有角色设定、自定义栏位与对话历史均独立存储在你的专属账号目录</span>
+                        <h3>${icon('user', 16)} ${existingChar ? tr(`编辑角色卡：${escapeHtml(existingChar.name)}`, tr.format`Edit character card: ${escapeHtml(existingChar.name)}`) : tr('新建自定义角色卡', "New custom character card")}</h3>
+                        <span class="qin-meta-dim">${tr("所有角色设定、自定义栏位与对话历史均独立存储在你的专属账号目录", "Character settings, custom fields, and chats are stored separately in your account")}</span>
                     </div>
                     <button type="button" class="qin-icon-btn" data-close="1">${icon('x', 15)}</button>
                 </div>
 
                 <div class="qin-inline-row" style="gap:14px;margin-bottom:12px;">
                     <div class="qin-rp-avatar is-lg" id="ch_avatar_preview">
-                        ${draft.avatarUrl ? `<img src="${escapeHtml(draft.avatarUrl)}" alt="avatar" />` : `<span>${escapeHtml((draft.name || '角').slice(0, 1))}</span>`}
+                        ${draft.avatarUrl ? `<img src="${escapeHtml(draft.avatarUrl)}" alt="avatar" />` : `<span>${escapeHtml((draft.name || tr('角', "C")).slice(0, 1))}</span>`}
                     </div>
                     <div style="flex:1;display:flex;flex-direction:column;gap:8px;">
                         <div class="qin-two-col">
                             <label class="qin-field">
-                                <span>角色名称 *</span>
-                                <input type="text" class="qin-input" id="ch_name" value="${escapeHtml(draft.name)}" placeholder="例如：汐里" />
+                                <span>${tr("角色名称 *", "Character name *")}</span>
+                                <input type="text" class="qin-input" id="ch_name" value="${escapeHtml(draft.name)}" placeholder="${tr("例如：汐里", "e.g. Shiori")}" />
                             </label>
                             <label class="qin-field">
-                                <span>一句话身份简介</span>
-                                <input type="text" class="qin-input" id="ch_tagline" value="${escapeHtml(draft.tagline)}" placeholder="例如：雨夜胶片摄影师" />
+                                <span>${tr("一句话身份简介", "Short identity summary")}</span>
+                                <input type="text" class="qin-input" id="ch_tagline" value="${escapeHtml(draft.tagline)}" placeholder="${tr("例如：雨夜胶片摄影师", "e.g. Rainy-night film photographer")}" />
                             </label>
                         </div>
                         <div class="qin-btn-group">
-                            <button type="button" class="qin-btn-xs" id="ch_upload_avatar">${icon('upload', 11)} 上传角色头像</button>
+                            <button type="button" class="qin-btn-xs" id="ch_upload_avatar">${icon('upload', 11)} ${tr("上传角色头像", "Upload character avatar")}</button>
                             <input type="file" id="ch_avatar_file" accept="image/*" hidden />
                         </div>
                     </div>
@@ -2906,42 +2981,42 @@ function openCharacterEditorModal(existingChar) {
 
                 <div class="qin-two-col">
                     <label class="qin-field">
-                        <span>核心设定 (Description)</span>
-                        <textarea class="qin-textarea" id="ch_desc" rows="4" placeholder="外貌、背景故事、身份经历...">${escapeHtml(draft.description)}</textarea>
+                        <span>${tr("核心设定 (Description)", "Description")}</span>
+                        <textarea class="qin-textarea" id="ch_desc" rows="4" placeholder="${tr("外貌、背景故事、身份经历...", "Appearance, backstory, life experience...")}">${escapeHtml(draft.description)}</textarea>
                     </label>
                     <label class="qin-field">
-                        <span>性格与说话风格 (Personality)</span>
-                        <textarea class="qin-textarea" id="ch_pers" rows="4" placeholder="性格特征、口癖、语气节奏...">${escapeHtml(draft.personality)}</textarea>
+                        <span>${tr("性格与说话风格 (Personality)", "Personality")}</span>
+                        <textarea class="qin-textarea" id="ch_pers" rows="4" placeholder="${tr("性格特征、口癖、语气节奏...", "Personality traits, speech patterns, tone...")}">${escapeHtml(draft.personality)}</textarea>
                     </label>
                 </div>
 
                 <label class="qin-field" style="margin-top:10px;">
-                    <span>场景背景 (Scenario)</span>
-                    <textarea class="qin-textarea" id="ch_scen" rows="2" placeholder="故事开始的时代、地点与氛围...">${escapeHtml(draft.scenario)}</textarea>
+                    <span>${tr("场景背景 (Scenario)", "Scenario")}</span>
+                    <textarea class="qin-textarea" id="ch_scen" rows="2" placeholder="${tr("故事开始的时代、地点与氛围...", "Time, place, and atmosphere where the story begins...")}">${escapeHtml(draft.scenario)}</textarea>
                 </label>
 
                 <label class="qin-field" style="margin-top:10px;">
-                    <span>固定视觉外貌词（Visual Prompt · 生图时可一键自动融合保证角色不崩脸）</span>
+                    <span>${tr("固定视觉外貌词（Visual Prompt · 生图时可一键自动融合保证角色不崩脸）", "Visual prompt (automatically merged into image prompts for character consistency)")}</span>
                     <input type="text" class="qin-input mono" id="ch_vis" value="${escapeHtml(draft.visualPrompt)}" placeholder="1girl, short dark-blue hair, amber eyes, off-white trench coat..." />
                 </label>
 
                 <label class="qin-field" style="margin-top:10px;">
-                    <span>角色开场白（First Message · 可直接带 &lt;image&gt; 或 &lt;media&gt; 标签）</span>
+                    <span>${tr("角色开场白（First Message · 可直接带 &lt;image&gt; 或 &lt;media&gt; 标签）", "First message (may contain &lt;image&gt; or &lt;media&gt; tags)")}</span>
                     <textarea class="qin-textarea" id="ch_first" rows="4">${escapeHtml(draft.firstMessage)}</textarea>
                 </label>
 
                 <div class="qin-box" style="margin-top:10px;">
                     <div class="qin-field-bar">
-                        <span>自定义角色栏（可自由扩展任意设定项，自动注入上下文）</span>
-                        <button type="button" class="qin-btn-xs" id="ch_add_cf">${icon('plus', 11)} 添加自定义栏</button>
+                        <span>${tr("自定义角色栏（可自由扩展任意设定项，自动注入上下文）", "Custom character fields (add any setting, automatically injected into context)")}</span>
+                        <button type="button" class="qin-btn-xs" id="ch_add_cf">${icon('plus', 11)} ${tr("添加自定义栏", "Add custom field")}</button>
                     </div>
                     <div id="ch_cf_list" style="display:flex;flex-direction:column;gap:6px;margin-top:8px;">
                         ${draft.customFields
                             .map(
                                 (cf, i) => `
                             <div class="qin-inline-row" data-cf-idx="${i}">
-                                <input type="text" class="qin-input" data-cf-key="${i}" value="${escapeHtml(cf.key)}" placeholder="栏位名（如：羁绊关系）" style="max-width:160px;height:30px;" />
-                                <input type="text" class="qin-input" data-cf-val="${i}" value="${escapeHtml(cf.value)}" placeholder="栏位设定内容..." style="flex:1;height:30px;" />
+                                <input type="text" class="qin-input" data-cf-key="${i}" value="${escapeHtml(cf.key)}" placeholder="${tr("栏位名（如：羁绊关系）", "Field name (e.g. relationship)")}" style="max-width:160px;height:30px;" />
+                                <input type="text" class="qin-input" data-cf-val="${i}" value="${escapeHtml(cf.value)}" placeholder="${tr("栏位设定内容...", "Field description...")}" style="flex:1;height:30px;" />
                                 <button type="button" class="qin-btn-xs is-danger" data-cf-del="${i}">${icon('x', 11)}</button>
                             </div>
                         `,
@@ -2951,11 +3026,11 @@ function openCharacterEditorModal(existingChar) {
                 </div>
 
                 <div class="qin-inline-row" style="justify-content:space-between;flex-wrap:wrap;margin-top:14px;">
-                    ${existingChar ? `<button type="button" class="qin-btn is-danger" id="ch_delete_btn">${icon('trash', 14)} 删除此角色及聊天</button>` : '<span></span>'}
+                    ${existingChar ? `<button type="button" class="qin-btn is-danger" id="ch_delete_btn">${icon('trash', 14)} ${tr("删除此角色及聊天", "Delete character and chats")}</button>` : '<span></span>'}
                     <div class="qin-btn-group">
-                        <button type="button" class="qin-btn" id="ch_export_btn">${icon('download', 14)} 导出角色卡</button>
-                        <button type="button" class="qin-btn" data-close="1">取消</button>
-                        <button type="button" class="qin-btn qin-btn-primary" id="ch_save_btn">${icon('save', 14)} 保存角色卡</button>
+                        <button type="button" class="qin-btn" id="ch_export_btn">${icon('download', 14)} ${tr("导出角色卡", "Export character card")}</button>
+                        <button type="button" class="qin-btn" data-close="1">${tr("取消", "Cancel")}</button>
+                        <button type="button" class="qin-btn qin-btn-primary" id="ch_save_btn">${icon('save', 14)} ${tr("保存角色卡", "Save character card")}</button>
                     </div>
                 </div>
             </div>
@@ -2989,9 +3064,9 @@ function openCharacterEditorModal(existingChar) {
                 const saved = await studioApi.saveMedia({ dataUrl, isAvatar: true, mediaType: 'image' });
                 draft.avatarUrl = saved.item.url;
                 draw();
-                showToast('角色头像已上传', 'success');
+                showToast(tr('角色头像已上传', "Character avatar uploaded"), 'success');
             } catch (err) {
-                showToast(err?.message || '上传头像失败', 'error');
+                showToast(err?.message || tr('上传头像失败', "Avatar upload failed"), 'error');
             }
         });
 
@@ -3009,12 +3084,12 @@ function openCharacterEditorModal(existingChar) {
         });
 
         modal.querySelector('#ch_delete_btn')?.addEventListener('click', async () => {
-            if (!existingChar || !confirm(`确定删除角色「${existingChar.name}」及其名下所有聊天记录吗？`)) return;
+            if (!existingChar || !confirm(tr(`确定删除角色「${existingChar.name}」及其名下所有聊天记录吗？`, tr.format`Delete character “${existingChar.name}” and all associated chats?`))) return;
             await studioApi.deleteRpCharacter(existingChar.id);
             dismissElement(modal);
             await store.refreshRpCharacters();
             if (store.config.rp.activeCharId) await store.selectRpCharacter(store.config.rp.activeCharId);
-            showToast('角色及历史记录已删除', 'success');
+            showToast(tr('角色及历史记录已删除', "Character and history deleted"), 'success');
         });
 
         modal.querySelector('#ch_export_btn')?.addEventListener('click', () => {
@@ -3024,7 +3099,7 @@ function openCharacterEditorModal(existingChar) {
 
         modal.querySelector('#ch_save_btn')?.addEventListener('click', async () => {
             syncDraftFromDom();
-            if (!draft.name.trim()) return showToast('请填写角色名称', 'warn');
+            if (!draft.name.trim()) return showToast(tr('请填写角色名称', "Enter character name"), 'warn');
             const res = await studioApi.saveRpCharacter(draft);
             dismissElement(modal);
             await store.refreshRpCharacters();
@@ -3033,7 +3108,7 @@ function openCharacterEditorModal(existingChar) {
             } else {
                 store.emit('rp');
             }
-            showToast(`角色卡「${res.character.name}」已保存`, 'success');
+            showToast(tr(`角色卡「${res.character.name}」已保存`, tr.format`Character card “${res.character.name}” saved`), 'success');
         });
     };
 
@@ -3061,17 +3136,17 @@ function renderFreeformPasteMode(root, ctx, rp, tagCfg, snap) {
         <div class="qin-rp-shell">
             <header class="qin-rp-dock-wrap">
                 <nav class="qin-rp-dock">
-                    <button type="button" class="qin-rp-dock-btn" data-rpm="rp">${icon('message', 14)}<span>返回 RP 剧场</span></button>
+                    <button type="button" class="qin-rp-dock-btn" data-rpm="rp">${icon('message', 14)}<span>${tr("返回 RP 剧场", "Return to RP theater")}</span></button>
                     <span class="qin-rp-dock-sep"></span>
-                    <button type="button" class="qin-rp-dock-btn is-primary" id="ff_batch_all" ${imageMatches.length === 0 ? 'disabled' : ''}>${icon('play', 13)}<span>全部入队生图 (${imageMatches.length} 镜)</span></button>
+                    <button type="button" class="qin-rp-dock-btn is-primary" id="ff_batch_all" ${imageMatches.length === 0 ? 'disabled' : ''}>${icon('play', 13)}<span>${tr("全部入队生图 (", "Queue all images (")}${imageMatches.length} ${tr("镜)", "shots)")}</span></button>
                 </nav>
             </header>
             <div style="flex:1;overflow-y:auto;padding:12px 18px;">
                 <div class="qin-stack-layout" style="max-width:var(--rp-chat-width, 900px);margin:0 auto;">
                     <section class="qin-panel">
-                        <textarea id="ff_input" class="qin-textarea mono" rows="6" placeholder="粘贴包含 ${escapeHtml(tagCfg.startTag)}...${escapeHtml(tagCfg.endTag)} 或 ${escapeHtml(tagCfg.mediaStartTag)}...${escapeHtml(tagCfg.mediaEndTag)} 的长篇剧本...">${escapeHtml(rawText)}</textarea>
+                        <textarea id="ff_input" class="qin-textarea mono" rows="6" placeholder="${tr('粘贴包含', 'Paste a long script containing')} ${escapeHtml(tagCfg.startTag)}...${escapeHtml(tagCfg.endTag)} ${tr('或', 'or')} ${escapeHtml(tagCfg.mediaStartTag)}...${escapeHtml(tagCfg.mediaEndTag)} ${tr('的长篇剧本...', '...')}">${escapeHtml(rawText)}</textarea>
                         <details class="qin-box" id="ff_video_settings" ${rpRuntime.freeformVideoSettingsOpen ? 'open' : ''}>
-                            <summary>分镜视频设置</summary>
+                            <summary>${tr("分镜视频设置", "Storyboard video settings")}</summary>
                             ${renderRpVideoEngineField()}
                             ${useTela ? renderRpTelaVideoSettings(rp) : ''}
                         </details>
@@ -3086,29 +3161,29 @@ function renderFreeformPasteMode(root, ctx, rp, tagCfg, snap) {
                                     return `
                                     <article class="qin-panel qin-sb-card">
                                         <div class="qin-sb-card-head">
-                                            <span class="qin-badge is-accent">镜号 #${idx + 1}</span>
+                                            <span class="qin-badge is-accent">${tr("镜号 #", "Shot #")}${idx + 1}</span>
                                             <div class="qin-btn-group">
-                                                ${m.prompt ? `<button type="button" class="qin-btn-xs qin-btn-accent" data-ff-gen="${idx}">${icon('play', 11)} 入队生图</button>` : ''}
-                                                ${useTela && m.videoPrompt ? `<button type="button" class="qin-btn-xs" data-ff-tela="${idx}">${icon('film', 11)} Tela 生成视频</button>` : ''}
+                                                ${m.prompt ? `<button type="button" class="qin-btn-xs qin-btn-accent" data-ff-gen="${idx}">${icon('play', 11)} ${tr("入队生图", "Queue image")}</button>` : ''}
+                                                ${useTela && m.videoPrompt ? `<button type="button" class="qin-btn-xs" data-ff-tela="${idx}">${icon('film', 11)} ${tr("Tela 生成视频", "Generate video with Tela")}</button>` : ''}
                                             </div>
                                         </div>
                                         <pre class="qin-prompt-pre">${escapeHtml(m.prompt || '')}</pre>
                                         ${useTela && m.videoPrompt ? `<pre class="qin-prompt-pre">${escapeHtml(m.videoPrompt)}</pre>` : ''}
-                                        ${result?.image ? `<img class="qin-rp-img" src="${escapeHtml(result.image.url)}" alt="分镜成图" />${renderMediaTiming(result.image)}` : ''}
+                                        ${result?.image ? `<img class="qin-rp-img" src="${escapeHtml(result.image.url)}" alt="${tr("分镜成图", "Storyboard image")}" />${renderMediaTiming(result.image)}` : ''}
                                         ${result?.video ? `<div class="qin-rp-video-bar">
-                                            <label class="qin-inline-row" style="gap:6px;"><span class="qin-meta-dim">视频版本</span><select class="qin-select" data-ff-vid-version="${idx}">
-                                                ${(result.videos || [result.video]).map((item, index) => `<option value="${escapeHtml(item.id)}" ${item.id === result.video.id ? 'selected' : ''}>版本 ${index + 1}${item.ephemeral ? ' · 临时' : ''}</option>`).join('')}
+                                            <label class="qin-inline-row" style="gap:6px;"><span class="qin-meta-dim">${tr("视频版本", "Video versions")}</span><select class="qin-select" data-ff-vid-version="${idx}">
+                                                ${(result.videos || [result.video]).map((item, index) => `<option value="${escapeHtml(item.id)}" ${item.id === result.video.id ? 'selected' : ''}>${tr("版本", "Version")} ${index + 1}${item.ephemeral ? tr(' · 临时', " · Temporary") : ''}</option>`).join('')}
                                             </select></label>
                                             ${renderMediaTiming(result.video)}
-                                            <button type="button" class="qin-btn-xs" data-ff-vid-play="${idx}">${icon('play', 11)} 播放</button>
-                                            <a class="qin-btn-xs" href="${escapeHtml(result.video.url)}" download="${escapeHtml(result.video.filename || 'shot.mp4')}">下载本镜视频</a>
-                                            ${result.video.ephemeral ? `<button type="button" class="qin-btn-xs" data-ff-vid-remove="${idx}">${icon('trash', 11)} 清理临时版本</button>` : ''}
+                                            <button type="button" class="qin-btn-xs" data-ff-vid-play="${idx}">${icon('play', 11)} ${tr("播放", "Play")}</button>
+                                            <a class="qin-btn-xs" href="${escapeHtml(result.video.url)}" download="${escapeHtml(result.video.filename || 'shot.mp4')}">${tr("下载本镜视频", "Download shot video")}</a>
+                                            ${result.video.ephemeral ? `<button type="button" class="qin-btn-xs" data-ff-vid-remove="${idx}">${icon('trash', 11)} ${tr("清理临时版本", "Clear temporary versions")}</button>` : ''}
                                         </div><div data-ff-vid-holder="${idx}"></div>` : ''}
                                     </article>
                                 `; },
                                       )
                                       .join('')
-                                : `<div class="qin-panel qin-stage-empty" style="grid-column:1/-1;"><p>粘贴含画面标签的文本即可自动拆镜</p></div>`
+                                : `<div class="qin-panel qin-stage-empty" style="grid-column:1/-1;"><p>${tr("粘贴含画面标签的文本即可自动拆镜", "Paste text containing image tags to split it into shots")}</p></div>`
                         }
                     </section>
                 </div>
@@ -3159,12 +3234,12 @@ function renderFreeformPasteMode(root, ctx, rp, tagCfg, snap) {
                 const response = await privateVideoRequest(video, 'HEAD');
                 if ([404, 410].includes(response.status)) {
                     removeFreeformVideo(slot, video.id);
-                    return showToast('该临时视频已自动清理', 'warn');
+                    return showToast(tr('该临时视频已自动清理', "Temporary video was automatically cleared"), 'warn');
                 }
-                if (!response.ok) throw new Error('暂时无法访问该临时视频');
+                if (!response.ok) throw new Error(tr('暂时无法访问该临时视频', "Unable to access this temporary video"));
             }
             if (holder.isConnected && slot.video?.id === video.id) mountSingleActiveVideo(holder, video.url, video.posterUrl || video.thumbnailUrl || video.sourceImageUrl || '', () => holder.replaceChildren());
-        } catch (error) { showToast(error.message || '视频播放失败', 'error'); }
+        } catch (error) { showToast(error.message || tr('视频播放失败', "Video playback failed"), 'error'); }
     }));
     root.querySelectorAll('[data-ff-vid-remove]').forEach(button => button.addEventListener('click', async () => {
         const slot = resultContext.slots.get(Number(button.dataset.ffVidRemove));
@@ -3172,9 +3247,9 @@ function renderFreeformPasteMode(root, ctx, rp, tagCfg, snap) {
         if (!video?.ephemeral) return;
         try {
             const response = await privateVideoRequest(video, 'DELETE');
-            if (!response.ok && ![404, 410].includes(response.status)) throw new Error('清理临时视频失败');
+            if (!response.ok && ![404, 410].includes(response.status)) throw new Error(tr('清理临时视频失败', "Failed to clear temporary video"));
             if (store.auth.user?.userId === workspaceId) removeFreeformVideo(slot, video.id);
-        } catch (error) { showToast(error.message || '清理临时视频失败', 'error'); }
+        } catch (error) { showToast(error.message || tr('清理临时视频失败', "Failed to clear temporary video"), 'error'); }
     }));
     let t = null;
     root.querySelector('#ff_input')?.addEventListener('input', e => {
@@ -3187,10 +3262,10 @@ function renderFreeformPasteMode(root, ctx, rp, tagCfg, snap) {
         const imageQueueOptions = getRpImageQueueOptions();
         if (!imageQueueOptions) return;
         imageMatches.forEach(match => queueEngine.enqueueImage({
-            title: `自由分镜 #${match.index + 1}`, prompt: match.prompt, ...imageQueueOptions,
+            title: tr(`自由分镜 #${match.index + 1}`, tr.format`Freeform shot #${match.index + 1}`), prompt: match.prompt, ...imageQueueOptions,
             onComplete: item => setResult(match.index, 'image', item),
         }));
-        showToast(`已将 ${imageMatches.length} 张分镜入队生图`, 'info');
+        showToast(tr(`已将 ${imageMatches.length} 张分镜入队生图`, tr.format`Queued ${imageMatches.length} shots for image generation`), 'info');
     });
     root.querySelectorAll('[data-ff-gen]').forEach(btn => {
         btn.addEventListener('click', () => {
@@ -3199,10 +3274,10 @@ function renderFreeformPasteMode(root, ctx, rp, tagCfg, snap) {
                 const imageQueueOptions = getRpImageQueueOptions();
                 if (!imageQueueOptions) return;
                 queueEngine.enqueueImage({
-                    title: `自由分镜 #${m.index + 1}`, prompt: m.prompt, ...imageQueueOptions,
+                    title: tr(`自由分镜 #${m.index + 1}`, tr.format`Freeform shot #${m.index + 1}`), prompt: m.prompt, ...imageQueueOptions,
                     onComplete: item => setResult(m.index, 'image', item),
                 });
-                showToast('已加入生图队列', 'info');
+                showToast(tr('已加入生图队列', "Added to image queue"), 'info');
             }
         });
     });
@@ -3212,9 +3287,9 @@ function renderFreeformPasteMode(root, ctx, rp, tagCfg, snap) {
         const options = getRpTelaQueueOptions(prompt, resultContext.slots.get(index)?.image);
         if (!options) return;
         queueEngine.enqueueVideo({
-            title: `自由分镜视频 #${index + 1}`, prompt, ...options,
+            title: tr(`自由分镜视频 #${index + 1}`, tr.format`Freeform video shot #${index + 1}`), prompt, ...options,
             onComplete: item => setResult(index, 'video', item),
         });
-        showToast('已将分镜送入 Tela 视频队列', 'info');
+        showToast(tr('已将分镜送入 Tela 视频队列', "Storyboard shot added to Tela video queue"), 'info');
     }));
 }

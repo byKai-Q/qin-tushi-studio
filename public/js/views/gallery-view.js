@@ -2,6 +2,7 @@
  * 视图：图视资产库（Gallery & Cleanup）—— 全矢量 SVG + 联动导演画布精修
  */
 
+import { t } from '../i18n.js';
 import { store } from '../state.js';
 import { studioApi } from '../api.js';
 import { escapeHtml, formatBytes, formatGenerationDuration, formatTimeAgo, renderVideoThumbnail, mountVideoThumbnails } from '../canvas-utils.js';
@@ -46,38 +47,38 @@ export function renderGalleryView(root, ctx) {
             <section class="qin-panel">
                 <div class="qin-panel-head">
                     <div>
-                        <h2>素材库</h2>
+                        <h2>${t("素材库", "Gallery")}</h2>
                         <span class="qin-meta-dim">
-                            ${items.length} 件 · 图片 ${imgCount} · 视频 ${vidCount} · 收藏 ${favCount} · ${formatBytes(store.diskUsage?.totalBytes || 0)}
+                            ${items.length} ${t("件", "works")} · ${t("图片", "Images")} ${imgCount} · ${t("视频", "Videos")} ${vidCount} · ${t("收藏", "Favorites")} ${favCount} · ${formatBytes(store.diskUsage?.totalBytes || 0)}
                         </span>
                     </div>
                     <div class="qin-btn-group">
                         ${
                             selectedImages.length === 2
-                                ? `<button type="button" class="qin-btn qin-btn-primary" id="gal_compare_sel">${icon('compare', 14)} 卷帘对比 2 图</button>`
+                                ? `<button type="button" class="qin-btn qin-btn-primary" id="gal_compare_sel">${icon('compare', 14)} ${t("卷帘对比 2 图", "Compare 2 images")}</button>`
                                 : ''
                         }
                         ${
                             selList.length > 0
-                                ? `<button type="button" class="qin-btn is-danger" id="gal_del_sel">${icon('trash', 14)} 删除已选 (${selList.length})</button>
-                                   <button type="button" class="qin-btn" id="gal_clear_sel">取消选择</button>`
+                                ? `<button type="button" class="qin-btn is-danger" id="gal_del_sel">${icon('trash', 14)} ${t("删除已选", "Delete selected")} (${selList.length})</button>
+                                   <button type="button" class="qin-btn" id="gal_clear_sel">${t("取消选择", "Clear selection")}</button>`
                                 : ''
                         }
-                        <button type="button" class="qin-btn" id="gal_cleanup_orphans">${icon('broom', 14)} 清理孤儿文件</button>
-                        <button type="button" class="qin-btn" id="gal_prune_30d">${icon('clock', 14)} 清理30天前非收藏</button>
+                        <button type="button" class="qin-btn" id="gal_cleanup_orphans">${icon('broom', 14)} ${t("清理孤儿文件", "Clean up orphan files")}</button>
+                        <button type="button" class="qin-btn" id="gal_prune_30d">${icon('clock', 14)} ${t("清理30天前非收藏", "Remove non-favorites older than 30 days")}</button>
                     </div>
                 </div>
 
                 <div class="qin-gallery-toolbar">
                     <div class="qin-seg-ctrl" id="gal_filter_seg">
-                        <button type="button" class="${galleryUiState.filter === 'all' ? 'is-active' : ''}" data-flt="all">全部 (${items.length})</button>
-                        <button type="button" class="${galleryUiState.filter === 'image' ? 'is-active' : ''}" data-flt="image">图片 (${imgCount})</button>
-                        <button type="button" class="${galleryUiState.filter === 'video' ? 'is-active' : ''}" data-flt="video">视频 (${vidCount})</button>
-                        <button type="button" class="${galleryUiState.filter === 'director' ? 'is-active' : ''}" data-flt="director">局部精修 (${dirCount})</button>
-                        <button type="button" class="${galleryUiState.filter === 'fav' ? 'is-active' : ''}" data-flt="fav">收藏 (${favCount})</button>
+                        <button type="button" class="${galleryUiState.filter === 'all' ? 'is-active' : ''}" data-flt="all">${t("全部", "All")} (${items.length})</button>
+                        <button type="button" class="${galleryUiState.filter === 'image' ? 'is-active' : ''}" data-flt="image">${t("图片", "Images")} (${imgCount})</button>
+                        <button type="button" class="${galleryUiState.filter === 'video' ? 'is-active' : ''}" data-flt="video">${t("视频", "Videos")} (${vidCount})</button>
+                        <button type="button" class="${galleryUiState.filter === 'director' ? 'is-active' : ''}" data-flt="director">${t("局部精修", "Retouch")} (${dirCount})</button>
+                        <button type="button" class="${galleryUiState.filter === 'fav' ? 'is-active' : ''}" data-flt="fav">${t("收藏", "Favorites")} (${favCount})</button>
                         <button type="button" class="${galleryUiState.filter === 'novelai' ? 'is-active' : ''}" data-flt="novelai">NovelAI</button>
                     </div>
-                    <input type="search" class="qin-input qin-search-input" id="gal_search" value="${escapeHtml(galleryUiState.query)}" placeholder="搜索提示词、模型、种子..." />
+                    <input type="search" class="qin-input qin-search-input" id="gal_search" value="${escapeHtml(galleryUiState.query)}" placeholder="${t("搜索提示词、模型、种子...", "Search prompts, models, seeds...")}" />
                 </div>
             </section>
 
@@ -94,26 +95,26 @@ export function renderGalleryView(root, ctx) {
                                             ${
                                                 isVid
                                                     ? `${renderVideoThumbnail(item, icon('film', 28))}
-                                                       <span class="qin-gal-video-pill">${mediaFileExtension(item).toUpperCase()}${item.frameCount ? ` · ${item.frameCount} 帧` : ''}</span>`
+                                                       <span class="qin-gal-video-pill">${mediaFileExtension(item).toUpperCase()}${item.frameCount ? t(` · ${item.frameCount} 帧`, t.format` · ${item.frameCount} frames`) : ''}</span>`
                                                     : `<img src="${escapeHtml(item.url)}" loading="lazy" alt="art" />`
                                             }
-                                            <label class="qin-gal-check" title="勾选以批量删除或两图对比">
-                                                <input type="checkbox" data-gal-sel="${escapeHtml(item.id)}" aria-label="选中这件作品" ${isSel ? 'checked' : ''} />
+                                            <label class="qin-gal-check" title="${t("勾选以批量删除或两图对比", "Select for batch deletion or comparison")}">
+                                                <input type="checkbox" data-gal-sel="${escapeHtml(item.id)}" aria-label="${t("选中这件作品", "Select this work")}" ${isSel ? 'checked' : ''} />
                                             </label>
-                                            <button type="button" class="qin-gal-fav ${item.favorite ? 'is-fav' : ''}" data-gal-fav="${escapeHtml(item.id)}" title="收藏">${icon('star', 14)}</button>
+                                            <button type="button" class="qin-gal-fav ${item.favorite ? 'is-fav' : ''}" data-gal-fav="${escapeHtml(item.id)}" title="${t("收藏", "Favorite")}">${icon('star', 14)}</button>
                                         </div>
                                         <div class="qin-gal-meta">
-                                            <div class="qin-gal-prompt" title="${escapeHtml(item.prompt || '')}">${escapeHtml(item.prompt || '（无文本提示词）')}</div>
+                                            <div class="qin-gal-prompt" title="${escapeHtml(item.prompt || '')}">${escapeHtml(item.prompt || t("（无文本提示词）", "(No text prompt)"))}</div>
                                             <div class="qin-generation-time">${formatGenerationDuration(item.durationMs)}</div>
                                             <div class="qin-gal-sub">
                                                 <span class="mono">${mediaDimensionsLabel(item)}</span>
                                                 <span>${formatTimeAgo(item.createdAt)}</span>
                                             </div>
                                             <div class="qin-gal-acts">
-                                                ${!isVid ? `<button type="button" class="qin-btn-xs qin-btn-accent" data-gal-dir="${escapeHtml(item.id)}" title="送去局部精修" aria-label="送去局部精修">${icon('crosshair', 11)} 精修</button>` : ''}
-                                                ${!isVid ? `<button type="button" class="qin-btn-xs" data-gal-video="${escapeHtml(item.id)}" title="转图生视频" aria-label="转图生视频">${icon('film', 11)} 视频</button>` : ''}
-                                                ${!isVid ? `<button type="button" class="qin-btn-xs" data-gal-remix="${escapeHtml(item.id)}" title="复刻参数" aria-label="复刻参数">${icon('refresh', 11)} 复刻</button>` : ''}
-                                                <button type="button" class="qin-btn-xs is-danger" data-gal-del="${escapeHtml(item.id)}" title="永久删除" aria-label="永久删除">${icon('trash', 11)}</button>
+                                                ${!isVid ? `<button type="button" class="qin-btn-xs qin-btn-accent" data-gal-dir="${escapeHtml(item.id)}" title="${t("送去局部精修", "Send to Retouch")}" aria-label="${t("送去局部精修", "Send to Retouch")}">${icon('crosshair', 11)} ${t("精修", "Retouch")}</button>` : ''}
+                                                ${!isVid ? `<button type="button" class="qin-btn-xs" data-gal-video="${escapeHtml(item.id)}" title="${t("转图生视频", "Create video from image")}" aria-label="${t("转图生视频", "Create video from image")}">${icon('film', 11)} ${t("视频", "Video")}</button>` : ''}
+                                                ${!isVid ? `<button type="button" class="qin-btn-xs" data-gal-remix="${escapeHtml(item.id)}" title="${t("复刻参数", "Remix settings")}" aria-label="${t("复刻参数", "Remix settings")}">${icon('refresh', 11)} ${t("复刻", "Remix")}</button>` : ''}
+                                                <button type="button" class="qin-btn-xs is-danger" data-gal-del="${escapeHtml(item.id)}" title="${t("永久删除", "Delete permanently")}" aria-label="${t("永久删除", "Delete permanently")}">${icon('trash', 11)}</button>
                                             </div>
                                         </div>
                                     </article>
@@ -122,8 +123,8 @@ export function renderGalleryView(root, ctx) {
                               .join('')
                         : `<div class="qin-panel qin-stage-empty" style="grid-column: 1 / -1;">
                             <div class="qin-stage-empty-orb">${icon('images', 22)}</div>
-                            <h3>当前筛选条件下暂无作品</h3>
-                            <p>去「生成」「局部精修」或「分镜对话」出图、出视频，作品都会自动保存到这里。</p>
+                            <h3>${t("当前筛选条件下暂无作品", "No works match your filters")}</h3>
+                            <p>${t("去「生成」「局部精修」或「分镜对话」出图、出视频，作品都会自动保存到这里。", "Generate images or videos in Generate, Retouch or Storyboard. Your work will be saved here automatically.")}</p>
                         </div>`
                 }
             </section>
@@ -150,33 +151,33 @@ export function renderGalleryView(root, ctx) {
         renderGalleryView(root, ctx);
     });
     root.querySelector('#gal_del_sel')?.addEventListener('click', async () => {
-        if (!confirm(`确定永久删除选中的 ${selList.length} 件作品及磁盘文件吗？`)) return;
+        if (!confirm(t(`确定永久删除选中的 ${selList.length} 件作品及磁盘文件吗？`, t.format`Permanently delete the selected ${selList.length} works and their files?`))) return;
         try {
             const res = await studioApi.batchDeleteMedia({ mode: 'ids', ids: selList });
             galleryUiState.selectedIds.clear();
             await store.refreshGallery();
-            showToast(`已永久删除 ${res.deletedCount} 件作品`, 'success');
+            showToast(t(`已永久删除 ${res.deletedCount} 件作品`, t.format`Deleted ${res.deletedCount} works permanently`), 'success');
         } catch (err) {
-            showToast(err?.message || '删除失败', 'error');
+            showToast(err?.message || t("删除失败", "Deletion failed"), 'error');
         }
     });
     root.querySelector('#gal_cleanup_orphans')?.addEventListener('click', async () => {
         try {
             const res = await studioApi.cleanupOrphans();
             await store.refreshGallery();
-            showToast(res.removedFiles > 0 ? `已清理 ${res.removedFiles} 个孤儿文件，释放 ${formatBytes(res.freedBytes)}` : '磁盘非常干净，无孤儿文件', 'success');
+            showToast(res.removedFiles > 0 ? t(`已清理 ${res.removedFiles} 个孤儿文件，释放 ${formatBytes(res.freedBytes)}`, t.format`Removed ${res.removedFiles} orphan files and freed ${formatBytes(res.freedBytes)}`) : t("磁盘非常干净，无孤儿文件", "No orphan files found"), 'success');
         } catch (err) {
-            showToast(err?.message || '清理失败', 'error');
+            showToast(err?.message || t("清理失败", "Cleanup failed"), 'error');
         }
     });
     root.querySelector('#gal_prune_30d')?.addEventListener('click', async () => {
-        if (!confirm('确定清理 30 天前所有未收藏的作品吗？（收藏作品将被保留）')) return;
+        if (!confirm(t("确定清理 30 天前所有未收藏的作品吗？（收藏作品将被保留）", "Delete all non-favorite works older than 30 days? Favorites will be kept."))) return;
         try {
             const res = await studioApi.batchDeleteMedia({ mode: 'older', olderThanDays: 30, keepFavorites: true });
             await store.refreshGallery();
-            showToast(`清理完成，共移除 ${res.deletedCount} 件旧作品`, 'success');
+            showToast(t(`清理完成，共移除 ${res.deletedCount} 件旧作品`, t.format`Cleanup complete. Removed ${res.deletedCount} old works`), 'success');
         } catch (err) {
-            showToast(err?.message || '清理失败', 'error');
+            showToast(err?.message || t("清理失败", "Cleanup failed"), 'error');
         }
     });
 
@@ -218,14 +219,14 @@ export function renderGalleryView(root, ctx) {
         const delBtn = e.target.closest('[data-gal-del]');
         if (delBtn) {
             const id = delBtn.dataset.galDel;
-            if (!confirm('确定永久删除该作品及磁盘文件吗？')) return;
+            if (!confirm(t("确定永久删除该作品及磁盘文件吗？", "Permanently delete this work and its file?"))) return;
             try {
                 await studioApi.deleteMedia(id);
                 galleryUiState.selectedIds.delete(id);
                 await store.refreshGallery();
-                showToast('作品已永久删除', 'success');
+                showToast(t("作品已永久删除", "Work permanently deleted"), 'success');
             } catch (err) {
-                showToast(err?.message || '删除失败', 'error');
+                showToast(err?.message || t("删除失败", "Deletion failed"), 'error');
             }
             return;
         }

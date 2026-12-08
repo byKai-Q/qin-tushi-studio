@@ -4,6 +4,8 @@
  */
 
 import { escapeHtml, copyTextToClipboard, formatDurationMs, formatBytes, inspectDroppedFile } from './canvas-utils.js';
+import { t } from './i18n.js';
+import { formatQueueStageText } from './queue-engine.js';
 import { icon } from './icons.js';
 import { EASE_OUT, MOTION_MS, dismissElement, prefersReducedMotion } from './motion.js';
 
@@ -111,7 +113,7 @@ export function renderStageSkeleton(task, ratio) {
     return `<div class="qin-stage-skeleton" data-live-task="${escapeHtml(task.id)}">
         <div class="qin-skeleton qin-stage-skeleton-frame" style="width:min(100%, calc(min(44vh, 340px) * ${r}));aspect-ratio:${r};"></div>
         <div class="qin-stage-skeleton-caption">
-            <span class="qin-shimmer-text" data-live-stage>${escapeHtml(task.stageText || '')}</span>
+            <span class="qin-shimmer-text" data-live-stage>${escapeHtml(formatQueueStageText(task))}</span>
             <span class="qin-num-slot" data-live-percent>${Number(task.progress) || 0}%</span>
         </div>
     </div>`;
@@ -143,34 +145,34 @@ export function openLightbox(item, actions = {}) {
             <aside class="qin-lightbox-info">
                 <div class="qin-lightbox-header">
                     <div class="qin-inline-row" style="gap:8px;">
-                        <span class="qin-badge is-accent">${isVideo ? '图生视频' : escapeHtml(item.engine || 'ComfyUI')}</span>
+                        <span class="qin-badge is-accent">${isVideo ? t("图生视频", "Image-to-video") : escapeHtml(item.engine || 'ComfyUI')}</span>
                         <span class="qin-meta-dim mono">${item.width || '?'} × ${item.height || '?'}</span>
                     </div>
-                    <button type="button" class="qin-icon-btn" data-close="1" title="关闭 (Esc)">${icon('x', 15)}</button>
+                    <button type="button" class="qin-icon-btn" data-close="1" title="${t("关闭 (Esc)", "Close (Esc)")}">${icon('x', 15)}</button>
                 </div>
 
                 <div class="qin-kv-grid">
-                    <div class="qin-kv"><span>模型 / 工作流</span><strong>${escapeHtml(item.modelLabel || item.workflowLabel || '默认')}</strong></div>
-                    <div class="qin-kv"><span>随机种子</span><strong class="mono">${item.seed ?? '—'}</strong></div>
-                    <div class="qin-kv"><span>生成耗时</span><strong class="qin-generation-time">${generationDuration === '—' ? '未记录' : generationDuration}</strong></div>
-                    <div class="qin-kv"><span>文件体积</span><strong>${formatBytes(item.sizeBytes)}</strong></div>
-                    ${item.frameCount ? `<div class="qin-kv"><span>帧数 / FPS</span><strong>${item.frameCount} 帧 / ${item.fps || '?'} fps</strong></div>` : ''}
+                    <div class="qin-kv"><span>${t("模型 / 工作流", "Model / workflow")}</span><strong>${escapeHtml(item.modelLabel || item.workflowLabel || t("默认", "Default"))}</strong></div>
+                    <div class="qin-kv"><span>${t("随机种子", "Seed")}</span><strong class="mono">${item.seed ?? '—'}</strong></div>
+                    <div class="qin-kv"><span>${t("生成耗时", "Generation time")}</span><strong class="qin-generation-time">${generationDuration === '—' ? t("未记录", "Not recorded") : generationDuration}</strong></div>
+                    <div class="qin-kv"><span>${t("文件体积", "File size")}</span><strong>${formatBytes(item.sizeBytes)}</strong></div>
+                    ${item.frameCount ? `<div class="qin-kv"><span>${t("帧数 / FPS", "Frames / FPS")}</span><strong>${item.frameCount} ${t("帧", "frames")} / ${item.fps || '?'} fps</strong></div>` : ''}
                 </div>
 
                 <div class="qin-lightbox-section">
                     <div class="qin-lightbox-sec-head">
-                        <span>正向提示词（完整合并）</span>
-                        <button type="button" class="qin-btn-xs" data-copy-pos="1">${icon('copy', 12)} 复制正面</button>
+                        <span>${t("正向提示词（完整合并）", "Positive prompt (fully merged)")}</span>
+                        <button type="button" class="qin-btn-xs" data-copy-pos="1">${icon('copy', 12)} ${t("复制正面", "Copy positive")}</button>
                     </div>
-                    <pre class="qin-prompt-pre">${escapeHtml(item.fullPositivePrompt || item.prompt || '（空）')}</pre>
+                    <pre class="qin-prompt-pre">${escapeHtml(item.fullPositivePrompt || item.prompt || t("（空）", "(Empty)"))}</pre>
                 </div>
 
                 ${
                     item.fullNegativePrompt
                         ? `<div class="qin-lightbox-section">
                             <div class="qin-lightbox-sec-head">
-                                <span>负向提示词</span>
-                                <button type="button" class="qin-btn-xs" data-copy-neg="1">${icon('copy', 12)} 复制负面</button>
+                                <span>${t("负向提示词", "Negative prompt")}</span>
+                                <button type="button" class="qin-btn-xs" data-copy-neg="1">${icon('copy', 12)} ${t("复制负面", "Copy negative")}</button>
                             </div>
                             <pre class="qin-prompt-pre is-neg">${escapeHtml(item.fullNegativePrompt)}</pre>
                         </div>`
@@ -178,11 +180,11 @@ export function openLightbox(item, actions = {}) {
                 }
 
                 <div class="qin-lightbox-actions">
-                    ${!isVideo && actions.onSendToDirector ? `<button type="button" class="qin-btn qin-btn-primary" data-act="to_director">${icon('crosshair', 14)} 送去局部精修</button>` : ''}
-                    ${!isVideo && actions.onSendToVideo ? `<button type="button" class="qin-btn qin-btn-soft" data-act="to_video">${icon('film', 14)} 转图生视频</button>` : ''}
-                    ${!isVideo && actions.onRemix ? `<button type="button" class="qin-btn" data-act="remix">${icon('refresh', 14)} 复刻参数</button>` : ''}
-                    ${!isVideo && actions.onSetRef ? `<button type="button" class="qin-btn" data-act="set_ref">${icon('users', 14)} 设为参考图</button>` : ''}
-                    <a class="qin-btn" href="${escapeHtml(item.url)}" download="${escapeHtml(item.filename || 'qin_media')}">${icon('download', 14)} 下载原文件</a>
+                    ${!isVideo && actions.onSendToDirector ? `<button type="button" class="qin-btn qin-btn-primary" data-act="to_director">${icon('crosshair', 14)} ${t("送去局部精修", "Send to Retouch")}</button>` : ''}
+                    ${!isVideo && actions.onSendToVideo ? `<button type="button" class="qin-btn qin-btn-soft" data-act="to_video">${icon('film', 14)} ${t("转图生视频", "Create video")}</button>` : ''}
+                    ${!isVideo && actions.onRemix ? `<button type="button" class="qin-btn" data-act="remix">${icon('refresh', 14)} ${t("复刻参数", "Remix settings")}</button>` : ''}
+                    ${!isVideo && actions.onSetRef ? `<button type="button" class="qin-btn" data-act="set_ref">${icon('users', 14)} ${t("设为参考图", "Set as reference")}</button>` : ''}
+                    <a class="qin-btn" href="${escapeHtml(item.url)}" download="${escapeHtml(item.filename || 'qin_media')}">${icon('download', 14)} ${t("下载原文件", "Download original")}</a>
                 </div>
             </aside>
         </div>
@@ -216,12 +218,12 @@ export function openLightbox(item, actions = {}) {
         if (e.target === modal || e.target.closest('[data-close]')) return close();
         if (e.target.closest('[data-copy-pos]')) {
             const ok = await copyTextToClipboard(item.fullPositivePrompt || item.prompt || '');
-            showToast(ok ? '已复制完整正面提示词' : '复制失败', ok ? 'success' : 'error');
+            showToast(ok ? t("已复制完整正面提示词", "Copied full positive prompt") : t("复制失败", "Copy failed"), ok ? 'success' : 'error');
             return;
         }
         if (e.target.closest('[data-copy-neg]')) {
             const ok = await copyTextToClipboard(item.fullNegativePrompt || '');
-            showToast(ok ? '已复制完整负面提示词' : '复制失败', ok ? 'success' : 'error');
+            showToast(ok ? t("已复制完整负面提示词", "Copied full negative prompt") : t("复制失败", "Copy failed"), ok ? 'success' : 'error');
             return;
         }
         const actBtn = e.target.closest('[data-act]');
@@ -243,7 +245,7 @@ export function openLightbox(item, actions = {}) {
  */
 export function openCompareModal(itemA, itemB) {
     if (!itemA || !itemB) {
-        showToast('需要至少两张图片才能开启 A/B 卷帘对比', 'warn');
+        showToast(t("需要至少两张图片才能开启 A/B 卷帘对比", "At least two images are required for A/B comparison"), 'warn');
         return;
     }
     const old = document.getElementById('qin_compare_modal');
@@ -256,8 +258,8 @@ export function openCompareModal(itemA, itemB) {
         <div class="qin-compare-shell">
             <div class="qin-modal-header">
                 <div>
-                    <h3>A / B 对比</h3>
-                    <span class="qin-meta-dim">拖动中轴滑块实时对比两张成图的构图、光影与细节</span>
+                    <h3>${t("A / B 对比", "A / B comparison")}</h3>
+                    <span class="qin-meta-dim">${t("拖动中轴滑块实时对比两张成图的构图、光影与细节", "Drag the divider to compare composition, lighting and details")}</span>
                 </div>
                 <button type="button" class="qin-icon-btn" data-close="1">${icon('x', 15)}</button>
             </div>
@@ -269,8 +271,8 @@ export function openCompareModal(itemA, itemB) {
                 <div class="qin-compare-divider" id="qin_compare_divider" style="left: 50%;">
                     <div class="qin-compare-handle">${icon('swap', 15)}</div>
                 </div>
-                <span class="qin-compare-tag is-left">A · ${escapeHtml(itemA.modelLabel || '左图')}</span>
-                <span class="qin-compare-tag is-right">B · ${escapeHtml(itemB.modelLabel || '右图')}</span>
+                <span class="qin-compare-tag is-left">A · ${escapeHtml(itemA.modelLabel || t("左图", "Left image"))}</span>
+                <span class="qin-compare-tag is-right">B · ${escapeHtml(itemB.modelLabel || t("右图", "Right image"))}</span>
                 <input type="range" min="0" max="100" value="50" class="qin-compare-range" id="qin_compare_range" />
             </div>
         </div>
@@ -314,16 +316,16 @@ export function openInspectorModal(handlers = {}) {
         <div class="qin-dialog-card is-wide">
             <div class="qin-modal-header">
                 <div>
-                    <h3>透视镜：读取 PNG / JSON 工作流</h3>
-                    <span class="qin-meta-dim">读出 ComfyUI / NovelAI 原图 PNG、工作流 JSON 或 STLP 预设包里的参数，一键透视与导入</span>
+                    <h3>${t("透视镜：读取 PNG / JSON 工作流", "Inspector: Read PNG / JSON workflows")}</h3>
+                    <span class="qin-meta-dim">${t("读出 ComfyUI / NovelAI 原图 PNG、工作流 JSON 或 STLP 预设包里的参数，一键透视与导入", "Inspect and import parameters from ComfyUI or NovelAI PNGs, workflow JSON or STLP presets")}</span>
                 </div>
                 <button type="button" class="qin-icon-btn" data-close="1">${icon('x', 15)}</button>
             </div>
             <div class="qin-dropzone" id="qin_insp_drop">
                 <input type="file" id="qin_insp_file" accept=".png,.json,image/png,application/json" hidden />
                 <div class="qin-dropzone-icon">${icon('upload', 28)}</div>
-                <div class="qin-dropzone-title">${matchMedia('(pointer: coarse)').matches ? '点这里选择 PNG 原图或 JSON 文件' : '拖拽 PNG 原图或 JSON 文件到这里，或点击选择文件'}</div>
-                <div class="qin-dropzone-sub">自动识别 ComfyUI UI/API JSON、PNG 隐藏工作流、NovelAI 参数及 st-comfy-auto 预设包</div>
+                <div class="qin-dropzone-title">${matchMedia('(pointer: coarse)').matches ? t("点这里选择 PNG 原图或 JSON 文件", "Select an original PNG or JSON file here") : t("拖拽 PNG 原图或 JSON 文件到这里，或点击选择文件", "Drop an original PNG or JSON here, or click to choose")}</div>
+                <div class="qin-dropzone-sub">${t("自动识别 ComfyUI UI/API JSON、PNG 隐藏工作流、NovelAI 参数及 st-comfy-auto 预设包", "Automatically detects ComfyUI UI/API JSON, embedded PNG workflows, NovelAI parameters and st-comfy-auto presets")}</div>
             </div>
             <div id="qin_insp_result" class="qin-insp-result" style="display:none;"></div>
         </div>
@@ -360,7 +362,7 @@ export function openInspectorModal(handlers = {}) {
                     <div class="qin-insp-meta">
                         <div class="qin-insp-title">${escapeHtml(info.filename)}</div>
                         <div class="qin-badge is-accent">${escapeHtml(info.summary)}</div>
-                        ${nodeCount > 0 ? `<div class="qin-meta-dim" style="margin-top:6px;">检测到约 ${nodeCount} 个工作流节点</div>` : ''}
+                        ${nodeCount > 0 ? `<div class="qin-meta-dim" style="margin-top:6px;">${t(`检测到约 ${nodeCount} 个工作流节点`, t.format`Detected approximately ${nodeCount} workflow nodes`)}</div>` : ''}
                         ${
                             info.novelai
                                 ? `<div class="qin-prompt-pre" style="margin-top:8px;max-height:110px;">${escapeHtml(info.novelai.prompt)}</div>`
@@ -371,26 +373,26 @@ export function openInspectorModal(handlers = {}) {
                 <div class="qin-insp-actions">
                     ${
                         info.kind === 'stlp_preset'
-                            ? `<button type="button" class="qin-btn qin-btn-primary" data-insp-act="import_preset">${icon('package', 14)} 导入为工作室预设</button>`
+                            ? `<button type="button" class="qin-btn qin-btn-primary" data-insp-act="import_preset">${icon('package', 14)} ${t("导入为工作室预设", "Import as studio preset")}</button>`
                             : ''
                     }
                     ${
                         info.workflow
                             ? `
-                                <button type="button" class="qin-btn qin-btn-primary" data-insp-act="load_image_wf">${icon('workflow', 14)} 载入为生图工作流</button>
-                                <button type="button" class="qin-btn qin-btn-soft" data-insp-act="load_video_wf">${icon('film', 14)} 载入为视频工作流</button>
+                                <button type="button" class="qin-btn qin-btn-primary" data-insp-act="load_image_wf">${icon('workflow', 14)} ${t("载入为生图工作流", "Load as image workflow")}</button>
+                                <button type="button" class="qin-btn qin-btn-soft" data-insp-act="load_video_wf">${icon('film', 14)} ${t("载入为视频工作流", "Load as video workflow")}</button>
                             `
                             : ''
                     }
                     ${
                         info.novelai?.prompt
-                            ? `<button type="button" class="qin-btn qin-btn-primary" data-insp-act="use_prompt">${icon('arrowRight', 14)} 提示词填入生成页</button>`
+                            ? `<button type="button" class="qin-btn qin-btn-primary" data-insp-act="use_prompt">${icon('arrowRight', 14)} ${t("提示词填入生成页", "Use prompts in Generate")}</button>`
                             : ''
                     }
                     ${
                         info.previewUrl
-                            ? `<button type="button" class="qin-btn" data-insp-act="use_as_director_base">${icon('crosshair', 14)} 送去局部精修</button>
-                               <button type="button" class="qin-btn" data-insp-act="use_as_i2v_frame">${icon('film', 14)} 作为图生视频首帧</button>`
+                            ? `<button type="button" class="qin-btn" data-insp-act="use_as_director_base">${icon('crosshair', 14)} ${t("送去局部精修", "Send to Retouch")}</button>
+                               <button type="button" class="qin-btn" data-insp-act="use_as_i2v_frame">${icon('film', 14)} ${t("作为图生视频首帧", "Use as first video frame")}</button>`
                             : ''
                     }
                 </div>
@@ -421,7 +423,7 @@ export function openInspectorModal(handlers = {}) {
                 }
             };
         } catch (err) {
-            showToast(err?.message || '文件解析失败', 'error');
+            showToast(err?.message || t("文件解析失败", "Failed to parse file"), 'error');
         }
     };
 

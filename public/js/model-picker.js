@@ -1,3 +1,4 @@
+import { t } from './i18n.js';
 import { studioApi } from './api.js';
 import { escapeHtml } from './canvas-utils.js';
 import { icon } from './icons.js';
@@ -55,15 +56,15 @@ function listOptions(scope) {
         const selected = profile.id === active?.id && model === active.model;
         return `<option value="${escapeHtml(JSON.stringify([profile.id, model]))}" ${selected ? 'selected' : ''}>${escapeHtml(label)}</option>`;
     }).join('');
-    const placeholder = !active?.model ? '<option value="" selected disabled>选择模型</option>' : '';
-    const manual = active ? '<option value="manual">手填模型 ID…</option>' : '';
+    const placeholder = !active?.model ? `<option value="" selected disabled>${t("选择模型", "Select model")}</option>` : '';
+    const manual = active ? `<option value="manual">${t("手填模型 ID…", "Enter model ID…")}</option>` : '';
     return placeholder + models + manual;
 }
 
 export function renderModelPicker(scope, { disabled = false } = {}) {
     return `<div data-model-picker="${scope}" style="display:flex;align-items:center;gap:4px;min-width:0;flex:1;">
-        <select class="qin-select" data-model-choice aria-label="选择模型" style="width:100%;min-width:0;" ${disabled ? 'disabled' : ''}>${listOptions(scope)}</select>
-        <button type="button" class="qin-btn-xs" data-model-refresh title="拉取模型列表" aria-label="拉取模型列表" ${disabled ? 'disabled' : ''}>${icon('refresh', 13)}</button>
+        <select class="qin-select" data-model-choice aria-label="${t("选择模型", "Select model")}" style="width:100%;min-width:0;" ${disabled ? 'disabled' : ''}>${listOptions(scope)}</select>
+        <button type="button" class="qin-btn-xs" data-model-refresh title="${t("拉取模型列表", "Fetch model list")}" aria-label="${t("拉取模型列表", "Fetch model list")}" ${disabled ? 'disabled' : ''}>${icon('refresh', 13)}</button>
     </div>`;
 }
 
@@ -98,7 +99,7 @@ export function bindModelPicker(root, scope, { onChange, onRender } = {}) {
     select.addEventListener('change', () => {
         if (select.value === 'manual') {
             const active = store.getLlmProfileFor(scope);
-            const name = active && prompt('输入模型 ID', active.model || '');
+            const name = active && prompt(t("输入模型 ID", "Enter model ID"), active.model || '');
             if (name?.trim()) store.setLlmSelection(scope, active.id, name);
         } else if (select.value) {
             store.setLlmSelection(scope, ...JSON.parse(select.value));
@@ -113,7 +114,7 @@ export function bindModelPicker(root, scope, { onChange, onRender } = {}) {
         const available = (store.config.llm?.profiles || []).filter(p => p.apiKey || (force && p.baseUrl && p.provider !== 'gemini'));
         const pending = available.map(p => fetchCatalog({ ...p }, workspaceId, force)).filter(Boolean);
         if (pending.length === 0) {
-            if (force) showToast('请在「连接」中填写模型 API 地址或 Key', 'warn');
+            if (force) showToast(t("请在「连接」中填写模型 API 地址或 Key", "Enter a model API URL or key in Connections"), 'warn');
             return;
         }
         button.setAttribute('aria-busy', 'true');
@@ -132,8 +133,8 @@ export function bindModelPicker(root, scope, { onChange, onRender } = {}) {
         }
         if (force) {
             const failures = result.filter(item => item.status === 'rejected').length;
-            if (failures) showToast(`${failures} 个接口未能拉取模型，请检查连接配置或手填模型 ID`, 'warn');
-            else showToast('模型列表已更新', 'success');
+            if (failures) showToast(t(`${failures} 个接口未能拉取模型，请检查连接配置或手填模型 ID`, t.format`${failures} endpoints failed to fetch models. Check the connection settings or enter a model ID manually.`), 'warn');
+            else showToast(t("模型列表已更新", "Model list updated"), 'success');
         }
     };
     button.addEventListener('click', () => refresh(true));

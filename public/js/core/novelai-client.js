@@ -16,18 +16,21 @@ export const NOVELAI_MODELS = Object.freeze([
     {
         id: 'nai-diffusion-5-full',
         label: 'NAI Diffusion V5 Full（最新旗舰 · 推荐 28~32 步）',
+        labelEn: 'NAI Diffusion V5 Full (latest flagship · 28–32 steps recommended)',
         version: 'v5',
         defaultSteps: 28,
     },
     {
         id: 'nai-diffusion-5-full-medium',
         label: 'NAI Diffusion V5 Full Medium（极速 · 约 14 步）',
+        labelEn: 'NAI Diffusion V5 Full Medium (fast · about 14 steps)',
         version: 'v5',
         defaultSteps: 14,
     },
     {
         id: 'nai-diffusion-5-curated',
         label: 'NAI Diffusion V5 Curated（V5 精选）',
+        labelEn: 'NAI Diffusion V5 Curated',
         version: 'v5',
         defaultSteps: 28,
     },
@@ -70,7 +73,7 @@ export const NOVELAI_MODELS = Object.freeze([
 ]);
 
 export const NOVELAI_SAMPLERS = Object.freeze([
-    { id: 'k_euler_ancestral', label: 'Euler Ancestral (k_euler_ancestral · 推荐)' },
+    { id: 'k_euler_ancestral', label: 'Euler Ancestral (k_euler_ancestral · 推荐)', labelEn: 'Euler Ancestral (k_euler_ancestral · recommended)' },
     { id: 'k_euler', label: 'Euler (k_euler)' },
     { id: 'k_dpmpp_2m', label: 'DPM++ 2M (k_dpmpp_2m)' },
     { id: 'k_dpmpp_sde', label: 'DPM++ SDE (k_dpmpp_sde)' },
@@ -80,17 +83,17 @@ export const NOVELAI_SAMPLERS = Object.freeze([
 ]);
 
 export const NOVELAI_NOISE_SCHEDULES = Object.freeze([
-    { id: 'karras', label: 'Karras（推荐）' },
+    { id: 'karras', label: 'Karras（推荐）', labelEn: 'Karras (recommended)' },
     { id: 'native', label: 'Native' },
     { id: 'exponential', label: 'Exponential' },
     { id: 'polyexponential', label: 'Polyexponential' },
 ]);
 
 export const NOVELAI_UC_PRESETS = Object.freeze([
-    { id: 0, label: '0 - Heavy（重度负面保护）' },
-    { id: 1, label: '1 - Light（轻度负面保护）' },
-    { id: 2, label: '2 - Human Focus（人像强化）' },
-    { id: 3, label: '3 - None（仅使用下方自定义负面词）' },
+    { id: 0, label: '0 - Heavy（重度负面保护）', labelEn: '0 - Heavy (strong negative protection)' },
+    { id: 1, label: '1 - Light（轻度负面保护）', labelEn: '1 - Light (light negative protection)' },
+    { id: 2, label: '2 - Human Focus（人像强化）', labelEn: '2 - Human Focus (portrait enhancement)' },
+    { id: 3, label: '3 - None（仅使用下方自定义负面词）', labelEn: '3 - None (custom negative prompt only)' },
 ]);
 
 export const DEFAULT_NOVELAI_NEGATIVE =
