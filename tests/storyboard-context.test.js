@@ -313,7 +313,7 @@ test('原生预设导入与保存保留 0、无限预算和自定义捕捉，Gem
     const raw = {
         format: 'qin-rp-preset', name: '镜头发送预设',
         mediaCapture: { mode: 'tag_pair', startTag: '<画面>', endTag: '</画面>', mediaStartTag: '<分镜>', mediaEndTag: '</分镜>', videoStartTag: '<镜头>', videoEndTag: '</镜头>', caseSensitive: true },
-        params: { max_history_image_prompts: 0, max_history_video_prompts: null, max_tokens: 4096 },
+        params: { temperature: 0, top_p: '0', max_history_image_prompts: 0, max_history_video_prompts: null, max_tokens: 4096 },
         entries: [
             entry('开场系统', 'top', '开场系统'),
             entry('第二楼前的系统条例', 'depth', '深度系统', { depth: 1 }),
@@ -360,6 +360,8 @@ test('原生预设导入与保存保留 0、无限预算和自定义捕捉，Gem
     assert.deepEqual(preset.mediaCapture, raw.mediaCapture);
     assert.equal(preset.params.max_history_image_prompts, 0);
     assert.equal(preset.params.max_history_video_prompts, null);
+    assert.equal(preset.params.temperature, 0);
+    assert.equal(preset.params.top_p, 0);
 
     const options = {
         preset, character: { name: '阿岸' }, tagConfig: preset.mediaCapture,
@@ -382,6 +384,7 @@ test('原生预设导入与保存保留 0、无限预算和自定义捕捉，Gem
     ]);
     const result = await post('/api/studio/llm/chat', {
         provider: 'gemini', baseUrl, apiKey: 'local-test-key', model: 'test', stream: false,
+        temperature: preset.params.temperature, top_p: preset.params.top_p,
         max_tokens: preview.maxOutputTokens, messages,
     });
     assert.equal(result.status, 200);
@@ -389,15 +392,17 @@ test('原生预设导入与保存保留 0、无限预算和自定义捕捉，Gem
     assert.deepEqual(requests, [{
         systemInstruction: { parts: [{ text: `开场系统\n\n${messages[1].content}\n\n深度系统` }] },
         contents: [{ role: 'user', parts: [{ text: '第一楼对白\n\n第二楼对白' }] }],
-        generationConfig: { temperature: 0.85, topP: 0.92, maxOutputTokens: 4096 },
+        generationConfig: { temperature: 0, topP: 0, maxOutputTokens: 4096 },
     }]);
     assert.equal(preview.sections.filter(({ section }) => section === 'system').map(({ content }) => content).join('\n\n'),
         requests[0].systemInstruction.parts[0].text);
     const fallbackResponse = await post('/api/studio/llm/chat', {
         provider: 'gemini', baseUrl, apiKey: 'local-test-key', model: 'test', stream: false,
+        temperature: null, top_p: '',
         messages: buildRpMessages({ ...options, chatMessages: [] }),
     });
     assert.equal(fallbackResponse.status, 200);
     await fallbackResponse.text();
     assert.deepEqual(requests[1].contents, [{ role: 'user', parts: [{ text: '请继续。' }] }]);
+    assert.deepEqual(requests[1].generationConfig, { temperature: 0.85, topP: 0.92, maxOutputTokens: 2048 });
 });

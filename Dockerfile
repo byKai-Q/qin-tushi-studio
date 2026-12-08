@@ -1,5 +1,8 @@
 FROM node:22-alpine
 
+# Tela 和 ComfyUI 隐私实例的密钥模式需要调用 ssh 客户端。
+RUN apk add --no-cache openssh-client
+
 WORKDIR /app
 
 # 先装依赖再拷贝源码，源码改动时可复用依赖层缓存

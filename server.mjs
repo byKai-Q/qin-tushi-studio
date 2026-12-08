@@ -465,7 +465,7 @@ export function createStudioServer(options = {}) {
             if (pathname === '/api/mcp') {
                 req.setTimeout(0);
                 res.setTimeout(0);
-                await handleMcp({ req, res, method, storage, ws: workspace, globals: agentGlobals, readJsonBody, sendJson });
+                await handleMcp({ req, res, method, storage, ws: workspace, globals: agentGlobals, appVersion: APP_VERSION, readJsonBody, sendJson });
                 return;
             }
 
@@ -551,7 +551,9 @@ export function createStudioServer(options = {}) {
                     });
                     res.end(text);
                 } catch (err) {
-                    sendJson(res, 502, { error: `上传参考图失败 (${parsedUrl.origin}): ${err?.message || err}` });
+                    sendJson(res, err?.statusCode || 502, {
+                        error: `上传参考图失败 (${parsedUrl.origin}): ${redactDiagnostic(err?.message || err)}`,
+                    });
                 }
                 return;
             }
@@ -1186,6 +1188,8 @@ export function createStudioServer(options = {}) {
                 if (!cleanKey) {
                     return sendJson(res, 400, { error: '未配置视觉导演 API Key，请前往「连接与引擎」填写，或关闭 AI 视觉审片使用本地直编译' });
                 }
+                let queryKey;
+                const redactVisionError = value => redactDiagnostic(value, [cleanKey, queryKey]);
                 const stripB64 = d => (String(d || '').includes(',') ? String(d).split(',', 2)[1] : String(d || ''));
                 const sysPrompt = [
                     'You are Qin, an expert AI visual director for MiniMax-H3-Image and MOSS-Image.',
@@ -1215,10 +1219,11 @@ export function createStudioServer(options = {}) {
                 };
 
                 try {
+                    queryKey = encodeURIComponent(cleanKey);
                     if (provider === 'gemini') {
                         const endpoint =
                             `${String(baseUrl || 'https://generativelanguage.googleapis.com').trim().replace(/\/+$/, '')}` +
-                            `/v1beta/models/${encodeURIComponent(model || 'gemini-2.5-flash')}:generateContent?key=${encodeURIComponent(cleanKey)}`;
+                            `/v1beta/models/${encodeURIComponent(model || 'gemini-2.5-flash')}:generateContent?key=${queryKey}`;
                         const parts = [{ text: `${sysPrompt}\n\n${promptText}` }];
                         if (overlayDataUrl) parts.push({ inlineData: { mimeType: 'image/jpeg', data: stripB64(overlayDataUrl) } });
                         if (baseDataUrl) parts.push({ inlineData: { mimeType: 'image/jpeg', data: stripB64(baseDataUrl) } });
@@ -1230,7 +1235,10 @@ export function createStudioServer(options = {}) {
                             headers: { 'Content-Type': 'application/json' },
                             body: JSON.stringify({ contents: [{ role: 'user', parts }], generationConfig: { responseMimeType: 'application/json' } }),
                         });
-                        if (!upstream.ok) return sendJson(res, upstream.status, { error: `Gemini 视觉调用失败 (${upstream.status}): ${await upstream.text()}` });
+                        if (!upstream.ok) {
+                            const detail = redactVisionError(await upstream.text());
+                            return sendJson(res, upstream.status, { error: `Gemini 视觉调用失败 (${upstream.status}): ${detail}` });
+                        }
                         const data = await upstream.json();
                         return sendJson(res, 200, { ok: true, result: extractJson(data?.candidates?.[0]?.content?.parts?.[0]?.text || '') });
                     }
@@ -1246,11 +1254,14 @@ export function createStudioServer(options = {}) {
                         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${cleanKey}` },
                         body: JSON.stringify({ model: model || 'gpt-4o', messages: [{ role: 'system', content: sysPrompt }, { role: 'user', content: contentBlocks }], temperature: 0.3 }),
                     });
-                    if (!upstream.ok) return sendJson(res, upstream.status, { error: `视觉模型 API 失败 (${upstream.status}): ${await upstream.text()}` });
+                    if (!upstream.ok) {
+                        const detail = redactVisionError(await upstream.text());
+                        return sendJson(res, upstream.status, { error: `视觉模型 API 失败 (${upstream.status}): ${detail}` });
+                    }
                     const data = await upstream.json();
                     return sendJson(res, 200, { ok: true, result: extractJson(data?.choices?.[0]?.message?.content || '') });
                 } catch (err) {
-                    return sendJson(res, 502, { error: `视觉导演异常：${err?.message || err}` });
+                    return sendJson(res, err?.statusCode || 502, { error: `视觉导演异常：${redactVisionError(err?.message || err)}` });
                 }
             }
 

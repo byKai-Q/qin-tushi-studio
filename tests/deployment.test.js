@@ -16,9 +16,9 @@ async function withTempData(fn) {
 
 const readSystem = dataDir => fs.readFile(path.join(dataDir, 'system.json'), 'utf8').then(JSON.parse);
 
-test('全新对外部署：未设置管理员密码时拒绝启动并提示环境变量', async () => {
+test('全新对外部署：引导密码为空时拒绝启动并提示环境变量', async () => {
     await withTempData(async dataDir => {
-        const server = createStudioServer({ dataDir, requireMultiAccount: true });
+        const server = createStudioServer({ dataDir, requireMultiAccount: true, bootstrapAdminPassword: '' });
         await assert.rejects(server.studioReady, /STUDIO_ADMIN_PASSWORD/);
     });
 });
@@ -30,7 +30,7 @@ test('全新对外部署：管理员密码少于 8 位时拒绝启动', async ()
     });
 });
 
-test('全新对外部署：用环境变量密码首次启动即启用多账号，之后重启无需再提供', async () => {
+test('全新对外部署：用引导密码首次启动即启用多账号，之后重启无需再提供', async () => {
     await withTempData(async dataDir => {
         const first = createStudioServer({ dataDir, requireMultiAccount: true, bootstrapAdminPassword: 'correct-horse' });
         await first.studioReady;
@@ -40,7 +40,7 @@ test('全新对外部署：用环境变量密码首次启动即启用多账号�
         assert.ok(admin?.passwordHash, '管理员应已设置密码哈希');
         assert.ok(!JSON.stringify(accounts).includes('correct-horse'), '明文密码不得落盘');
 
-        const second = createStudioServer({ dataDir, requireMultiAccount: true });
+        const second = createStudioServer({ dataDir, requireMultiAccount: true, bootstrapAdminPassword: '' });
         await second.studioReady;
     });
 });

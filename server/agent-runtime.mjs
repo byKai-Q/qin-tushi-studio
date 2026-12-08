@@ -736,13 +736,17 @@ async function buildSystemPrompt(ctx, userName = '导演') {
 /**
  * 运行一轮对话（用户消息 → 多步工具调用 → 最终回复），所有事件通过 emit 推送，消息实时落盘
  */
-export async function runAgentTurn(ctx, { profile, userMessage, maxSteps = 16, sendImages = true, showReasoning = false, userName }) {
+export async function runAgentTurn(ctx, {
+    profile, userMessage, maxSteps = 16, sendImages = true, showReasoning = false, userName,
+    persistSession = () => ctx.ws.saveSession(ctx.uid, ctx.session),
+}) {
     const now = () => Date.now();
     const pushMsg = async (msg, reasoning) => {
+        ctx.signal?.throwIfAborted();
         const m = { id: `m_${now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`, at: now(), ...msg };
         ctx.session.messages.push(m);
         ctx.emit({ type: 'message', message: publicMessage(m), ...(reasoning ? { reasoning } : {}) });
-        await ctx.ws.saveSession(ctx.uid, ctx.session);
+        await persistSession();
         return m;
     };
 

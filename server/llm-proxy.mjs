@@ -10,6 +10,7 @@
 import { fetchUpstream as fetch } from './outbound-policy.mjs';
 import { redactDiagnostic } from '../public/js/core/error-diagnostics.js';
 import { GEMINI_EMPTY_CONVERSATION, groupGeminiMessages } from '../public/js/core/llm-messages.js';
+import { normalizeSamplingValue } from '../public/js/core/llm-sampling.js';
 
 function writeSse(res, obj) {
     res.write(`data: ${JSON.stringify(obj)}\n\n`);
@@ -68,8 +69,8 @@ export async function streamLlmChat(req, res, payload) {
         apiKey = '',
         model = '',
         messages = [],
-        temperature = 0.85,
-        top_p = 0.92,
+        temperature: rawTemperature,
+        top_p: rawTopP,
         max_tokens = 2048,
         stream = true,
         showReasoning = false,
@@ -77,6 +78,8 @@ export async function streamLlmChat(req, res, payload) {
 
     const cleanKey = String(apiKey || '').trim();
     const cleanModel = String(model || '').trim();
+    const temperature = normalizeSamplingValue(rawTemperature, 0.85);
+    const topP = normalizeSamplingValue(rawTopP, 0.92);
     if (!cleanModel) {
         res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
         return res.end(JSON.stringify({ error: '请先在 LLM API 设置中选择或填写模型名称' }));
@@ -108,8 +111,8 @@ export async function streamLlmChat(req, res, payload) {
         const body = {
             contents,
             generationConfig: {
-                temperature: Number(temperature) || 0.85,
-                topP: Number(top_p) || 0.92,
+                temperature,
+                topP,
                 maxOutputTokens: Number(max_tokens) || 2048,
             },
         };
@@ -143,8 +146,8 @@ export async function streamLlmChat(req, res, payload) {
         body: JSON.stringify({
             model: cleanModel,
             messages: messages.map(m => ({ role: m.role || 'user', content: String(m.content || '') })),
-            temperature: Number(temperature) || 0.85,
-            top_p: Number(top_p) || 0.92,
+            temperature,
+            top_p: topP,
             max_tokens: Number(max_tokens) || 2048,
             stream: Boolean(stream),
         }),

@@ -14,7 +14,7 @@
   npm start
   ```
 - **方式三（Linux / macOS）**：`sh start.sh`，会检查 Node 版本并按需安装依赖。
-- **方式四（Docker）**：复制 `.env.example` 为 `.env`，填入 `STUDIO_ADMIN_PASSWORD=你的管理员密码（至少 8 位）`，然后运行 `docker compose up -d --build`，访问 http://127.0.0.1:3888。账号、素材和 API Key 保存在名为 `studio-data` 的数据卷中，重建容器不会丢失。容器内必须监听 0.0.0.0，所以服务强制启用多账号保护，首次启动由该环境变量初始化管理员密码。
+- **方式四（Docker）**。全新部署时，复制 `.env.example` 为 `.env`，填写 `STUDIO_ADMIN_PASSWORD`（至少 8 位），运行 `docker compose up -d --build`，然后访问 http://127.0.0.1:3888。容器内监听 `0.0.0.0` 时，服务要求启用多账号保护，首次启动会用该变量初始化管理员密码。确认能以管理员身份登录后，可从 `.env` 删除该变量并运行 `docker compose up -d` 以更新容器配置。保留 `studio-data` 数据卷即可在重建容器后继续使用已有账号、素材和 API Key。
 - 需要 Node.js 20.3 或更高版本。默认访问地址是 http://127.0.0.1:3888，仅监听本机。可通过 `PORT` 环境变量改端口，全部环境变量见 [.env.example](.env.example)。
 - **Tela 视频画布**。从工作室侧栏打开，工作室主机也可以直接访问独立入口。 [独立入口](http://127.0.0.1:8289/tela) · [配置说明](#tela-视频画布)
 - **开放局域网**。在本机开启多账号登录保护并设置管理员密码，再停止旧服务。在项目目录的 PowerShell 依次运行下面两行。启动后，同一局域网的设备可访问 `http://<电脑的局域网 IPv4>:3888`。全新部署（还没在本机开过多账号）可额外设置 `STUDIO_ADMIN_PASSWORD`，首次启动会自动启用多账号。

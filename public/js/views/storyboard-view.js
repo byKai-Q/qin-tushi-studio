@@ -13,6 +13,7 @@ import { MUPIXART_SD55_PROTOCOL } from '../core/cloud-presets.js';
 import { cloudReferenceSettings, mediaDimensionsLabel, mediaFileExtension, parseCloudMediaUrls } from '../core/cloud-media-inputs.js';
 import { requestTela, telaPrivacyEnabled } from '../core/tela-client.js';
 import { redactDiagnostic } from '../core/error-diagnostics.js';
+import { normalizeSamplingValue } from '../core/llm-sampling.js';
 import {
     buildRpMessages,
     buildStoryboardContextPreview,
@@ -2026,8 +2027,8 @@ function bindRpEvents(root, ctx, activePreset, activeChar) {
         }
     });
 
-    root.querySelector('#rp_p_temp')?.addEventListener('change', e => savePresetPatch(p => (p.params.temperature = Number(e.target.value) || 0.85)));
-    root.querySelector('#rp_p_topp')?.addEventListener('change', e => savePresetPatch(p => (p.params.top_p = Number(e.target.value) || 0.92)));
+    root.querySelector('#rp_p_temp')?.addEventListener('change', e => savePresetPatch(p => (p.params.temperature = normalizeSamplingValue(e.target.value, 0.85))));
+    root.querySelector('#rp_p_topp')?.addEventListener('change', e => savePresetPatch(p => (p.params.top_p = normalizeSamplingValue(e.target.value, 0.92))));
     root.querySelector('#rp_p_maxtok')?.addEventListener('change', e => savePresetPatch(p => (p.params.max_tokens = Math.max(128, Number(e.target.value) || 2048))));
     root.querySelector('#rp_p_hist')?.addEventListener('change', e => savePresetPatch(p => (p.params.max_history_messages = Math.max(2, Number(e.target.value) || 30))));
     root.querySelector('#rp_context_settings')?.addEventListener('toggle', e => {

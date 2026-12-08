@@ -17,8 +17,17 @@ import {
 } from './agent-runtime.mjs';
 import { getObjectInfo, getSystemStatus, listModels, normalizeComfyBase } from './comfy-bridge.mjs';
 import { normalizeOrigin } from './outbound-policy.mjs';
+import { agentSessionKey } from './workspace-store.mjs';
 
-const runningSessions = new Map(); // `${uid}:${sid}` -> ctx
+const workspaceRuns = new WeakMap();
+function runningSessionsFor(ws) {
+    let runs = workspaceRuns.get(ws);
+    if (!runs) {
+        runs = new Map();
+        workspaceRuns.set(ws, runs);
+    }
+    return runs;
+}
 
 function sseStart(res) {
     res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-cache, no-transform', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
@@ -40,24 +49,51 @@ function decodeDataUrl(dataUrl) {
 export function createAgentGlobals(dataDir, outbound) {
     const trustFile = path.join(dataDir, 'trusted-origins.json');
     const tokenFile = path.join(dataDir, 'mcp-tokens.json');
+    const writes = new Map();
+    const writeInOrder = (file, update) => {
+        const pending = (writes.get(file) ?? Promise.resolve()).then(update, update);
+        writes.set(file, pending);
+        return pending.finally(() => {
+            if (writes.get(file) === pending) writes.delete(file);
+        });
+    };
     const readJson = async (f, fb) => {
         try {
             return JSON.parse(await fs.readFile(f, 'utf8'));
-        } catch {
-            return fb;
+        } catch (error) {
+            if (error.code === 'ENOENT') return fb;
+            throw error;
         }
     };
     const writeJson = async (f, data) => {
         await fs.mkdir(path.dirname(f), { recursive: true });
-        const tmp = `${f}.${process.pid}.${Date.now()}.tmp`;
-        await fs.writeFile(tmp, JSON.stringify(data, null, 2), 'utf8');
-        await fs.rename(tmp, f);
+        const tmp = `${f}.${crypto.randomUUID()}.tmp`;
+        try {
+            await fs.writeFile(tmp, JSON.stringify(data, null, 2), { encoding: 'utf8', mode: 0o600 });
+            await fs.rename(tmp, f);
+        } catch (error) {
+            await fs.unlink(tmp).catch(() => {});
+            throw error;
+        }
     };
     const hash = t => crypto.createHash('sha256').update(String(t)).digest('hex');
+    let tokenSnapshot;
+    const readTokens = () => {
+        tokenSnapshot ??= readJson(tokenFile, {})
+            .then(map => {
+                if (!map || typeof map !== 'object' || Array.isArray(map)) throw new Error('MCP 令牌文件格式无效');
+                return map;
+            })
+            .catch(error => {
+                tokenSnapshot = undefined;
+                throw error;
+            });
+        return tokenSnapshot;
+    };
 
     return {
         async init() {
-            const list = await readJson(trustFile, []);
+            const list = await readJson(trustFile, []).catch(() => []);
             for (const o of Array.isArray(list) ? list : []) {
                 try {
                     outbound.allowed.add(normalizeOrigin(o));
@@ -67,40 +103,47 @@ export function createAgentGlobals(dataDir, outbound) {
             }
         },
         async listTrusted() {
-            const custom = await readJson(trustFile, []);
+            const custom = await readJson(trustFile, []).catch(() => []);
             return { builtin: [...outbound.defaultOrigins], custom: Array.isArray(custom) ? custom : [] };
         },
         async addTrusted(input) {
             const origin = normalizeOrigin(input);
-            const list = await readJson(trustFile, []);
-            const next = [...new Set([...(Array.isArray(list) ? list : []), origin])];
-            await writeJson(trustFile, next);
-            outbound.allowed.add(origin);
-            return origin;
+            return writeInOrder(trustFile, async () => {
+                const list = await readJson(trustFile, []);
+                const next = [...new Set([...(Array.isArray(list) ? list : []), origin])];
+                await writeJson(trustFile, next);
+                outbound.allowed.add(origin);
+                return origin;
+            });
         },
         async removeTrusted(input) {
             const origin = normalizeOrigin(input);
-            const list = (await readJson(trustFile, [])).filter(o => o !== origin);
-            await writeJson(trustFile, list);
-            if (!outbound.defaultOrigins.has(origin)) outbound.allowed.delete(origin);
-            return origin;
+            return writeInOrder(trustFile, async () => {
+                const list = (await readJson(trustFile, [])).filter(o => o !== origin);
+                await writeJson(trustFile, list);
+                if (!outbound.defaultOrigins.has(origin)) outbound.allowed.delete(origin);
+                return origin;
+            });
         },
         async issueMcpToken(uid) {
-            const map = await readJson(tokenFile, {});
-            for (const [h, v] of Object.entries(map)) if (v.uid === uid) delete map[h];
-            const token = `qin_mcp_${crypto.randomBytes(24).toString('hex')}`;
-            map[hash(token)] = { uid, createdAt: Date.now(), hint: token.slice(-6) };
-            await writeJson(tokenFile, map);
-            return token;
+            return writeInOrder(tokenFile, async () => {
+                const map = { ...await readTokens() };
+                for (const [h, v] of Object.entries(map)) if (v?.uid === uid) delete map[h];
+                const token = `qin_mcp_${crypto.randomBytes(24).toString('hex')}`;
+                map[hash(token)] = { uid, createdAt: Date.now(), hint: token.slice(-6) };
+                await writeJson(tokenFile, map);
+                tokenSnapshot = Promise.resolve(map);
+                return token;
+            });
         },
         async getMcpTokenInfo(uid) {
-            const map = await readJson(tokenFile, {});
-            const hit = Object.values(map).find(v => v.uid === uid);
+            const map = await readTokens().catch(() => ({}));
+            const hit = Object.values(map).find(v => v?.uid === uid);
             return hit ? { exists: true, hint: hit.hint, createdAt: hit.createdAt } : { exists: false };
         },
         async resolveMcpToken(token) {
             if (!token) return null;
-            const map = await readJson(tokenFile, {});
+            const map = await readTokens().catch(() => ({}));
             return map[hash(token)]?.uid || null;
         },
     };
@@ -314,77 +357,91 @@ export async function handleAgentRoutes(env) {
     const sessMatch = new RegExp(`^${A}/sessions/([^/]+)(?:/(.+))?$`).exec(pathname);
     if (sessMatch) {
         const sid = decodeURIComponent(sessMatch[1]);
+        if (!/^[a-zA-Z0-9_-]{1,80}$/.test(sid)) {
+            sendJson(res, 404, { error: '会话不存在' });
+            return true;
+        }
         const sub = sessMatch[2] || '';
-        const key = `${uid}:${sid}`;
+        const key = agentSessionKey(uid, sid);
+        const runningSessions = runningSessionsFor(ws);
+        const withSessionLock = fn => ws.withSessionLock(uid, sid, fn);
 
         if (!sub && method === 'GET') {
-            const s = runningSessions.get(key)?.session || (await ws.getSession(uid, sid));
+            const live = runningSessions.get(key);
+            const s = live?.session || (await ws.getSession(uid, sid));
             if (!s) sendJson(res, 404, { error: '会话不存在' });
-            else sendJson(res, 200, { ok: true, session: publicSession(s), running: runningSessions.has(key) });
+            else sendJson(res, 200, { ok: true, session: publicSession(s), running: Boolean(live) });
             return true;
         }
         if (!sub && method === 'PATCH') {
             const patch = await readJsonBody(req);
-            const live = runningSessions.get(key);
-            if (live) {
-                if (patch.graph) live.session.graph = patch.graph;
-                if (patch.layout) live.session.layout = patch.layout;
-                sendJson(res, 200, { ok: true, running: true });
+            return withSessionLock(async () => {
+                const live = runningSessions.get(key);
+                if (live) {
+                    if (patch.graph) live.session.graph = patch.graph;
+                    if (patch.layout) live.session.layout = patch.layout;
+                    sendJson(res, 200, { ok: true, running: true });
+                    return true;
+                }
+                const s = await ws.getSession(uid, sid);
+                if (!s) {
+                    sendJson(res, 404, { error: '会话不存在' });
+                    return true;
+                }
+                if (typeof patch.title === 'string') s.title = patch.title.slice(0, 120);
+                if (Array.isArray(patch.skillIds)) s.skillIds = patch.skillIds.map(String);
+                if (patch.graph && typeof patch.graph === 'object') s.graph = patch.graph;
+                if (patch.layout && typeof patch.layout === 'object') s.layout = patch.layout;
+                if (typeof patch.workflowId === 'string') s.workflowId = patch.workflowId;
+                if (typeof patch.comfyUrl === 'string') s.comfyUrl = patch.comfyUrl;
+                const saved = await ws.saveSession(uid, s);
+                sendJson(res, 200, { ok: true, session: publicSession(saved) });
                 return true;
-            }
-            const s = await ws.getSession(uid, sid);
-            if (!s) {
-                sendJson(res, 404, { error: '会话不存在' });
-                return true;
-            }
-            if (typeof patch.title === 'string') s.title = patch.title.slice(0, 120);
-            if (Array.isArray(patch.skillIds)) s.skillIds = patch.skillIds.map(String);
-            if (patch.graph && typeof patch.graph === 'object') s.graph = patch.graph;
-            if (patch.layout && typeof patch.layout === 'object') s.layout = patch.layout;
-            if (typeof patch.workflowId === 'string') s.workflowId = patch.workflowId;
-            if (typeof patch.comfyUrl === 'string') s.comfyUrl = patch.comfyUrl;
-            const saved = await ws.saveSession(uid, s);
-            sendJson(res, 200, { ok: true, session: publicSession(saved) });
-            return true;
+            });
         }
         if (!sub && method === 'DELETE') {
-            runningSessions.get(key)?.abort?.();
-            await ws.deleteSession(uid, sid);
-            sendJson(res, 200, { ok: true, deletedId: sid });
-            return true;
+            return withSessionLock(async () => {
+                const live = runningSessions.get(key);
+                runningSessions.delete(key);
+                live?.abort();
+                await ws.deleteSession(uid, sid);
+                sendJson(res, 200, { ok: true, deletedId: sid });
+                return true;
+            });
         }
 
         if (sub === 'attachments' && method === 'POST') {
             const body = await readJsonBody(req);
-            const s = await ws.getSession(uid, sid);
-            if (!s) {
-                sendJson(res, 404, { error: '会话不存在' });
-                return true;
-            }
-            let decoded = decodeDataUrl(body.dataUrl);
-            if (!decoded && body.galleryId) {
-                const item = (await storage.getGallery(uid)).find(x => x.id === body.galleryId);
-                if (item) {
-                    const buf = await fs.readFile(storage.resolveMediaFile(uid, item.filename));
-                    decoded = { buffer: buf, ext: String(item.format || 'png').replace('jpeg', 'jpg') };
+            return withSessionLock(async () => {
+                const live = runningSessions.get(key);
+                const session = live?.session || (await ws.getSession(uid, sid));
+                if (!session) {
+                    sendJson(res, 404, { error: '会话不存在' });
+                    return true;
                 }
-            }
-            if (!decoded) {
-                sendJson(res, 400, { error: '缺少图片 dataUrl' });
+                let decoded = decodeDataUrl(body.dataUrl);
+                if (!decoded && body.galleryId) {
+                    const item = (await storage.getGallery(uid)).find(x => x.id === body.galleryId);
+                    if (item) {
+                        const buf = await fs.readFile(storage.resolveMediaFile(uid, item.filename));
+                        decoded = { buffer: buf, ext: String(item.format || 'png').replace('jpeg', 'jpg') };
+                    }
+                }
+                if (!decoded) {
+                    sendJson(res, 400, { error: '缺少图片 dataUrl' });
+                    return true;
+                }
+                const att = await ws.saveAttachment(uid, sid, { buffer: decoded.buffer, ext: decoded.ext, kind: body.kind, label: body.label, forVision: body.forVision, width: body.width, height: body.height });
+                const vis = decodeDataUrl(body.visionDataUrl);
+                if (vis) {
+                    const visAtt = await ws.saveAttachment(uid, sid, { buffer: vis.buffer, ext: vis.ext, kind: 'vision', label: '' });
+                    att.visionFile = visAtt.file;
+                }
+                session.attachments = [...(session.attachments || []), att];
+                if (!live) await ws.saveSession(uid, session);
+                sendJson(res, 200, { ok: true, attachment: att });
                 return true;
-            }
-            const att = await ws.saveAttachment(uid, sid, { buffer: decoded.buffer, ext: decoded.ext, kind: body.kind, label: body.label, forVision: body.forVision, width: body.width, height: body.height });
-            const vis = decodeDataUrl(body.visionDataUrl);
-            if (vis) {
-                const visAtt = await ws.saveAttachment(uid, sid, { buffer: vis.buffer, ext: vis.ext, kind: 'vision', label: '' });
-                att.visionFile = visAtt.file;
-            }
-            const live = runningSessions.get(key);
-            const target = live?.session || (await ws.getSession(uid, sid));
-            target.attachments = [...(target.attachments || []), att];
-            if (!live) await ws.saveSession(uid, target);
-            sendJson(res, 200, { ok: true, attachment: att });
-            return true;
+            });
         }
         const attMatch = /^attachments\/([^/]+)$/.exec(sub);
         if (attMatch && method === 'GET') {
@@ -407,7 +464,7 @@ export async function handleAgentRoutes(env) {
 
         if (sub === 'stop' && method === 'POST') {
             const live = runningSessions.get(key);
-            live?.abort?.();
+            live?.abort();
             sendJson(res, 200, { ok: true, stopped: Boolean(live) });
             return true;
         }
@@ -415,34 +472,43 @@ export async function handleAgentRoutes(env) {
         if (sub === 'chat' && method === 'POST') {
             req.setTimeout(0);
             res.setTimeout(0);
-            if (runningSessions.has(key)) {
-                sendJson(res, 409, { error: '该会话正在执行中，请等待或先停止' });
-                return true;
-            }
             const body = await readJsonBody(req);
-            const session = await ws.getSession(uid, sid);
-            if (!session) {
-                sendJson(res, 404, { error: '会话不存在' });
-                return true;
-            }
-            const cfg = await getConfig();
-            const profile = resolveAgentLlmProfile(cfg, body.profileId, body.model, session.kind);
-            if (body.graph && typeof body.graph === 'object') session.graph = body.graph;
-            if (typeof body.comfyUrl === 'string' && body.comfyUrl) session.comfyUrl = body.comfyUrl;
-            const ac = new AbortController();
-            const send = sseStart(res);
-            const ctx = {
-                uid,
-                storage,
-                ws,
-                session,
-                comfyBase: normalizeComfyBase(session.comfyUrl || resolveAgentComfyUrl(cfg)),
-                emit: send,
-                signal: ac.signal,
-                pendingImages: [],
-                abort: () => ac.abort(),
-            };
-            runningSessions.set(key, ctx);
+            const turn = await withSessionLock(async () => {
+                if (runningSessions.has(key)) {
+                    sendJson(res, 409, { error: '该会话正在执行中，请等待或先停止' });
+                    return null;
+                }
+                const session = await ws.getSession(uid, sid);
+                if (!session) {
+                    sendJson(res, 404, { error: '会话不存在' });
+                    return null;
+                }
+                const cfg = await getConfig();
+                const profile = resolveAgentLlmProfile(cfg, body.profileId, body.model, session.kind);
+                if (body.graph && typeof body.graph === 'object') session.graph = body.graph;
+                if (typeof body.comfyUrl === 'string' && body.comfyUrl) session.comfyUrl = body.comfyUrl;
+                const ac = new AbortController();
+                const ctx = {
+                    uid,
+                    storage,
+                    ws,
+                    session,
+                    comfyBase: normalizeComfyBase(session.comfyUrl || resolveAgentComfyUrl(cfg)),
+                    emit: sseStart(res),
+                    signal: ac.signal,
+                    pendingImages: [],
+                    abort: () => ac.abort(),
+                };
+                runningSessions.set(key, ctx);
+                return { ctx, cfg, profile };
+            });
+            if (!turn) return true;
+
+            const { ctx, cfg, profile } = turn;
+            const send = ctx.emit;
+            const persistSession = () => withSessionLock(() => {
+                if (runningSessions.get(key) === ctx) return ws.saveSession(uid, ctx.session);
+            });
             const keepAlive = setInterval(() => {
                 if (!res.writableEnded) res.write(': ping\n\n');
             }, 15000);
@@ -459,17 +525,25 @@ export async function handleAgentRoutes(env) {
                     sendImages: cfg?.agent?.sendImages !== false,
                     showReasoning: body.showReasoning === true,
                     userName: cfg?.llm?.userName || user?.displayName || '导演',
+                    persistSession,
                 });
+                ctx.signal.throwIfAborted();
                 send({ type: 'done', ...result, session: publicSession(ctx.session) });
             } catch (err) {
-                const aborted = ac.signal.aborted;
+                const aborted = ctx.signal.aborted;
                 const msg = aborted ? '已停止' : String(err?.message || err);
                 ctx.session.messages.push({ id: `m_${Date.now().toString(36)}_err`, at: Date.now(), role: 'assistant', content: aborted ? '（已手动停止）' : `出错了：${msg}`, toolCalls: [], uiOnly: true, isError: !aborted });
                 send({ type: 'error', error: msg, aborted });
             } finally {
                 clearInterval(keepAlive);
-                runningSessions.delete(key);
-                await ws.saveSession(uid, ctx.session).catch(() => {});
+                await withSessionLock(async () => {
+                    if (runningSessions.get(key) !== ctx) return;
+                    try {
+                        await ws.saveSession(uid, ctx.session);
+                    } finally {
+                        runningSessions.delete(key);
+                    }
+                }).catch(() => {});
                 if (!res.writableEnded) res.end();
             }
             return true;
@@ -487,7 +561,7 @@ export async function handleAgentRoutes(env) {
 const MCP_SESSION_ID = 'sess_mcp_default';
 
 export async function handleMcp(env) {
-    const { req, res, method, storage, ws, globals, readJsonBody, sendJson } = env;
+    const { req, res, method, storage, ws, globals, appVersion, readJsonBody, sendJson } = env;
     if (method === 'GET' || method === 'DELETE') {
         res.writeHead(405, { Allow: 'POST' });
         res.end();
@@ -504,7 +578,7 @@ export async function handleMcp(env) {
     const batch = Array.isArray(body) ? body : [body];
     const out = [];
     for (const msg of batch) {
-        const r = await handleMcpMessage(msg, { uid, storage, ws });
+        const r = await handleMcpMessage(msg, { uid, storage, ws, appVersion });
         if (r) out.push(r);
     }
     if (!out.length) {
@@ -515,7 +589,7 @@ export async function handleMcp(env) {
     sendJson(res, 200, Array.isArray(body) ? out : out[0]);
 }
 
-async function handleMcpMessage(msg, { uid, storage, ws }) {
+async function handleMcpMessage(msg, { uid, storage, ws, appVersion }) {
     const id = msg?.id;
     const reply = result => ({ jsonrpc: '2.0', id, result });
     const fail = (code, message) => ({ jsonrpc: '2.0', id, error: { code, message } });
@@ -527,7 +601,7 @@ async function handleMcpMessage(msg, { uid, storage, ws }) {
             return reply({
                 protocolVersion: msg.params?.protocolVersion || '2025-06-18',
                 capabilities: { tools: { listChanged: false } },
-                serverInfo: { name: 'qin-tushi-studio', title: 'Qin图视工作室 ComfyUI 工具', version: '2.3.0' },
+                serverInfo: { name: 'qin-tushi-studio', title: 'Qin图视工作室 ComfyUI 工具', version: appVersion },
                 instructions:
                     '通过这些工具操作用户在 Qin图视工作室中配置的 ComfyUI（本地或云端）。workflow_* 工具编辑一个持久化的 MCP 会话工作流；workflow_run 会把成品保存到用户本地素材库。先用 comfy_search_nodes / comfy_node_info / comfy_list_models 查证，再修改。',
             });
@@ -535,22 +609,30 @@ async function handleMcpMessage(msg, { uid, storage, ws }) {
             return reply({});
         case 'tools/list':
             return reply({ tools: TOOL_DEFS.map(t => ({ name: t.name, description: t.description, inputSchema: t.parameters })) });
-        case 'tools/call': {
-            const name = msg.params?.name;
-            const args = msg.params?.arguments || {};
-            let session = await ws.getSession(uid, MCP_SESSION_ID);
-            if (!session) {
-                session = await ws.saveSession(uid, { id: MCP_SESSION_ID, kind: 'mcp', title: 'MCP 外部调用会话', skillIds: [], messages: [], graph: {}, attachments: [], uploadCache: {}, createdAt: Date.now() });
-            }
-            const cfg = (await storage.getConfig(uid)) || {};
-            const ctx = { uid, storage, ws, session, comfyBase: normalizeComfyBase(session.comfyUrl || resolveAgentComfyUrl(cfg)), emit: () => {}, signal: undefined, pendingImages: [] };
-            const r = await executeTool(ctx, name, args);
-            session.messages = [...(session.messages || []), { id: `m_${Date.now().toString(36)}`, at: Date.now(), role: 'tool', name, content: r.text.slice(0, 4000), ok: r.ok, args }].slice(-200);
-            await ws.saveSession(uid, session);
-            const content = [{ type: 'text', text: r.text }];
-            for (const img of ctx.pendingImages) content.push({ type: 'image', data: img.base64, mimeType: img.mime });
-            return reply({ content, isError: !r.ok });
-        }
+        case 'tools/call':
+            return ws.withSessionLock(uid, MCP_SESSION_ID, async () => {
+                if (runningSessionsFor(ws).has(agentSessionKey(uid, MCP_SESSION_ID))) {
+                    return fail(-32000, '该会话正在工作室中执行，请稍后再试');
+                }
+                const name = msg.params?.name;
+                const args = msg.params?.arguments || {};
+                const session = (await ws.getSession(uid, MCP_SESSION_ID)) || {
+                    id: MCP_SESSION_ID, kind: 'mcp', title: 'MCP 外部调用会话', skillIds: [],
+                    messages: [], graph: {}, attachments: [], uploadCache: {}, createdAt: Date.now(),
+                };
+                const cfg = (await storage.getConfig(uid)) || {};
+                const ctx = { uid, storage, ws, session, comfyBase: normalizeComfyBase(session.comfyUrl || resolveAgentComfyUrl(cfg)), emit: () => {}, signal: undefined, pendingImages: [] };
+                const r = await executeTool(ctx, name, args);
+                const now = Date.now();
+                session.messages = [...(session.messages || []), {
+                    id: `m_${now.toString(36)}_${crypto.randomBytes(3).toString('hex')}`, at: now,
+                    role: 'tool', name, content: r.text.slice(0, 4000), ok: r.ok, args,
+                }].slice(-200);
+                await ws.saveSession(uid, session);
+                const content = [{ type: 'text', text: r.text }];
+                for (const img of ctx.pendingImages) content.push({ type: 'image', data: img.base64, mimeType: img.mime });
+                return reply({ content, isError: !r.ok });
+            });
         default:
             return fail(-32601, `Method not found: ${msg.method}`);
     }

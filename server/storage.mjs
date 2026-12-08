@@ -19,6 +19,7 @@ import { DEFAULT_LOCAL_USER_ID } from './auth.mjs';
 import { redactDiagnostic } from '../public/js/core/error-diagnostics.js';
 import { normalizeDurationSource, normalizeGenerationDurationMs } from '../public/js/core/generation-timing.js';
 import { MAX_RP_ENTRY_DEPTH, normalizeHistoryPromptLimit } from '../public/js/core/rp-engine.js';
+import { normalizeSamplingValue } from '../public/js/core/llm-sampling.js';
 import { normalizeMediaCapture } from '../public/js/core/tag-parser.js';
 import { normalizeWorldBook } from '../public/js/core/world-info.js';
 import { hasLegacyCardHistory, legacyCardSlot, migrateMessageCardHistory, pickStoryboardVersion, hydrateStoryboardVersions } from './storyboard-media.mjs';
@@ -605,8 +606,8 @@ export function createStorageManager(baseDataDir) {
                     description: String(preset.description || '').trim(),
                     mediaCapture: normalizeMediaCapture(preset.mediaCapture),
                     params: {
-                        temperature: Number(preset.params?.temperature ?? 0.85),
-                        top_p: Number(preset.params?.top_p ?? 0.92),
+                        temperature: normalizeSamplingValue(preset.params?.temperature, 0.85),
+                        top_p: normalizeSamplingValue(preset.params?.top_p, 0.92),
                         max_tokens: Number(preset.params?.max_tokens ?? 2048),
                         max_history_messages: Number(preset.params?.max_history_messages ?? 30),
                         max_history_image_prompts: normalizeHistoryPromptLimit(preset.params?.max_history_image_prompts),

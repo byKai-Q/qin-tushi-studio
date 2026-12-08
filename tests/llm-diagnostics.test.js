@@ -72,7 +72,9 @@ test('分镜对话错误经 HTTP、SSE 传到客户端，保留部分正文与�
         return true;
     });
     reply = sse(text, '[DONE]');
-    assert.equal(await studioApi.streamLlmChat(payload), '部分正文');
+    assert.equal(await studioApi.streamLlmChat({ ...payload, temperature: '0', top_p: 0 }), '部分正文');
+    assert.equal(lastRequest.body.temperature, 0);
+    assert.equal(lastRequest.body.top_p, 0);
 
     for (const provider of ['openai_compat', 'gemini']) {
         for (const stream of [true, false]) {
@@ -98,4 +100,55 @@ test('分镜对话错误经 HTTP、SSE 传到客户端，保留部分正文与�
             }
         }
     }
+});
+
+test('上传与视觉编译返回策略拒绝状态，视觉错误保留诊断并隐藏凭据', async t => {
+    const upstream = 'https://vision.example.test';
+    const credential = 'fixture-credential/+';
+    const encodedCredential = encodeURIComponent(credential);
+    const dataDir = await mkdtemp(path.join(os.tmpdir(), 'qin-vision-errors-'));
+    const studio = createStudioServer({ dataDir, upstreamOrigins: [upstream] });
+    await new Promise(resolve => studio.listen(0, '127.0.0.1', resolve));
+    t.after(async () => {
+        studio.closeAllConnections();
+        await new Promise(resolve => studio.close(resolve));
+        await rm(dataDir, { recursive: true, force: true });
+    });
+    const origin = `http://127.0.0.1:${studio.address().port}`;
+    const post = (route, payload) => fetch(origin + route, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
+    });
+    const realFetch = globalThis.fetch;
+    t.mock.method(globalThis, 'fetch', (url, opts) => {
+        if (new URL(url).origin !== upstream) return realFetch(url, opts);
+        if (String(url).includes('invalid-json')) return new Response(credential);
+        return Response.json({ error: `请求受限 ${credential} ${encodedCredential}` }, { status: 429 });
+    });
+
+    const visualRoute = '/api/studio/director/vision-compile';
+    const denied = 'https://unregistered.example.test';
+    const upload = await post('/api/plugins/st-comfy-auto/upload-image', {
+        targetUrl: denied, base64: 'aW1hZ2U=', filename: 'example.png',
+    });
+    assert.equal(upload.status, 403);
+    assert.match((await upload.json()).error, /未授权的上游来源/);
+    const visual = await post(visualRoute, { baseUrl: denied, apiKey: credential });
+    assert.equal(visual.status, 403);
+    assert.match((await visual.json()).error, /未授权的上游来源/);
+
+    for (const provider of ['gemini', 'openai_compat']) {
+        const response = await post(visualRoute, { provider, baseUrl: upstream, apiKey: credential });
+        assert.equal(response.status, 429);
+        const { error } = await response.json();
+        assert.match(error, /请求受限/);
+        assert.ok(!error.includes(credential));
+        assert.ok(!error.includes(encodedCredential));
+    }
+    const malformed = await post(visualRoute, {
+        provider: 'gemini', model: 'invalid-json', baseUrl: upstream, apiKey: credential,
+    });
+    assert.equal(malformed.status, 502);
+    const { error } = await malformed.json();
+    assert.match(error, /视觉导演异常/);
+    assert.ok(!error.includes(credential));
 });

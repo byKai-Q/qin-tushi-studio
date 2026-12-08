@@ -5,6 +5,7 @@
 
 import { normalizeMediaCapture, parseMediaAndPromptTags } from './tag-parser.js';
 import { GEMINI_EMPTY_CONVERSATION, groupGeminiMessages } from './llm-messages.js';
+import { normalizeSamplingValue } from './llm-sampling.js';
 import { activateWorldInfo } from './world-info.js';
 
 /**
@@ -389,8 +390,8 @@ export function normalizeImportedPresetJson(raw, fallbackName = '导入预设') 
             description: String(raw.description || '').trim(),
             mediaCapture: normalizeMediaCapture(raw.mediaCapture),
             params: {
-                temperature: Number(raw.params?.temperature ?? 0.85),
-                top_p: Number(raw.params?.top_p ?? 0.92),
+                temperature: normalizeSamplingValue(raw.params?.temperature, 0.85),
+                top_p: normalizeSamplingValue(raw.params?.top_p, 0.92),
                 max_tokens: Number(raw.params?.max_tokens ?? 2048),
                 max_history_messages: Number(raw.params?.max_history_messages ?? 30),
                 max_history_image_prompts: normalizeHistoryPromptLimit(raw.params?.max_history_image_prompts),
@@ -440,8 +441,8 @@ export function normalizeImportedPresetJson(raw, fallbackName = '导入预设') 
             name: String(raw.name || fallbackName.replace(/\.json$/i, '')).trim(),
             description: '从 SillyTavern 预设 JSON 自动转换导入',
             params: {
-                temperature: Number(raw.temperature ?? 0.85),
-                top_p: Number(raw.top_p ?? 0.92),
+                temperature: normalizeSamplingValue(raw.temperature, 0.85),
+                top_p: normalizeSamplingValue(raw.top_p, 0.92),
                 max_tokens: Number(raw.openai_max_tokens ?? raw.max_tokens ?? 2048),
                 max_history_messages: 30,
                 stream: raw.stream_openai !== false,

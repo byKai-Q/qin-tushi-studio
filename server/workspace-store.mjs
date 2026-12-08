@@ -19,6 +19,12 @@ const MAX_RUNS = 400;
 const MAX_MEMORY = 300;
 const MAX_SESSION_MESSAGES = 600;
 
+export function agentSessionKey(uid, id) {
+    const caseInsensitive = process.platform === 'win32' || process.platform === 'darwin';
+    const idText = String(id);
+    return `${uid}:${caseInsensitive ? idText.toLowerCase() : idText}`;
+}
+
 function safeId(raw, prefix = 'id') {
     const clean = String(raw || '').trim().replace(/[^a-zA-Z0-9_-]/g, '');
     if (clean && clean.length <= 80) return clean;
@@ -97,7 +103,11 @@ export function createWorkspaceStore(storage) {
     const withLock = (key, fn) => {
         const prev = locks.get(key) || Promise.resolve();
         const next = prev.then(fn, fn);
-        locks.set(key, next.catch(() => {}));
+        const tail = next.catch(() => {});
+        locks.set(key, tail);
+        void tail.then(() => {
+            if (locks.get(key) === tail) locks.delete(key);
+        });
         return next;
     };
 
@@ -205,6 +215,9 @@ export function createWorkspaceStore(storage) {
         },
 
         // ---------------- Agent 会话 ----------------
+        withSessionLock(uid, id, fn) {
+            return withLock(`session-operation:${agentSessionKey(uid, id)}`, fn);
+        },
         async listSessions(uid, kind = '') {
             const list = await listJsonDir(dirs(uid).sessions);
             return list
@@ -241,7 +254,7 @@ export function createWorkspaceStore(storage) {
             return this.saveSession(uid, s);
         },
         async saveSession(uid, session) {
-            return withLock(`${uid}:sess:${session.id}`, async () => {
+            return withLock(`session-write:${agentSessionKey(uid, session.id)}`, async () => {
                 const d = dirs(uid);
                 const sid = safeId(session.id, 'sess');
                 const out = { ...session, id: sid, updatedAt: Date.now() };
@@ -263,8 +276,10 @@ export function createWorkspaceStore(storage) {
         async deleteSession(uid, id) {
             const d = dirs(uid);
             const sid = safeId(id);
-            await fs.unlink(assertInside(d.sessions, path.join(d.sessions, `${sid}.json`))).catch(() => {});
-            await fs.rm(assertInside(d.sessions, path.join(d.sessions, sid)), { recursive: true, force: true }).catch(() => {});
+            await fs.unlink(assertInside(d.sessions, path.join(d.sessions, `${sid}.json`))).catch(err => {
+                if (err.code !== 'ENOENT') throw err;
+            });
+            await fs.rm(assertInside(d.sessions, path.join(d.sessions, sid)), { recursive: true, force: true });
             return sid;
         },
         async saveAttachment(uid, sessionId, { buffer, ext = 'png', kind = 'ref', label = '', forVision = false, width = 0, height = 0 }) {

@@ -5,6 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
 import { createStudioServer } from '../server.mjs';
+import { createAgentGlobals } from '../server/agent-routes.mjs';
+import { createOutboundPolicy } from '../server/outbound-policy.mjs';
 import { validateGraph, issuesFromComfyError } from '../public/js/core/workflow-validate.js';
 import { applyGraphOps, autoLayout } from '../public/js/core/graph-ops.js';
 import { fillTemplate } from '../server/agent-runtime.mjs';
@@ -244,14 +246,54 @@ test('AI 伙伴端到端：工具调用修复报错 → 运行 → 成品落盘�
     const token = (await api('/api/studio/agent/mcp-token', { method: 'POST', body: '{}' })).data.token;
     const mcp = async (method, params) =>
         (await fetch(`${base}/api/mcp`, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) })).json();
-    assert.equal((await mcp('initialize', { protocolVersion: '2025-06-18' })).result.serverInfo.name, 'qin-tushi-studio');
+    const { name, version } = JSON.parse(await fs.readFile(new URL('../package.json', import.meta.url), 'utf8'));
+    const initialized = (await mcp('initialize', { protocolVersion: '2025-06-18' })).result.serverInfo;
+    assert.equal(initialized.name, name);
+    assert.equal(initialized.version, version);
     assert.ok((await mcp('tools/list')).result.tools.some(x => x.name === 'workflow_run'));
     const search = await mcp('tools/call', { name: 'comfy_search_nodes', arguments: { query: 'sampler' } });
     assert.match(search.result.content[0].text, /KSampler/);
+
+    const edits = await Promise.all(['1', '2', '3', '4'].map(id => mcp('tools/call', {
+        name: 'workflow_edit', arguments: { ops: [{ op: 'add_node', id, class_type: 'EmptyLatentImage' }] },
+    })));
+    for (const edit of edits) assert.equal(edit.result.isError, false, edit.result.content[0].text);
+    const { data: { session: mcpSession } } = await api('/api/studio/agent/sessions/sess_mcp_default');
+    assert.deepEqual(Object.keys(mcpSession.graph), ['1', '2', '3', '4']);
+    assert.equal(mcpSession.messages.filter(message => message.name === 'workflow_edit').length, edits.length);
 
     // 信任来源（本机免密模式视为管理员）
     const trust = await api('/api/studio/agent/trusted-origins', { method: 'POST', body: JSON.stringify({ origin: 'https://relay.example.test/v1/models' }) });
     assert.equal(trust.data.origin, 'https://relay.example.test');
     const trusted = (await api('/api/studio/agent/trusted-origins')).data;
     assert.ok(trusted.custom.includes('https://relay.example.test'));
+});
+
+test('全局配置并行更新保留每个来源和账号的令牌，重启后会读取已提交的版本', async t => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'qin-agent-globals-'));
+    t.after(() => fs.rm(dir, { recursive: true, force: true }));
+    const outbound = createOutboundPolicy([]);
+    const globals = createAgentGlobals(dir, outbound);
+    await globals.init();
+
+    const original = await globals.issueMcpToken('alpha');
+    const origins = ['https://first.example.test', 'https://second.example.test', 'https://third.example.test'];
+    const [alpha, beta] = await Promise.all([
+        globals.issueMcpToken('alpha'), globals.issueMcpToken('beta'),
+        ...origins.map(origin => globals.addTrusted(origin)),
+        globals.removeTrusted(origins[0]),
+    ]);
+    assert.equal(await globals.resolveMcpToken(original), null);
+    assert.equal(await globals.resolveMcpToken(alpha), 'alpha');
+    assert.equal(await globals.resolveMcpToken(beta), 'beta');
+    assert.deepEqual((await globals.listTrusted()).custom, origins.slice(1));
+    assert.deepEqual(origins.map(origin => outbound.allowed.has(origin)), [false, true, true]);
+
+    const restartedOutbound = createOutboundPolicy([]);
+    const restarted = createAgentGlobals(dir, restartedOutbound);
+    await restarted.init();
+    assert.equal(await restarted.resolveMcpToken(original), null);
+    assert.equal(await restarted.resolveMcpToken(alpha), 'alpha');
+    assert.equal(await restarted.resolveMcpToken(beta), 'beta');
+    assert.deepEqual(origins.map(origin => restartedOutbound.allowed.has(origin)), [false, true, true]);
 });
