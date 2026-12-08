@@ -78,7 +78,8 @@ test('隐私成片仅在账号内存中保留，支持范围读取、FIFO 淘汰
     assert.deepEqual(Buffer.from(await read.arrayBuffer()), assetBytes.subarray(0, 4));
     const render = async (assetId = asset.id, options = {}) => {
         const { job } = await json('/jobs', 'POST', { prompt: 'synthetic private prompt', firstFrame: assetId, mode: 'fl2va', ...options });
-        for (let count = 0; count < 100; count++) {
+        // 按时间等而不是按次数，快机器上次数会先数完（见 tela-serve-api 的 finish）
+        for (const deadline = Date.now() + 15_000; Date.now() < deadline;) {
             const status = (await json(`/jobs/${job.id}`, 'GET')).job;
             if (status.status === 'completed') return status;
             if (status.status === 'failed') assert.fail(status.error);

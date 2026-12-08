@@ -133,11 +133,14 @@ async function makeWorkspace(t, serveUrl, { cli, refmods = [] } = {}) {
         assert.ok(result.ok, `${route}: ${JSON.stringify(data)}`);
         return data;
     };
-    const finish = async id => {
-        for (let count = 0; count < 200; count++) {
+    // 按时间等，不按次数：服务端每秒轮询一次，四步进度要 3 秒多。按 200 次算的话，
+    // Windows 本机回环慢，凑巧够用；Linux 上一次请求只要 1ms，2 秒多就数完了，任务还没结束
+    const finish = async (id, ms = 15_000) => {
+        const deadline = Date.now() + ms;
+        while (Date.now() < deadline) {
             const { job } = await call(`/jobs/${id}`);
             if (job.status === 'completed' || job.status === 'failed') return job;
-            await new Promise(resolve => setTimeout(resolve, 10));
+            await new Promise(resolve => setTimeout(resolve, 20));
         }
         assert.fail('任务未结束');
     };
