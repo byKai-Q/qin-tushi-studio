@@ -21,6 +21,7 @@ import { createAuthManager, isLoopbackAddress, DEFAULT_LOCAL_USER_ID } from './s
 import { createHostAccess, isLoopbackHost } from './server/host-access.mjs';
 import { createStorageManager } from './server/storage.mjs';
 import { fetchLlmModels, streamLlmChat } from './server/llm-proxy.mjs';
+import { createLlmSessionKey, decodeAnthropicMessage, fetchAnthropicMessages, fetchGeminiContent, fetchOpenAiChat, normalizeLlmUsage, readOpenAiChat } from './server/llm-protocol.mjs';
 import { redactDiagnostic } from './public/js/core/error-diagnostics.js';
 import { normalizeDurationSource, normalizeGenerationDurationMs } from './public/js/core/generation-timing.js';
 import { generateCloudImage, generateCloudVideo } from './server/cloud-media-proxy.mjs';
@@ -888,7 +889,7 @@ export function createStudioServer(options = {}) {
             const mediaHistoryMatch = /^\/api\/studio\/rp\/characters\/([^/]+)\/chats\/([^/]+)\/media-history$/.exec(pathname);
             if (mediaHistoryMatch && method === 'POST') {
                 const patch = await readJsonBody(req) || {};
-                const { messageId, cardKey, kind, itemId, sourceItemId, prompts, editedAt } = patch;
+                const { messageId, cardKey, kind, itemId, sourceItemId, lastFrameItemId, lastFrameCardKey, prompts, editedAt } = patch;
                 const suffix = typeof messageId === 'string' && typeof cardKey === 'string' && cardKey.startsWith(`${messageId}:`)
                     ? cardKey.slice(messageId.length + 1) : '';
                 if (!messageId || !/^(0|[1-9]\d*):(0|[1-9]\d*)$/.test(suffix) || !['image', 'video', 'prompts', 'select-image', 'select-video'].includes(kind)) {
@@ -902,8 +903,16 @@ export function createStudioServer(options = {}) {
                 } else if (typeof itemId !== 'string' || !itemId || (kind === 'video' && typeof sourceItemId !== 'string')) {
                     return sendJson(res, 400, { error: '缺少分镜素材标识或首帧字段' });
                 }
+                if (lastFrameItemId != null || lastFrameCardKey != null) {
+                    const framePrefix = `${messageId}:${suffix.split(':')[0]}:`;
+                    if (kind !== 'video' || typeof lastFrameItemId !== 'string' || !lastFrameItemId ||
+                        typeof lastFrameCardKey !== 'string' || !lastFrameCardKey.startsWith(framePrefix) ||
+                        !/^(0|[1-9]\d*)$/.test(lastFrameCardKey.slice(framePrefix.length)) || lastFrameCardKey === cardKey) {
+                        return sendJson(res, 400, { error: '尾帧必须来自同一分镜候选中的另一张图卡' });
+                    }
+                }
                 const result = await storage.patchChatMediaHistory(uid, mediaHistoryMatch[1], mediaHistoryMatch[2], patch);
-                if (!result) return sendJson(res, 404, { error: '找不到原分镜候选、图库作品或对应首帧' });
+                if (!result) return sendJson(res, 404, { error: '找不到原分镜候选、图库作品或对应首尾帧' });
                 return sendJson(res, 200, { ok: true, ...result });
             }
 
@@ -1002,7 +1011,7 @@ export function createStudioServer(options = {}) {
             if (pathname === '/api/studio/llm/chat' && method === 'POST') {
                 const body = await readJsonBody(req);
                 try {
-                    await streamLlmChat(req, res, body);
+                    await streamLlmChat(req, res, body, { accountId: uid });
                 } catch (err) {
                     if (res.destroyed) return;
                     const timedOut = err?.name === 'TimeoutError';
@@ -1192,18 +1201,22 @@ export function createStudioServer(options = {}) {
                     spatialAnchors = [],
                     historyLines = [],
                     canvasSize = '',
+                    sessionId = '',
+                    promptCacheKey,
+                    openAiApiMode,
+                    streamUsage,
+                    anthropicCacheTtl,
+                    anthropicSessionHeader,
                 } = body || {};
 
                 const cleanKey = String(apiKey || '').trim();
-                if (!cleanKey) {
+                if (!cleanKey && (provider !== 'openai_compat' || !String(baseUrl || '').trim())) {
                     return sendJson(res, 400, { error: '未配置视觉导演 API Key，请前往「连接与引擎」填写，或关闭 AI 视觉审片使用本地直编译' });
                 }
-                let queryKey;
-                const redactVisionError = value => redactDiagnostic(value, [cleanKey, queryKey]);
-                const stripB64 = d => (String(d || '').includes(',') ? String(d).split(',', 2)[1] : String(d || ''));
+                const redactVisionError = value => redactDiagnostic(value, [cleanKey, encodeURIComponent(cleanKey)]);
                 const sysPrompt = [
                     'You are Qin, an expert AI visual director for MiniMax-H3-Image and MOSS-Image.',
-                    'Image 1 = Annotated Overlay, Image 2 = Clean Base (<Picture 1>), Image 3..N = References (<Picture 2..N>).',
+                    'Use the label before each image. <Picture 1> is the clean base and <Picture 2..N> are references. The annotated overlay is a spatial guide only and has no <Picture N> identifier.',
                     'Always reply strictly with JSON:',
                     '{"directorReply": string, "shouldRunEdit": boolean, "compiledPrompt": string, "mossRefinePrompt": string}',
                 ].join('\n');
@@ -1228,48 +1241,76 @@ export function createStudioServer(options = {}) {
                     };
                 };
 
+                const stableBlocks = [];
+                if (baseDataUrl) stableBlocks.push({ text: '<Picture 1> — Clean base image' }, { image: baseDataUrl });
+                for (const [index, source] of (Array.isArray(refDataUrls) ? refDataUrls : []).entries()) {
+                    if (source) stableBlocks.push({ text: `<Picture ${index + 2}> — Reference image` }, { image: source });
+                }
+                const blocks = [...stableBlocks];
+                if (overlayDataUrl) blocks.push({ text: 'Annotated overlay — Map the current numbered regions' }, { image: overlayDataUrl });
+                blocks.push({ text: promptText });
+                const readInlineImage = source => {
+                    const inline = /^data:(image\/[\w.+-]+);base64,([\s\S]+)$/i.exec(String(source));
+                    if (inline) return { mimeType: inline[1].toLowerCase().replace(/^image\/jpg$/, 'image/jpeg'), data: inline[2] };
+                    if (/^[\w+/=\r\n]+$/.test(String(source))) return { mimeType: 'image/jpeg', data: String(source) };
+                    throw Object.assign(new Error('视觉导演需要 Base64 图片数据'), { statusCode: 400 });
+                };
+                const profile = { baseUrl, apiKey: cleanKey, model, promptCacheKey, openAiApiMode, streamUsage, anthropicCacheTtl, anthropicSessionHeader };
+                const sessionKey = createLlmSessionKey('director-vision', uid, sessionId);
+                let upstream;
+                let protocolLabel = '视觉模型 API';
                 try {
-                    queryKey = encodeURIComponent(cleanKey);
                     if (provider === 'gemini') {
-                        const endpoint =
-                            `${String(baseUrl || 'https://generativelanguage.googleapis.com').trim().replace(/\/+$/, '')}` +
-                            `/v1beta/models/${encodeURIComponent(model || 'gemini-2.5-flash')}:generateContent?key=${queryKey}`;
-                        const parts = [{ text: `${sysPrompt}\n\n${promptText}` }];
-                        if (overlayDataUrl) parts.push({ inlineData: { mimeType: 'image/jpeg', data: stripB64(overlayDataUrl) } });
-                        if (baseDataUrl) parts.push({ inlineData: { mimeType: 'image/jpeg', data: stripB64(baseDataUrl) } });
-                        for (const r of refDataUrls || []) {
-                            if (r) parts.push({ inlineData: { mimeType: 'image/jpeg', data: stripB64(r) } });
-                        }
-                        const upstream = await fetch(endpoint, {
-                            method: 'POST',
-                            headers: { 'Content-Type': 'application/json' },
-                            body: JSON.stringify({ contents: [{ role: 'user', parts }], generationConfig: { responseMimeType: 'application/json' } }),
+                        protocolLabel = 'Gemini 视觉调用';
+                        const parts = blocks.map(block => block.image ? { inlineData: readInlineImage(block.image) } : block);
+                        upstream = await fetchGeminiContent({ ...profile, model: model || 'gemini-2.5-flash' }, {
+                            systemInstruction: { parts: [{ text: sysPrompt }] },
+                            contents: [{ role: 'user', parts }],
+                            generationConfig: { responseMimeType: 'application/json' },
                         });
-                        if (!upstream.ok) {
-                            const detail = redactVisionError(await upstream.text());
-                            return sendJson(res, upstream.status, { error: `Gemini 视觉调用失败 (${upstream.status}): ${detail}` });
-                        }
-                        const data = await upstream.json();
-                        return sendJson(res, 200, { ok: true, result: extractJson(data?.candidates?.[0]?.content?.parts?.[0]?.text || '') });
+                    } else if (provider === 'anthropic') {
+                        protocolLabel = 'Anthropic 视觉调用';
+                        if (!String(model || '').trim()) return sendJson(res, 400, { error: '请先填写支持图片输入的 Anthropic 模型 ID' });
+                        const content = blocks.map(block => {
+                            if (!block.image) return { type: 'text', text: block.text };
+                            const { mimeType, data } = readInlineImage(block.image);
+                            return { type: 'image', source: { type: 'base64', media_type: mimeType, data } };
+                        });
+                        upstream = await fetchAnthropicMessages(profile, {
+                            model: String(model).trim(),
+                            system: [{ type: 'text', text: sysPrompt }],
+                            messages: [{ role: 'user', content }],
+                            max_tokens: 4096,
+                        }, { sessionKey, stableHistoryBlockCount: stableBlocks.length });
+                    } else {
+                        const content = blocks.map(block => block.image
+                            ? { type: 'image_url', image_url: { url: block.image } }
+                            : { type: 'text', text: block.text });
+                        const messages = [{ role: 'system', content: sysPrompt }];
+                        if (stableBlocks.length) messages.push({ role: 'user', content: content.slice(0, stableBlocks.length) });
+                        messages.push({ role: 'user', content: content.slice(stableBlocks.length) });
+                        upstream = await fetchOpenAiChat(profile, {
+                            model: String(model || '').trim() || 'gpt-4o',
+                            messages,
+                            stream: true,
+                        }, { sessionKey, stableUserMessageIndex: stableBlocks.length ? 1 : undefined, allowNonStreamingFallback: true });
                     }
-                    const endpoint = `${String(baseUrl || 'https://api.openai.com/v1').trim().replace(/\/+$/, '')}/chat/completions`;
-                    const contentBlocks = [{ type: 'text', text: promptText }];
-                    if (overlayDataUrl) contentBlocks.push({ type: 'image_url', image_url: { url: overlayDataUrl } });
-                    if (baseDataUrl) contentBlocks.push({ type: 'image_url', image_url: { url: baseDataUrl } });
-                    for (const r of refDataUrls || []) {
-                        if (r) contentBlocks.push({ type: 'image_url', image_url: { url: r } });
-                    }
-                    const upstream = await fetch(endpoint, {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${cleanKey}` },
-                        body: JSON.stringify({ model: model || 'gpt-4o', messages: [{ role: 'system', content: sysPrompt }, { role: 'user', content: contentBlocks }], temperature: 0.3 }),
-                    });
                     if (!upstream.ok) {
                         const detail = redactVisionError(await upstream.text());
-                        return sendJson(res, upstream.status, { error: `视觉模型 API 失败 (${upstream.status}): ${detail}` });
+                        return sendJson(res, upstream.status, { error: `${protocolLabel}失败 (${upstream.status}): ${detail}` });
                     }
-                    const data = await upstream.json();
-                    return sendJson(res, 200, { ok: true, result: extractJson(data?.choices?.[0]?.message?.content || '') });
+                    const data = provider === 'gemini' || provider === 'anthropic' ? await upstream.json() : await readOpenAiChat(upstream);
+                    let reply;
+                    if (provider === 'gemini') {
+                        reply = data?.candidates?.[0]?.content?.parts?.filter(part => !part.thought).map(part => part.text || '').join('');
+                    } else if (provider === 'anthropic') {
+                        reply = decodeAnthropicMessage(data).content;
+                    } else {
+                        reply = data?.choices?.[0]?.message?.content;
+                        if (Array.isArray(reply)) reply = reply.map(part => part.text || '').join('');
+                    }
+                    const usage = normalizeLlmUsage(provider, provider === 'gemini' ? data.usageMetadata : data.usage);
+                    return sendJson(res, 200, { ok: true, result: extractJson(reply || ''), usage });
                 } catch (err) {
                     return sendJson(res, err?.statusCode || 502, { error: `视觉导演异常：${redactVisionError(err?.message || err)}` });
                 }

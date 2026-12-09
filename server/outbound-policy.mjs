@@ -12,7 +12,7 @@ const MiB = 1024 * 1024;
 const defaultOrigins = [
     'http://127.0.0.1:8188', 'http://localhost:8188', 'http://[::1]:8188',
     'http://127.0.0.1:8189', 'http://127.0.0.1:8288',
-    'https://api.openai.com', 'https://api.deepseek.com',
+    'https://api.openai.com', 'https://api.deepseek.com', 'https://api.anthropic.com',
     'https://generativelanguage.googleapis.com',
     'https://image.novelai.net', 'https://api.novelai.net',
     'https://api.minimaxi.com', 'https://ark.cn-beijing.volces.com', 'https://mupixart.com',
@@ -135,10 +135,12 @@ export async function fetchUpstream(input, options = {}, { timeoutMs = 120_000, 
                 : await fetchPublicProfile(url, options, signal);
         } catch (err) {
             if (signal?.aborted) throw signal.reason;
-            if (!authorized) throw new Error(`无法连接已保存的云端档案 ${url.origin}：${err.message}`, { cause: err });
+            if (!authorized) {
+                throw Object.assign(new Error(`无法连接已保存的云端档案 ${url.origin}：${err.message}`, { cause: err }), { code: 'UPSTREAM_CONNECT_FAILED' });
+            }
             const code = err?.cause?.code || err?.cause?.errors?.[0]?.code || err?.code;
             const reason = typeof code === 'string' && /^[A-Z0-9_]+$/.test(code) ? `（${code}）` : '';
-            throw new Error(`无法连接已授权的上游 ${url.origin}${reason}`, { cause: err });
+            throw Object.assign(new Error(`无法连接已授权的上游 ${url.origin}${reason}`, { cause: err }), { code: 'UPSTREAM_CONNECT_FAILED' });
         }
         if (![301, 302, 303, 307, 308].includes(response.status)) break;
         const location = response.headers.get('location');

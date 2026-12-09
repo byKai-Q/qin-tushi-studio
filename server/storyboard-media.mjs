@@ -12,7 +12,8 @@ export function hasLegacyCardHistory(message) {
 }
 
 const versionFields = ['id', 'filename', 'url', 'width', 'height', 'format', 'appliedSizing', 'createdAt',
-    'durationMs', 'durationSource', 'comfyPromptId', 'frameCount', 'fps', 'engine', 'sourceItemId', 'sourceImageUrl', 'thumbnailUrl', 'posterUrl'];
+    'durationMs', 'durationSource', 'comfyPromptId', 'frameCount', 'fps', 'engine', 'sourceItemId', 'sourceImageUrl',
+    'lastFrameItemId', 'lastFrameCardKey', 'thumbnailUrl', 'posterUrl'];
 
 export function pickStoryboardVersion(asset) {
     return Object.fromEntries(versionFields.filter(field => asset[field] !== undefined).map(field => [field, asset[field]]));
@@ -97,7 +98,7 @@ export function migrateMessageCardHistory(msg, gallery, config = {}) {
             const asset = gallery.get(item.id) || item;
             let possible = possibleSwipes(msg, swipes.length, asset.createdAt);
             const matched = cards.flatMap((list, i) => {
-                const text = list[slot]?.[isVideo ? 'videoPrompt' : 'prompt'];
+                const text = list.find(card => card.index === slot)?.[isVideo ? 'videoPrompt' : 'prompt'];
                 if (!text) return [];
                 const options = isVideo ? config.video || {} : config;
                 const composed = composePositivePrompt(text, options.positivePrefix, options.positiveSuffix);

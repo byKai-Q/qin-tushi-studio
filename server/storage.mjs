@@ -18,9 +18,9 @@ import { DEFAULT_LOCAL_USER_ID } from './auth.mjs';
 import { atomicWriteFile, atomicWriteJson, mkdirPrivate, restrictExistingPermissions } from './private-files.mjs';
 import { redactDiagnostic } from '../public/js/core/error-diagnostics.js';
 import { normalizeDurationSource, normalizeGenerationDurationMs } from '../public/js/core/generation-timing.js';
-import { MAX_RP_ENTRY_DEPTH, normalizeHistoryPromptLimit } from '../public/js/core/rp-engine.js';
+import { MAX_RP_ENTRY_DEPTH, normalizeHistoryPromptLimit, normalizeRpHistoryWindow } from '../public/js/core/rp-engine.js';
 import { normalizeSamplingValue } from '../public/js/core/llm-sampling.js';
-import { normalizeMediaCapture } from '../public/js/core/tag-parser.js';
+import { normalizeMediaCapture, parseMediaAndPromptTags } from '../public/js/core/tag-parser.js';
 import { normalizeWorldBook } from '../public/js/core/world-info.js';
 import { hasLegacyCardHistory, legacyCardSlot, migrateMessageCardHistory, pickStoryboardVersion, hydrateStoryboardVersions } from './storyboard-media.mjs';
 
@@ -32,6 +32,28 @@ function safeId(raw, prefix = 'id') {
         .replace(/[^a-zA-Z0-9_-]/g, '');
     if (clean && clean.length <= 80) return clean;
     return `${prefix}_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+}
+
+function mergeChatHistoryWindow(currentValue, incomingValue, messages) {
+    const current = normalizeRpHistoryWindow(currentValue);
+    const incoming = normalizeRpHistoryWindow(incomingValue);
+    let result = incoming || current;
+    if (!result) return null;
+
+    const floorById = new Map();
+    for (const [index, message] of messages.entries()) {
+        if (message?.id) floorById.set(message.id, index + 1);
+    }
+    const currentStart = floorById.get(current?.start.id);
+    const incomingStart = floorById.get(incoming?.start.id);
+    if (currentStart && incomingStart) {
+        if (currentStart > incomingStart) result = current;
+        if (currentStart === incomingStart && floorById.get(current.mediaThrough.id) > floorById.get(incoming.mediaThrough.id)) {
+            result = { ...incoming, mediaThrough: current.mediaThrough };
+        }
+    }
+    const rebase = boundary => ({ ...boundary, floor: floorById.get(boundary.id) ?? boundary.floor });
+    return { start: rebase(result.start), mediaThrough: rebase(result.mediaThrough) };
 }
 
 const WORLD_BOOK_ID = /^[A-Za-z0-9_-]{1,80}$/;
@@ -60,20 +82,35 @@ async function readJsonSafe(filePath, fallback) {
     }
 }
 
+const CINEMA_RP_PRESET_ID = 'preset_cinema_media_rp';
+const ANIME_RP_PRESET_ID = 'preset_anime_image_rp';
+
+function presetCachePreference(id, preference) {
+    if (typeof preference === 'boolean') return preference;
+    if (id === CINEMA_RP_PRESET_ID || id === ANIME_RP_PRESET_ID) return true;
+    return undefined;
+}
+
+const LEGACY_CINEMA_OUTPUT_RULE =
+    '在每轮回复的剧情段落之后，附带 1 个精准的画面与动态分镜标签，严格遵循如下格式（标签内使用高质量英文提示词）：\n{{media_start}}\n{{image_start}}\n(主体外貌与服装细节), (动作神态), (构图景别与镜头视角), (光影氛围与环境背景), highly detailed, cinematic lighting\n{{image_end}}\n{{video_start}}\n(镜头运镜方式，如 slow dolly in / gentle pan), (人物细微动作、发丝衣摆与环境动态), smooth motion\n{{video_end}}\n{{media_end}}\n注意：正文保持优美中文叙事，仅在标签内输出英文视觉提示词；严禁破坏标签闭合结构。';
+const CINEMA_OUTPUT_RULE = LEGACY_CINEMA_OUTPUT_RULE +
+    '\n默认可只给首帧和一段视频。需要首尾帧时，在同一个媒体块中紧接视频标签追加完整的尾帧画面提示词（{{image_start}}…{{image_end}}），视频词描述首帧到尾帧如何过渡。需要连续多段时，直接在这张尾帧后追加下一段视频及其尾帧，按「图 → 视频 → 图 → 视频 → 图」继续，复用中间画面作为下一段首帧。最后再闭合外层媒体标签。';
+
 export function createBuiltinPresets() {
     const now = Date.now();
     return [
         {
-            id: 'preset_cinema_media_rp',
+            id: CINEMA_RP_PRESET_ID,
             format: 'qin-rp-preset',
             version: 1,
             name: '电影感 RP 分镜预设（图文+视频复合）',
-            description: '教导 AI 进行高质量沉浸式角色扮演，并在每次回复合适节点输出 <media><image>...</image>[video]...[/video]</media> 供一键出图与接力图生视频。',
+            description: '沉浸式角色扮演与电影感分镜，支持首帧视频、首尾帧视频和连续多段分镜。',
             params: {
                 temperature: 0.85,
                 top_p: 0.92,
                 max_tokens: 2048,
                 max_history_messages: 30,
+                cache_friendly: true,
                 stream: true,
             },
             entries: [
@@ -94,8 +131,7 @@ export function createBuiltinPresets() {
                     enabled: true,
                     position: 'after_char',
                     depth: 0,
-                    content:
-                        '在每轮回复的剧情段落之后，附带 1 个精准的画面与动态分镜标签，严格遵循如下格式（标签内使用高质量英文提示词）：\n{{media_start}}\n{{image_start}}\n(主体外貌与服装细节), (动作神态), (构图景别与镜头视角), (光影氛围与环境背景), highly detailed, cinematic lighting\n{{image_end}}\n{{video_start}}\n(镜头运镜方式，如 slow dolly in / gentle pan), (人物细微动作、发丝衣摆与环境动态), smooth motion\n{{video_end}}\n{{media_end}}\n注意：正文保持优美中文叙事，仅在标签内输出英文视觉提示词；严禁破坏标签闭合结构。',
+                    content: CINEMA_OUTPUT_RULE,
                 },
                 {
                     id: 'e_depth_remind',
@@ -111,7 +147,7 @@ export function createBuiltinPresets() {
             updatedAt: now,
         },
         {
-            id: 'preset_anime_image_rp',
+            id: ANIME_RP_PRESET_ID,
             format: 'qin-rp-preset',
             version: 1,
             name: '轻小说插画 RP 预设（纯图分镜）',
@@ -121,6 +157,7 @@ export function createBuiltinPresets() {
                 top_p: 0.9,
                 max_tokens: 1800,
                 max_history_messages: 26,
+                cache_friendly: true,
                 stream: true,
             },
             entries: [
@@ -576,7 +613,16 @@ export function createStorageManager(baseDataDir) {
             for (const f of files) {
                 if (!f.endsWith('.json')) continue;
                 const data = await readJsonSafe(path.join(p.presetsDir, f), null);
-                if (data && data.id) out.push(data);
+                if (!data?.id) continue;
+                const preference = presetCachePreference(data.id, data.params?.cache_friendly);
+                if (preference !== undefined && preference !== data.params?.cache_friendly) {
+                    data.params = { ...data.params, cache_friendly: preference };
+                }
+                if (data.id === CINEMA_RP_PRESET_ID && Array.isArray(data.entries)) {
+                    const outputRule = data.entries.find(entry => entry?.id === 'e_visual_format');
+                    if (outputRule?.content === LEGACY_CINEMA_OUTPUT_RULE) outputRule.content = CINEMA_OUTPUT_RULE;
+                }
+                out.push(data);
             }
             out.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
             return out;
@@ -586,6 +632,7 @@ export function createStorageManager(baseDataDir) {
             return withUserLock(userId, async () => {
                 const p = await ensureUserInitialized(userId);
                 const id = safeId(preset.id || '', 'preset');
+                const cachePreference = presetCachePreference(id, preset.params?.cache_friendly);
                 const now = Date.now();
                 const normalized = {
                     id,
@@ -601,6 +648,7 @@ export function createStorageManager(baseDataDir) {
                         max_history_messages: Number(preset.params?.max_history_messages ?? 30),
                         max_history_image_prompts: normalizeHistoryPromptLimit(preset.params?.max_history_image_prompts),
                         max_history_video_prompts: normalizeHistoryPromptLimit(preset.params?.max_history_video_prompts),
+                        ...(cachePreference === undefined ? {} : { cache_friendly: cachePreference }),
                         stream: preset.params?.stream !== false,
                     },
                     entries: Array.isArray(preset.entries)
@@ -835,13 +883,16 @@ export function createStorageManager(baseDataDir) {
                 const target = assertInside(chatsDir, path.join(chatsDir, `${chid}.json`));
                 const existing = await readJsonSafe(target, null);
                 const now = Date.now();
+                const messages = Array.isArray(chat.messages) ? chat.messages : [];
+                const historyWindow = mergeChatHistoryWindow(existing?.historyWindow, chat.historyWindow, messages);
                 const normalized = {
                     id: chid,
                     characterId: cid,
                     title: String(chat.title || '新剧本对话').trim(),
                     createdAt: chat.createdAt || now,
                     updatedAt: now,
-                    messages: Array.isArray(chat.messages) ? chat.messages : [],
+                    messages,
+                    ...(historyWindow ? { historyWindow } : {}),
                     ...(existing?.branchFrom ? { branchFrom: existing.branchFrom } : {}),
                 };
                 await migrateChatMedia(p, existing, normalized);
@@ -854,6 +905,13 @@ export function createStorageManager(baseDataDir) {
                             if (!capture || index >= (msg.swipes?.length || 1) || msg.swipeTagConfigs?.[index]) continue;
                             msg.swipeTagConfigs ??= [];
                             msg.swipeTagConfigs[index] = capture;
+                        }
+                    }
+                    if (Array.isArray(previous?.swipeUsages)) {
+                        for (const [index, usage] of previous.swipeUsages.entries()) {
+                            if (!usage || index >= (msg.swipes?.length || 1) || msg.swipeUsages?.[index]) continue;
+                            msg.swipeUsages ??= [];
+                            msg.swipeUsages[index] = usage;
                         }
                     }
                     // 任务可在另一页面、另一段对话中结束；旧页面保存快照时保留较新的诊断记录。
@@ -898,14 +956,14 @@ export function createStorageManager(baseDataDir) {
             });
         },
 
-        async patchChatMediaHistory(userId, charId, chatId, { messageId, cardKey, kind, itemId, sourceItemId, prompts, editedAt }) {
+        async patchChatMediaHistory(userId, charId, chatId, { messageId, cardKey, kind, itemId, sourceItemId, lastFrameItemId, lastFrameCardKey, prompts, editedAt }) {
             return withUserLock(userId, async () => {
                 const p = await ensureUserInitialized(userId);
                 const target = assertInside(p.charactersDir, path.join(p.charactersDir, safeId(charId, 'char'), 'chats', `${safeId(chatId, 'chat')}.json`));
                 const chat = await readJsonSafe(target, null);
                 const message = chat?.messages?.find(m => m.id === messageId && m.role === 'assistant');
                 if (!message) return null;
-                const swipeIndex = Number(cardKey.slice(messageId.length + 1).split(':')[0]);
+                const [swipeIndex, slot] = cardKey.slice(messageId.length + 1).split(':').map(Number);
                 if (swipeIndex >= (message.swipes?.length || 1)) return null;
                 await migrateChatMedia(p, chat);
                 message.mediaHistory ??= {};
@@ -931,21 +989,39 @@ export function createStorageManager(baseDataDir) {
                     const video = kind === 'video';
                     const source = video && history.images?.find(item => item.id === sourceItemId);
                     if (video && sourceItemId && !source) return null;
+                    if (video && lastFrameItemId) {
+                        if (!message.mediaHistory[lastFrameCardKey]?.images?.some(item => item.id === lastFrameItemId)) return null;
+                        let capture = message.swipeTagConfigs?.[swipeIndex];
+                        if (!capture) {
+                            const config = await readJsonSafe(p.configFile, {});
+                            capture = {
+                                mode: config?.tagMode, startTag: config?.startTag, endTag: config?.endTag,
+                                regexPattern: config?.regexPattern, regexFlags: config?.regexFlags,
+                                ...config?.video, videoEnabled: true, legacyCardSlots: true,
+                            };
+                        }
+                        const reply = message.swipes?.[swipeIndex] ?? message.content;
+                        const card = parseMediaAndPromptTags(reply, capture).find(match => match.index === slot);
+                        if (!Number.isSafeInteger(card?.lastFrameSlot) || lastFrameCardKey !== `${messageId}:${swipeIndex}:${card.lastFrameSlot}`) return null;
+                    }
                     const versions = video ? (history.videos ??= []) : (history.images ??= []);
                     const existing = versions.find(item => item.id === itemId);
                     if (existing) {
                         if (video && existing.sourceItemId && existing.sourceItemId !== sourceItemId) return null;
+                        if (video && lastFrameItemId && (existing.lastFrameItemId !== lastFrameItemId || existing.lastFrameCardKey !== lastFrameCardKey)) return null;
                         return result();
                     }
                     const gallery = await this.getGallery(userId);
                     const asset = gallery.find(item => item.id === itemId && (item.mediaType === 'video') === video);
                     if (!asset || asset.ephemeral === true || (video && asset.sourceItemId && asset.sourceItemId !== sourceItemId)) return null;
                     if (video && !asset.sourceItemId && asset.sourceImageUrl && asset.sourceImageUrl !== source?.url) return null;
+                    if (video && lastFrameItemId && !gallery.some(item => item.id === lastFrameItemId && item.mediaType !== 'video' && item.ephemeral !== true)) return null;
                     const item = pickStoryboardVersion(asset);
                     if (source) {
                         item.sourceItemId = sourceItemId;
                         item.sourceImageUrl = source.url;
                     }
+                    if (video && lastFrameItemId) Object.assign(item, { lastFrameItemId, lastFrameCardKey });
                     versions.push(item);
                     if (video) history.activeVidIdx = versions.length - 1;
                     else history.activeImgIdx = versions.length - 1;
@@ -979,10 +1055,18 @@ export function createStorageManager(baseDataDir) {
                 const pendingKey = `pending${kind}Task`;
                 const stampKey = `${pendingKey}At`;
                 const closedKey = `closed${kind}TaskIds`;
+                const tailId = isVideo && failure?.lastFrameItemId;
+                const tailCard = isVideo && failure?.lastFrameCardKey;
+                const cardPrefix = cardKey.slice(0, cardKey.lastIndexOf(':') + 1);
+                const tail = typeof tailId === 'string' && typeof tailCard === 'string' && tailCard !== cardKey &&
+                    tailCard.startsWith(cardPrefix) && /^\d+$/.test(tailCard.slice(cardPrefix.length)) &&
+                    msg.mediaHistory?.[tailCard]?.images?.some(item => item.id === tailId)
+                    ? { lastFrameItemId: tailId, lastFrameCardKey: tailCard } : {};
                 const remote = failure?.remoteTaskId && typeof failure[profileKey] === 'string' && failure[profileKey] ? {
                     ...diagnostic, remoteTaskId: failure.remoteTaskId, [profileKey]: failure[profileKey],
                     remoteTaskPhase: failure.remoteTaskPhase === 'result_ready' ? 'result_ready' : 'accepted',
                     ...(isVideo && typeof failure.sourceItemId === 'string' && failure.sourceItemId ? { sourceItemId: failure.sourceItemId } : {}),
+                    ...tail,
                 } : null;
                 const pending = saved?.[pendingKey];
                 const closedIds = Array.isArray(saved?.[closedKey]) ? saved[closedKey] : [];
@@ -1001,6 +1085,10 @@ export function createStorageManager(baseDataDir) {
                     history[pendingKey] = clearPending ? null : remote;
                     if (!clearPending) {
                         if (pending?.remoteTaskPhase === 'result_ready') history[pendingKey].remoteTaskPhase = 'result_ready';
+                        if (!remote.lastFrameItemId && pending?.lastFrameItemId) {
+                            history[pendingKey].lastFrameItemId = pending.lastFrameItemId;
+                            history[pendingKey].lastFrameCardKey = pending.lastFrameCardKey;
+                        }
                         if (!remote.error && pending?.error) {
                             history[pendingKey].error = pending.error;
                             history[pendingKey].errorDetails = pending.errorDetails;

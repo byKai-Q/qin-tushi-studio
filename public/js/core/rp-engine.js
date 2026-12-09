@@ -4,7 +4,7 @@
  */
 
 import { normalizeMediaCapture, parseMediaAndPromptTags } from './tag-parser.js';
-import { GEMINI_EMPTY_CONVERSATION, groupGeminiMessages } from './llm-messages.js';
+import { GEMINI_EMPTY_CONVERSATION, groupGeminiMessages, isTopLevelSystemMessage, mapOpenAiConversationMessage } from './llm-messages.js';
 import { normalizeSamplingValue } from './llm-sampling.js';
 import { activateWorldInfo } from './world-info.js';
 
@@ -71,6 +71,14 @@ export function normalizeHistoryPromptLimit(value) {
 
 export const MAX_RP_ENTRY_DEPTH = 20;
 
+export function getRpCachePolicy(preset, sessionKey = '') {
+    const preference = preset?.params?.cache_friendly;
+    const cacheFriendly = preference === true;
+    // 旧预设沿用原有条例位置，已保存的聊天仍可复用历史窗口。
+    const stableHistory = cacheFriendly || (preference !== false && Boolean(sessionKey));
+    return { cacheFriendly, stableHistory };
+}
+
 function orderRpContextRows(positioned, characterRow, retainedHistory, emptyHistoryRow) {
     const result = [...positioned.top, ...(positioned.wi_before || [])];
     if (characterRow) result.push(characterRow);
@@ -87,6 +95,7 @@ function orderRpContextRows(positioned, characterRow, retainedHistory, emptyHist
         result.push(...(atDepth.get(index) || []), message);
     }
     result.push(...(atDepth.get(retainedHistory.length) || []));
+    result.push(...(positioned.tail || []));
     return result;
 }
 
@@ -100,14 +109,55 @@ function withoutPromptSpans(text, start, end, spans) {
     return result + text.slice(position, end);
 }
 
+function retainMediaChain(text, range, dropped) {
+    const { startOffset, endOffset, container, spans } = range;
+    const { innerStartOffset, innerEndOffset } = container;
+    const open = text.slice(startOffset, innerStartOffset);
+    const close = text.slice(innerEndOffset, endOffset);
+    const excluded = new Set(dropped);
+    let result = '';
+    let position = innerStartOffset;
+    let firstKind = '';
+    let previousKind = '';
+    for (const span of spans) {
+        const skip = excluded.has(span);
+        if (firstKind && (skip || firstKind === 'video' || span.kind === previousKind)) {
+            result += close;
+            firstKind = '';
+        }
+        result += text.slice(position, span.startOffset);
+        position = span.endOffset;
+        if (skip) continue;
+        if (!firstKind) {
+            firstKind = span.kind;
+            result += open;
+        }
+        result += text.slice(span.startOffset, span.endOffset);
+        previousKind = span.kind;
+    }
+    return result + text.slice(position, innerEndOffset) + (firstKind ? close : '');
+}
+
 function budgetHistoryMedia(message, config, remaining, totals) {
     const text = message.content;
     const useConfig = message.swipeTagConfigs?.[message.activeSwipe ?? 0] || config;
     const cards = parseMediaAndPromptTags(text, { ...useConfig, legacyCardSlots: false });
+    // 一组首尾相接的卡片只占一个原文外壳。分组后统一剪标签，过场文字无须随分镜删掉。
+    const ranges = [];
+    for (const { startOffset, endOffset, container, promptSpans } of cards) {
+        const group = ranges.at(-1);
+        if (container && group?.container === container) {
+            group.endOffset = endOffset;
+            group.spans.push(...promptSpans);
+            group.chain = true;
+        } else {
+            ranges.push({ startOffset, endOffset, container, spans: [...promptSpans] });
+        }
+    }
     let end = text.length;
     const replacements = [];
-    for (const card of cards.slice().reverse()) {
-        const spans = card.promptSpans || [];
+    for (const range of ranges.reverse()) {
+        const { startOffset, endOffset, container, spans } = range;
         const dropped = [];
         for (const span of spans.slice().reverse()) {
             const kind = span.kind;
@@ -121,17 +171,57 @@ function budgetHistoryMedia(message, config, remaining, totals) {
             }
         }
         if (!dropped.length) continue;
-        const { startOffset, endOffset, container } = card;
         replacements.unshift(text.slice(endOffset, end));
         if (container && dropped.length === spans.length) {
             const residue = withoutPromptSpans(text, container.innerStartOffset, container.innerEndOffset, dropped);
             if (residue.trim()) replacements.unshift(residue);
+        } else if (range.chain) {
+            // 独立预算删掉共享帧后，把剩下的连续提示词分组，避免前一段视频误接后面的图。
+            replacements.unshift(retainMediaChain(text, range, dropped));
         } else {
             replacements.unshift(withoutPromptSpans(text, startOffset, endOffset, dropped));
         }
         end = startOffset;
     }
     if (replacements.length) message.content = text.slice(0, end) + replacements.join('');
+}
+
+function normalizeHistoryBoundary(boundary) {
+    if (!Number.isSafeInteger(boundary?.floor) || boundary.floor < 1) return null;
+    const id = typeof boundary.id === 'string' ? boundary.id.slice(0, 160) : '';
+    return { id, floor: boundary.floor };
+}
+
+export function normalizeRpHistoryWindow(value) {
+    const start = normalizeHistoryBoundary(value?.start);
+    const mediaThrough = normalizeHistoryBoundary(value?.mediaThrough);
+    return start && mediaThrough ? { start, mediaThrough } : null;
+}
+
+function selectRpHistory(history, maxHistory, historyWindow) {
+    if (!history.length) return { selected: history, historyWindow: null };
+    const previous = normalizeRpHistoryWindow(historyWindow);
+    const startBoundary = previous?.start;
+    let start = startBoundary?.id ? history.findIndex(row => row.id === startBoundary.id) : -1;
+    if (start < 0 && startBoundary) start = history.findIndex(row => row.floor >= startBoundary.floor);
+    if (start < 0) start = 0;
+
+    const excess = history.length - start - maxHistory;
+    if (excess > 0) {
+        const batch = Math.min(10, maxHistory - 1);
+        start += Math.ceil(excess / batch) * batch;
+    }
+    const selected = history.slice(start);
+    const lastCommitted = selected.findLast(row => row.kind === 'chat');
+    const cutoff = previous?.mediaThrough;
+    const matchingCutoff = cutoff?.id ? selected.find(row => row.id === cutoff.id) : null;
+    const mediaThrough = excess > 0 || !cutoff
+        ? normalizeHistoryBoundary(lastCommitted || selected[0])
+        : normalizeHistoryBoundary(matchingCutoff || cutoff);
+    return {
+        selected,
+        historyWindow: { start: normalizeHistoryBoundary(selected[0]), mediaThrough },
+    };
 }
 
 function assembleRpContext({
@@ -145,7 +235,10 @@ function assembleRpContext({
     draft = '',
     worldBooks = [],
     random,
+    sessionKey = '',
+    historyWindow = null,
 } = {}, preview = false) {
+    const { cacheFriendly, stableHistory } = getRpCachePolicy(preset, sessionKey);
     const capture = { ...tagConfig, ...normalizeMediaCapture(preset?.mediaCapture) };
     const vars = {
         charName: character?.name || 'AI 角色',
@@ -171,20 +264,37 @@ function assembleRpContext({
             kind, label: entry.name || '预设条例', role: entry.role || 'system',
             content: expandRpMacros(entry.content, vars),
             entryId: entry.id, entryIndex, enabled, included,
-            ...(kind === 'depth' ? { depth: Math.max(0, Math.trunc(Number(entry.depth) || 0)) } : {}),
+            ...(kind === 'depth' ? {
+                depth: Math.max(0, Math.trunc(Number(entry.depth) || 0)),
+                ...(cacheFriendly ? { promptPlacement: 'conversation' } : {}),
+            } : {}),
         });
     }
 
-    // 世界书：只在真实请求里注入。上下文预览不含它（它依赖本次聊天内容，且预览的条例拖动逻辑要求行顺序可复现）。
-    if (!preview && Array.isArray(worldBooks) && worldBooks.length) {
-        const wi = activateWorldInfo({ books: worldBooks, messages: (Array.isArray(chatMessages) ? chatMessages : []).filter(m => ['user', 'assistant'].includes(m?.role)), random });
+    const source = Array.isArray(chatMessages) ? chatMessages : [];
+    const nextMessage = preview ? String(draft || '').trim() : '';
+    // 旧预设的预览保留固定条例。缓存优先预设可用同样的确定性触发规则预览世界书。
+    if ((!preview || cacheFriendly) && Array.isArray(worldBooks) && worldBooks.length) {
+        const messages = source.filter(m => ['user', 'assistant'].includes(m?.role) && (!cacheFriendly || String(m.content || '').trim()));
+        if (nextMessage) messages.push({ role: 'user', content: nextMessage });
+        const wi = activateWorldInfo({ books: worldBooks, messages, random, cacheFriendly, stableSampling: stableHistory, sessionKey });
         const toRow = item => ({
             kind: 'worldinfo', label: `世界书 · ${item.bookName || ''}`.trim(), role: item.role || 'system',
             content: expandRpMacros(item.content, vars), included: true, ...(item.placement === 'depth' ? { depth: item.depth } : {}),
+            ...(cacheFriendly ? { worldKey: JSON.stringify([item.bookId, item.entryId]) } : {}),
         });
-        positioned.wi_before = wi.before_char.map(toRow);
-        positioned.wi_after = wi.after_char.map(toRow);
-        positioned.depth.push(...wi.depth.map(toRow));
+        if (cacheFriendly) {
+            positioned.wi_before = wi.before_char.filter(item => item.reason === 'constant').map(item => ({ ...toRow(item), worldPosition: 'wi_before' }));
+            positioned.wi_after = wi.activated.filter(item => item.reason === 'constant' && item.placement !== 'before_char')
+                .map(item => ({ ...toRow(item), worldPosition: 'wi_after' }));
+            positioned.tail = wi.activated.filter(item => item.reason !== 'constant').map(item => ({
+                ...toRow(item), promptPlacement: 'conversation', worldPosition: 'tail',
+            }));
+        } else {
+            positioned.wi_before = wi.before_char.map(toRow);
+            positioned.wi_after = wi.after_char.map(toRow);
+            positioned.depth.push(...wi.depth.map(toRow));
+        }
     }
 
     const components = characterContextSections(character, vars);
@@ -195,27 +305,33 @@ function assembleRpContext({
     } : null;
 
     const maxHistory = Math.max(2, Math.trunc(Number(preset?.params?.max_history_messages) || 30));
-    const source = Array.isArray(chatMessages) ? chatMessages : [];
     const history = source.flatMap((message, index) => {
         const content = String(message?.content || '');
         if (!['user', 'assistant'].includes(message?.role) || !content.trim()) return [];
         return [{ kind: 'chat', label: message.role === 'user' ? '用户发言' : '角色回复', floor: index + 1,
-            role: message.role, content, activeSwipe: message.activeSwipe, swipeTagConfigs: message.swipeTagConfigs,
+            id: message.id, role: message.role, content, activeSwipe: message.activeSwipe, swipeTagConfigs: message.swipeTagConfigs,
             imagePrompts: 0, videoPrompts: 0 }];
     });
-    const nextMessage = preview ? String(draft || '').trim() : '';
     if (nextMessage) {
         history.push({ kind: 'draft', label: '待发送草稿', role: 'user', content: nextMessage, floor: source.length + 1 });
     }
-    const selected = history.slice(-maxHistory);
+    const selection = stableHistory
+        ? selectRpHistory(history, maxHistory, historyWindow)
+        : { selected: history.slice(-maxHistory), historyWindow: null };
+    const { selected } = selection;
     const remaining = {
         image: normalizeHistoryPromptLimit(preset?.params?.max_history_image_prompts),
         video: normalizeHistoryPromptLimit(preset?.params?.max_history_video_prompts),
     };
     const totals = { available: { image: 0, video: 0 }, retained: { image: 0, video: 0 } };
     if (preview || remaining.image !== null || remaining.video !== null) {
+        // 窗口之间只追加新楼。正数预算在下一次批量裁剪时重新分配，0 仍会始终剥离对应标签。
+        const newMessageBudget = { image: remaining.image === 0 ? 0 : null, video: remaining.video === 0 ? 0 : null };
+        const mediaThroughFloor = selection.historyWindow?.mediaThrough.floor ?? Infinity;
         for (const message of selected.slice().reverse()) {
-            if (message.role === 'assistant') budgetHistoryMedia(message, legacyTagConfig ?? capture, remaining, totals);
+            if (message.role !== 'assistant') continue;
+            const budget = message.floor > mediaThroughFloor ? newMessageBudget : remaining;
+            budgetHistoryMedia(message, legacyTagConfig ?? capture, budget, totals);
         }
     }
 
@@ -224,6 +340,7 @@ function assembleRpContext({
         ? { kind: 'history', label: '聊天记录', role: '', content: '', included: false } : null;
     return {
         rows: orderRpContextRows(positioned, characterRow, retainedHistory, emptyHistoryRow),
+        historyWindow: selection.historyWindow,
         history: {
             messages: retainedHistory.filter(row => row.kind === 'chat').length,
             imagePrompts: totals.retained.image,
@@ -236,7 +353,15 @@ function assembleRpContext({
 
 /** 将分镜预设、角色卡与受预算限制的历史组装成标准消息。 */
 export function buildRpMessages(options = {}) {
-    return assembleRpContext(options).rows.map(({ role, content }) => ({ role, content }));
+    return buildRpRequest(options).messages;
+}
+
+export function buildRpRequest(options = {}) {
+    const { rows, historyWindow } = assembleRpContext(options);
+    const messages = rows.map(({ role, content, promptPlacement }) => ({
+        role, content, ...(promptPlacement ? { promptPlacement } : {}),
+    }));
+    return { messages, historyWindow };
 }
 
 function estimateTextTokens(text) {
@@ -251,28 +376,30 @@ function estimateTextTokens(text) {
     return Math.ceil(count);
 }
 
-function orderForProvider(rows, provider) {
-    return provider === 'gemini'
-        ? [...rows.filter(row => row.role === 'system'), ...rows.filter(row => row.role !== 'system')]
+function orderForProvider(rows, options) {
+    return options.provider === 'gemini'
+        ? [...rows.filter(row => isTopLevelSystemMessage(row, options)), ...rows.filter(row => !isTopLevelSystemMessage(row, options))]
         : rows;
 }
 
 export function buildStoryboardContextPreview(options = {}) {
     const { rows, history } = assembleRpContext(options, true);
+    const provider = options.provider || 'openai_compat';
     const parts = [];
     const sectionsByRow = new Map();
     function addGroup(group, requestIndex, section) {
         for (const [index, row] of group.entries()) {
             const part = { ...previewRow(row), requestIndex, section, tokens: estimateTextTokens(row.content) + (index === 0 ? 3 : 1) };
             parts.push(part);
-            sectionsByRow.set(row, { ...withRowContent(part, row), included: true });
+            sectionsByRow.set(row.sourceMessage || row, { ...withRowContent(part, row), included: true });
         }
     }
     const includedRows = rows.filter(row => row.included !== false);
     let orderedRows = rows;
-    if (options.provider === 'gemini') {
-        const { system, conversation } = groupGeminiMessages(includedRows);
-        orderedRows = orderForProvider(rows, options.provider);
+    const providerOptions = { provider, cacheFriendly: options.preset?.params?.cache_friendly === true };
+    if (provider === 'gemini') {
+        const { system, conversation } = groupGeminiMessages(includedRows, providerOptions);
+        orderedRows = orderForProvider(rows, providerOptions);
         if (system.length) addGroup(system, 1, 'system');
         const startAt = system.length ? 2 : 1;
         for (const [index, group] of conversation.entries()) addGroup(group.messages, startAt + index, 'conversation');
@@ -282,11 +409,14 @@ export function buildStoryboardContextPreview(options = {}) {
             orderedRows.push(fallback);
         }
     } else {
-        for (const [index, row] of includedRows.entries()) addGroup([row], index + 1);
+        for (const [index, row] of includedRows.entries()) {
+            const outgoing = provider === 'openai_compat' ? mapOpenAiConversationMessage(row, providerOptions) : row;
+            addGroup([outgoing === row ? row : { ...outgoing, sourceMessage: row }], index + 1);
+        }
     }
     const sections = orderedRows.map(row => sectionsByRow.get(row) || withRowContent({
         ...previewRow(row), requestIndex: null, tokens: 0, included: false,
-        section: options.provider === 'gemini' && row.role ? (row.role === 'system' ? 'system' : 'conversation') : undefined,
+        section: provider === 'gemini' && row.role ? (isTopLevelSystemMessage(row, providerOptions) ? 'system' : 'conversation') : undefined,
     }, row));
     return {
         parts, sections, history, totalTokens: parts.reduce((sum, part) => sum + part.tokens, 0),
@@ -294,8 +424,12 @@ export function buildStoryboardContextPreview(options = {}) {
     };
 }
 
-function previewRow({ kind, label, role, depth, floor, imagePrompts = 0, videoPrompts = 0 }) {
-    return { kind, label, role, depth, floor, imagePrompts, videoPrompts };
+function previewRow({ kind, label, role, depth, floor, imagePrompts = 0, videoPrompts = 0, promptPlacement, worldPosition, worldKey }) {
+    return {
+        kind, label, role, depth, floor, imagePrompts, videoPrompts,
+        ...(promptPlacement ? { promptPlacement } : {}),
+        ...(worldPosition ? { worldPosition, worldKey } : {}),
+    };
 }
 
 function withRowContent(part, { entryId, entryIndex, enabled, content, components }) {
@@ -330,7 +464,8 @@ export function moveStoryboardContextEntry(options, entryIndex, direction, secti
     let to = from + direction;
     const neighbor = sections[to];
     if (!neighbor || neighbor.kind === 'fallback') return null;
-    if (options.provider === 'gemini' && (current.role === 'system') !== (neighbor.role === 'system')) return null;
+    const providerOptions = { provider: options.provider, cacheFriendly: options.preset?.params?.cache_friendly === true };
+    if (options.provider === 'gemini' && isTopLevelSystemMessage(current, providerOptions) !== isTopLevelSystemMessage(neighbor, providerOptions)) return null;
     if (neighbor.kind === 'chat') {
         while (sections[to + direction]?.kind === 'chat') to += direction;
     }
@@ -345,7 +480,8 @@ export function moveStoryboardContextEntry(options, entryIndex, direction, secti
     const remaining = entries.map((entry, index) => ({ entry, index })).filter(item => item.index !== entryIndex);
     const rowsByIndex = new Map(sections.filter(row => row.entryIndex != null).map(row => [row.entryIndex, row]));
     const samePlacement = (row, placement) => row.entryIndex != null && row.kind === placement.kind && row.depth === placement.depth &&
-        (options.provider !== 'gemini' || (row.role === 'system') === (current.role === 'system'));
+        (options.provider !== 'gemini' || isTopLevelSystemMessage(row, providerOptions) === isTopLevelSystemMessage(current, providerOptions));
+    const worldRows = sections.filter(row => row.worldPosition);
 
     for (const placement of movePlacements(sections[to], direction, fixedHistory)) {
         if (placement.depth > MAX_RP_ENTRY_DEPTH) continue;
@@ -355,13 +491,17 @@ export function moveStoryboardContextEntry(options, entryIndex, direction, secti
             : previous ? remaining.findIndex(item => item.index === previous.entryIndex) + 1 : Math.min(entryIndex, remaining.length);
         const reordered = remaining.slice();
         reordered.splice(at, 0, { entry: entries[entryIndex], index: entryIndex });
-        const placedRow = { ...current, ...placement, depth: placement.depth };
-        const positioned = { top: [], after_char: [], depth: [] };
+        const placedRow = {
+            ...current, ...placement, depth: placement.depth,
+            promptPlacement: providerOptions.cacheFriendly && placement.kind === 'depth' ? 'conversation' : undefined,
+        };
+        const positioned = { top: [], after_char: [], depth: [], wi_before: [], wi_after: [], tail: [] };
+        for (const row of worldRows) positioned[row.worldPosition].push(row);
         for (const { index } of reordered) {
             const row = index === entryIndex ? placedRow : rowsByIndex.get(index);
             if (row) positioned[row.kind].push(row);
         }
-        const ordered = orderForProvider(orderRpContextRows(positioned, character, fixedHistory, emptyHistory), options.provider);
+        const ordered = orderForProvider(orderRpContextRows(positioned, character, fixedHistory, emptyHistory), providerOptions);
         if (fallback) ordered.push(fallback);
         const matches = ordered.length === desired.length && ordered.every((row, index) => (row === placedRow ? current : row) === desired[index]);
         if (matches) {
@@ -396,6 +536,7 @@ export function normalizeImportedPresetJson(raw, fallbackName = '导入预设') 
                 max_history_messages: Number(raw.params?.max_history_messages ?? 30),
                 max_history_image_prompts: normalizeHistoryPromptLimit(raw.params?.max_history_image_prompts),
                 max_history_video_prompts: normalizeHistoryPromptLimit(raw.params?.max_history_video_prompts),
+                ...(typeof raw.params?.cache_friendly === 'boolean' ? { cache_friendly: raw.params.cache_friendly } : {}),
                 stream: raw.params?.stream !== false,
             },
             entries: (raw.entries || []).map((e, i) => ({

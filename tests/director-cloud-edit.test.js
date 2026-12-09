@@ -186,6 +186,7 @@ async function setup(t, handler) {
         for (const server of [studio, provider]) { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); }
         await fs.rm(dataDir, { recursive: true, force: true });
     });
+    await studio.studioReady;
     const realFetch = globalThis.fetch;
     t.mock.method(globalThis, 'fetch', (url, options) => realFetch(String(url).startsWith('/') ? new URL(url, studioOrigin) : url, options));
     t.mock.method(store, 'prependGalleryItem', () => {});

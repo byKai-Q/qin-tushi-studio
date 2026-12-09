@@ -198,6 +198,7 @@ test('AI 伙伴端到端：工具调用修复报错 → 运行 → 成品落盘�
     const events = sse.split('\n\n').filter(l => l.startsWith('data:')).map(l => JSON.parse(l.slice(5)));
     const done = events.find(e => e.type === 'done');
     assert.ok(done, `未收到 done 事件：${sse.slice(0, 800)}`);
+    assert.equal(done.session.messages.at(-1).usage, null, '上游未提供用量时仍标记本轮缓存统计未上报');
     assert.ok(events.some(e => e.message?.role === 'assistant' && e.reasoning === 'test-provider-summary-1'));
     assert.ok(!JSON.stringify(done.session).includes('test-provider-summary'));
     const sessionFile = await fs.readFile(path.join(dir, 'users', 'local_owner', 'agent', 'sessions', `${sess.id}.json`), 'utf8');

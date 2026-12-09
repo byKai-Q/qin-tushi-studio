@@ -9,15 +9,19 @@ import { getLanguage, t as tr } from '../i18n.js';
  * - 底部采用类 ST 单行自适应纤薄输入条，把 90% 以上的屏幕空间留给文字与画面
  */
 
-import { TAG_PRESETS, buildTagRegExp, normalizeMediaCapture, parseMediaAndPromptTags, streamingProsePrefix } from '../core/tag-parser.js';
+import { TAG_PRESETS, buildTagRegExp, normalizeMediaCapture, streamingProsePrefix } from '../core/tag-parser.js';
+import { getStoryboardCards, resolveStoryboardFrames } from '../core/storyboard-frames.js';
 import { MUPIXART_SD55_PROTOCOL } from '../core/cloud-presets.js';
 import { cloudReferenceSettings, mediaDimensionsLabel, mediaFileExtension, parseCloudMediaUrls } from '../core/cloud-media-inputs.js';
 import { requestTela, telaPrivacyEnabled } from '../core/tela-client.js';
+import { normalizeTelaFrameScale, telaStoryboardSizeSettings } from '../core/tela-frame-size.js';
 import { redactDiagnostic } from '../core/error-diagnostics.js';
 import { normalizeSamplingValue } from '../core/llm-sampling.js';
+import { formatPromptCacheUsage } from '../core/llm-usage.js';
 import {
-    buildRpMessages,
+    buildRpRequest,
     buildStoryboardContextPreview,
+    getRpCachePolicy,
     MAX_RP_ENTRY_DEPTH,
     moveStoryboardContextEntry,
     normalizeImportedPresetJson,
@@ -322,6 +326,7 @@ function renderMediaTiming(item) {
 
 async function persistActiveChat(chat = store.activeRpChat, ch = getActiveCharacter(), workspaceId = store.auth.user?.userId, replyId) {
     if (!ch || !chat || rpRuntime.deletingChatIds.has(chat.id) || store.auth.user?.userId !== workspaceId) return;
+    const historyWindowAtSave = chat.historyWindow;
     const snapshot = structuredClone(chat);
     // 同时完工的分镜按快照顺序保存，保留页面中可能已经产生的后续修改。
     const save = rpRuntime.chatSaveChain.catch(() => {}).then(async () => {
@@ -334,7 +339,7 @@ async function persistActiveChat(chat = store.activeRpChat, ch = getActiveCharac
             const destination = current?.chat?.messages.find(m => m.id === replyId);
             const source = snapshot.messages.find(m => m.id === replyId);
             if (!destination || !source || store.auth.user?.userId !== workspaceId || rpRuntime.deletingChatIds.has(chat.id)) return;
-            for (const field of ['content', 'swipes', 'activeSwipe', 'swipeTimes', 'swipeErrors', 'swipeTagConfigs']) {
+            for (const field of ['content', 'swipes', 'activeSwipe', 'swipeTimes', 'swipeErrors', 'swipeTagConfigs', 'swipeUsages']) {
                 if (field in source) destination[field] = source[field];
             }
             return studioApi.saveRpChat(ch.id, current.chat, workspaceId);
@@ -344,7 +349,10 @@ async function persistActiveChat(chat = store.activeRpChat, ch = getActiveCharac
     rpRuntime.chatSaveChain = save;
     const res = await save;
     if (res?.chat && store.auth.user?.userId === workspaceId && getActiveCharacter()?.id === ch.id) {
-        if (store.activeRpChat === chat) chat.updatedAt = res.chat.updatedAt;
+        if (store.activeRpChat === chat) {
+            chat.updatedAt = res.chat.updatedAt;
+            if (chat.historyWindow === historyWindowAtSave && res.chat.historyWindow) chat.historyWindow = res.chat.historyWindow;
+        }
         store.upsertRpChatSummary(res.chat);
     }
 }
@@ -392,7 +400,7 @@ function sliceMessageWithTags(content, matches) {
             const seg = text.slice(cursor, m.startOffset).trim();
             if (seg) parts.push({ type: 'text', text: seg });
         }
-        parts.push({ type: 'tag', match: m, slotIdx: i });
+        parts.push({ type: 'tag', match: m, slotIdx: m.index });
         cursor = m.endOffset;
     }
     if (cursor < text.length) {
@@ -413,9 +421,9 @@ function renderMessageBody(msg, character, snap, renderCard) {
     }
     const tagConfig = getReplyTagConfig(msg);
     renderCard ??= (match, slot) => renderInlineMediaCard(msg, match, slot, character, snap);
-    const matches = parseMediaAndPromptTags(text, tagConfig);
+    const matches = getStoryboardCards(text, tagConfig);
     if (store.config.rp?.collapseRawTags === false) {
-        return prose(text) + matches.map(renderCard).join('');
+        return prose(text) + matches.map(match => renderCard(match, match.index)).join('');
     }
     const parts = sliceMessageWithTags(text, matches);
     return parts.map((part, i) => {
@@ -488,6 +496,7 @@ function mediaFailureRecord(task) {
         ...(task.remoteTaskId && (task.cloudImageProfileId || task.cloudVideoProfileId) ? {
             remoteTaskId: task.remoteTaskId, cloudImageProfileId: task.cloudImageProfileId, cloudVideoProfileId: task.cloudVideoProfileId,
             remoteTaskPhase: task.remoteTaskPhase, sourceItemId: task.sourceItemId,
+            ...(task.lastFrameCardKey ? { lastFrameCardKey: task.lastFrameCardKey, lastFrameItemId: task.lastFrameItemId } : {}),
         } : {}),
     };
 }
@@ -540,6 +549,17 @@ function usesLocalStoryboardFrame() {
     return (!capabilities || capabilities.firstFrame === 'data_url') && store.config.rp.videoUseStoryboardFrame !== false;
 }
 
+function supportsStoryboardFramePair() {
+    const rp = store.config.rp;
+    if (getRpVideoEngine() === 'tela') return getRpTelaMode(rp) === 'fl2va' && rp.telaUseStoryboardFrame !== false;
+    const inputs = cloudReferenceSettings(getRpCloudProfile('video'));
+    return rp.videoUseStoryboardFrame !== false && inputs?.firstFrame === 'data_url' && inputs.lastFrame === 'data_url';
+}
+
+function storyboardFramePairHint() {
+    return tr('该段需要首尾帧。请选择 Tela 的 FL2VA 并启用分镜首帧，或选择支持上传首尾帧的云端档案。', 'This shot needs both frames. Use Tela FL2VA with storyboard frames enabled, or a cloud profile that accepts both frame uploads.');
+}
+
 function renderInlineMediaCard(msg, match, slotIdx, character, snap) {
     const cardKey = storyboardCardKey(msg, slotIdx);
     const scopedKey = scopedStoryboardCardKey(cardKey);
@@ -551,6 +571,10 @@ function renderInlineMediaCard(msg, match, slotIdx, character, snap) {
     const imgPrompt = rpRuntime.promptOverrides.get(scopedKey) ?? hist.imagePrompt ?? match.prompt ?? '';
     const vidPrompt = rpRuntime.videoPromptOverrides.get(scopedKey) ?? hist.videoPrompt ?? match.videoPrompt ?? '';
     const usesStoryboardFrame = usesLocalStoryboardFrame();
+    const needsPair = match.lastFrameSlot != null;
+    const canPair = supportsStoryboardFramePair();
+    const isStreaming = rpRuntime.streamingMsgId === msg.id;
+    const videoAvailable = !isStreaming && (!match.isTailFrame || match.hasVideo || Boolean(vidPrompt) || Boolean(hist.pendingVideoTask));
     const tasks = snap.tasks.filter(t => t.cardId === scopedKey && t.workspaceId === store.auth.user?.userId);
     const cardTask = tasks[0];
     const runningTask = tasks.find(t => t.status === 'running' || t.status === 'queued');
@@ -567,7 +591,8 @@ function renderInlineMediaCard(msg, match, slotIdx, character, snap) {
         <div class="qin-rp-media-card ${activeImg ? 'has-image' : 'is-compact'}" data-rp-card="${escapeHtml(cardKey)}">
             <div class="qin-rp-media-head" data-rp-card-part="head">
                 <div class="qin-rp-media-lead">
-                    <span class="qin-badge is-accent">${match.hasVideo ? tr('图 + 视频', "Image + video") : tr('画面', "Image")} #${slotIdx + 1}</span>
+                    <span class="qin-badge is-accent">${match.hasVideo ? tr('图 + 视频', "Image + video") : match.isTailFrame ? tr('尾帧', 'Last frame') : tr('画面', "Image")} #${match.number}</span>
+                    ${needsPair ? `<span class="qin-meta-dim">${tr(`尾帧 #${match.tailFrameNumber}`, tr.format`Last frame #${match.tailFrameNumber}`)}</span>` : ''}
                     ${
                         activeImg
                             ? `<span class="qin-meta-dim mono">${mediaDimensionsLabel(activeImg)}</span>${renderMediaTiming(activeImg)}`
@@ -575,6 +600,7 @@ function renderInlineMediaCard(msg, match, slotIdx, character, snap) {
                     }
                 </div>
                 <div class="qin-btn-group qin-rp-media-actions">
+                    ${match.sequenceVideoCount > 1 && canPair && !isStreaming ? `<button type="button" class="qin-btn-xs qin-btn-accent" data-rp-gen-chain="${escapeHtml(msg.id)}" data-slot-idx="${slotIdx}">${icon('film', 11)} ${tr(`生成整段（${match.sequenceVideoCount} 段）`, tr.format`Generate sequence (${match.sequenceVideoCount})`)}</button>` : ''}
                     <button type="button" class="qin-btn-xs ${isExpanded ? 'qin-btn-accent' : ''}" data-rp-toggle-edit="${escapeHtml(cardKey)}" title="${tr("展开或折叠画面/视频提示词微调", "Expand or collapse image/video prompt editing")}">
                         ${icon('edit', 11)} ${isExpanded ? tr('收起词', "Collapse prompt") : tr('微调词', "Edit prompt")}
                     </button>
@@ -584,7 +610,7 @@ function renderInlineMediaCard(msg, match, slotIdx, character, snap) {
                             ? canStop ? `<button type="button" class="qin-btn-xs is-danger" data-rp-stop-task="${escapeHtml(runningTask.id)}">${icon('square', 11)} ${tr("停止", "Stop")}</button>` : ''
                             : `<button type="button" class="qin-btn-xs qin-btn-accent" data-rp-gen-img="${escapeHtml(cardKey)}" data-msg-id="${escapeHtml(msg.id)}" data-slot-idx="${slotIdx}">${icon(pendingImage ? 'download' : 'play', 11)} ${pendingImage ? tr('取回成图', "Retrieve image") : activeImg ? tr('重绘', "Regenerate") : tr('生成图片', "Generate image")}</button>`
                     }
-                    ${(!usesStoryboardFrame || pendingVideo) && !activeImg && !runningTask ? `<button type="button" class="qin-btn-xs" data-rp-gen-vid="${escapeHtml(cardKey)}" data-msg-id="${escapeHtml(msg.id)}" data-slot-idx="${slotIdx}">${icon(pendingVideo ? 'download' : 'film', 11)} ${videoAction}</button>` : ''}
+                    ${(needsPair || !usesStoryboardFrame || pendingVideo) && !activeImg && !runningTask && videoAvailable ? `<button type="button" class="qin-btn-xs" data-rp-gen-vid="${escapeHtml(cardKey)}" data-msg-id="${escapeHtml(msg.id)}" data-slot-idx="${slotIdx}">${icon(pendingVideo ? 'download' : 'film', 11)} ${videoAction}</button>` : ''}
                 </div>
             </div>
 
@@ -619,7 +645,7 @@ function renderInlineMediaCard(msg, match, slotIdx, character, snap) {
                             </div>
                             <div class="qin-btn-group">
                                 <button type="button" class="qin-btn-xs" data-rp-to-director="${escapeHtml(activeImg.id)}">${icon('crosshair', 11)} ${tr("局部精修", "Refine")}</button>
-                                <button type="button" class="qin-btn-xs" data-rp-gen-vid="${escapeHtml(cardKey)}" data-msg-id="${escapeHtml(msg.id)}" data-slot-idx="${slotIdx}" ${runningTask ? 'disabled' : ''}>${icon(pendingVideo ? 'download' : 'film', 11)} ${videoAction}</button>
+                                ${videoAvailable ? `<button type="button" class="qin-btn-xs" data-rp-gen-vid="${escapeHtml(cardKey)}" data-msg-id="${escapeHtml(msg.id)}" data-slot-idx="${slotIdx}" ${runningTask && !needsPair ? 'disabled' : ''}>${icon(pendingVideo ? 'download' : 'film', 11)} ${videoAction}</button>` : ''}
                             </div>
                         </div>
                     </div>`
@@ -634,7 +660,7 @@ function renderInlineMediaCard(msg, match, slotIdx, character, snap) {
                             <select class="qin-select" style="height:30px;" data-rp-vid-version="${escapeHtml(cardKey)}" data-msg-id="${escapeHtml(msg.id)}">
                                 ${videoHistory.versions.map((vid, index) => {
                                     const imageVersion = hist.images?.findIndex(img => img.id === vid.sourceItemId) ?? -1;
-                                    const suffix = [vid.ephemeral && tr('临时', "Temporary"), imageVersion >= 0 && tr(`首帧 ${imageVersion + 1}`, tr.format`First frame ${imageVersion + 1}`)].filter(Boolean).join(' · ');
+                                    const suffix = [vid.ephemeral && tr('临时', "Temporary"), imageVersion >= 0 && tr(`首帧 ${imageVersion + 1}`, tr.format`First frame ${imageVersion + 1}`), vid.lastFrameItemId && tr('含尾帧', 'With last frame')].filter(Boolean).join(' · ');
                                     return `<option value="${escapeHtml(vid.id)}" ${vid.id === activeVid.id ? 'selected' : ''}>${tr("版本", "Version")} ${index + 1}${suffix ? ` · ${suffix}` : ''}</option>`;
                                 }).join('')}
                             </select>
@@ -712,6 +738,17 @@ function patchStoryboardCard(card, next) {
 
 export function refreshStoryboardMedia(root, snap) {
     checkPrivateVideoAvailability();
+    if (store.config.rp.mode === 'freeform') {
+        const tasks = new Map();
+        for (const task of snap.tasks) {
+            if (task.cardId && !tasks.has(task.cardId)) tasks.set(task.cardId, task);
+        }
+        for (const status of root.querySelectorAll('[data-ff-status]')) {
+            const html = renderFreeformTaskStatus(tasks.get(status.dataset.ffStatus));
+            if (status.innerHTML !== html) status.innerHTML = html;
+        }
+        return;
+    }
     const character = getActiveCharacter();
     const chat = store.activeRpChat;
     if (!character || !chat) return;
@@ -720,11 +757,11 @@ export function refreshStoryboardMedia(root, snap) {
         const message = chat.messages.find(msg => msg.id === article.dataset.msgId);
         const cards = article.querySelectorAll('[data-rp-card]');
         if (!message || !cards.length) continue;
-        const matches = parseMediaAndPromptTags(message.content || '', getReplyTagConfig(message));
+        const matches = new Map(getStoryboardCards(message.content || '', getReplyTagConfig(message)).map(match => [match.index, match]));
         for (const card of cards) {
             const slot = Number(card.dataset.rpCard.split(':').at(-1));
-            if (!matches[slot] || card.dataset.rpCard !== storyboardCardKey(message, slot)) continue;
-            tmpl.innerHTML = renderInlineMediaCard(message, matches[slot], slot, character, snap);
+            if (!matches.has(slot) || card.dataset.rpCard !== storyboardCardKey(message, slot)) continue;
+            tmpl.innerHTML = renderInlineMediaCard(message, matches.get(slot), slot, character, snap);
             patchStoryboardCard(card, tmpl.content.firstElementChild);
         }
     }
@@ -824,6 +861,7 @@ function renderCaptureRuleHtml(preset) {
                 ${tagField('mediaStartTag', tr('外层起始标签', "Outer opening tag"))}${tagField('mediaEndTag', tr('外层结束标签', "Outer closing tag"))}
             </div>
             <p class="qin-meta-dim">${tr("外层或视频标签可成对留空。格式条例可用", "Leave outer or video tag pairs blank if unused. Format rules can use")} <code>{{image_start}}</code>、<code>{{video_start}}</code>、<code>{{media_start}}</code> ${tr("和对应的结束宏。", "and corresponding closing macros.")}</p>
+            <p class="qin-meta-dim">${tr('在同一个媒体块中按「图 → 视频 → 图 → 视频 → 图」排列。中间图同时作为上一段尾帧和下一段首帧。', 'Use image → video → image → video → image in one media block. The middle image is shared by the adjacent clips.')}</p>
             <div class="qin-btn-group">
                 <button type="submit" class="qin-btn-xs qin-btn-accent">${tr("保存捕捉规则", "Save capture rules")}</button>
                 <button type="button" class="qin-btn-xs" data-capture-output-rule>${tr("编写输出格式条例", "Write output format rule")}</button>
@@ -870,6 +908,9 @@ function getDrawerContextOptions(preset) {
         legacyTagConfig: getLegacyTagConfig(),
         provider: store.getLlmProfileFor('storyboard')?.provider,
         draft: rpRuntime.draftInput,
+        sessionKey: store.activeRpChat?.id,
+        historyWindow: store.activeRpChat?.historyWindow,
+        worldBooks: preset?.params?.cache_friendly === true ? resolveActiveWorldBooks(store.worldBooks, character) : [],
     };
 }
 
@@ -946,7 +987,7 @@ function renderFixedContextRow(part, { label, meta, key = part.kind, renderDetai
     return `<li class="qin-rp-entry is-fixed" data-context-kind="${part.kind}">
         <div class="qin-rp-entry-head">
             ${icon('lock', 12, 'qin-rp-context-lock')}
-            ${renderDetail ? `<button type="button" class="qin-rp-entry-title" data-context-expand="${key}" aria-expanded="${open}">${rowBody}${icon(open ? 'chevronDown' : 'chevronRight', 12)}</button>`
+            ${renderDetail ? `<button type="button" class="qin-rp-entry-title" data-context-expand="${escapeHtml(key)}" aria-expanded="${open}">${rowBody}${icon(open ? 'chevronDown' : 'chevronRight', 12)}</button>`
                 : `<div class="qin-rp-entry-title is-static">${rowBody}</div>`}
         </div>
         ${open && renderDetail ? renderDetail() : ''}
@@ -990,7 +1031,10 @@ function renderContextRows({ sections }, options) {
         const renderDetail = part.components?.length ? () => `<ul class="qin-rp-context-details" aria-label="${tr("角色卡组成", "Character card details")}">
             ${part.components.map(component => `<li><strong>${escapeHtml(component.label)}</strong>${contextTokenBadge(component.tokens)}<p>${escapeHtml(component.content)}</p></li>`).join('')}
             </ul>` : part.content ? () => `<div class="qin-rp-context-details is-single"><p>${escapeHtml(part.content)}</p></div>` : null;
-        return renderFixedContextRow(part, { label: contextKindLabels[part.kind] || part.label, meta: labels.filter(Boolean).join(' · '), renderDetail });
+        return renderFixedContextRow(part, {
+            label: contextKindLabels[part.kind] || part.label, meta: labels.filter(Boolean).join(' · '),
+            key: part.worldKey ? `worldinfo-${part.worldKey}` : part.kind, renderDetail,
+        });
     }).join('');
 }
 
@@ -1106,6 +1150,7 @@ function bindCaptureRuleForm(root, preset, savePresetPatch) {
 function renderRightDrawerHtml(activePreset, cfg) {
     const contextOptions = activePreset ? getDrawerContextOptions(activePreset) : null;
     const context = contextOptions ? buildStoryboardContextPreview(contextOptions) : null;
+    const { cacheFriendly, stableHistory } = getRpCachePolicy(activePreset, store.activeRpChat?.id);
     return `
         <aside class="qin-rp-float-drawer is-right" id="rp_drawer_right">
             <div class="qin-dir-col-head">
@@ -1132,6 +1177,15 @@ function renderRightDrawerHtml(activePreset, cfg) {
                 ${
                     activePreset
                         ? `
+                        <div>
+                            <label class="qin-check-mini">
+                                <input type="checkbox" id="rp_p_cache_friendly" aria-describedby="rp_p_cache_friendly_help" ${cacheFriendly ? 'checked' : ''} />
+                                <span>${tr("缓存优先", "Cache-friendly context")}</span>
+                            </label>
+                            <p class="qin-meta-dim qin-rp-context-preview-note" id="rp_p_cache_friendly_help">${stableHistory && !cacheFriendly
+                                ? tr("这个旧预设已按批裁剪历史。开启后，关键词触发的世界书也会移到对话尾部。", "This older preset already trims history in batches. Turn this on to also move keyword-activated lore to the end.")
+                                : tr("批量裁剪聊天历史，将关键词触发的世界书放在对话尾部。", "Trim chat history in batches and place keyword-activated lore at the end of the conversation.")}</p>
+                        </div>
                         <details class="qin-box qin-rp-context-settings" id="rp_context_settings" ${rpRuntime.contextSettingsOpen ? 'open' : ''}>
                             <summary class="qin-param-group-head"><span>${icon('chevronDown', 12)} ${tr("生成与历史设置", "Generation and history settings")}</span></summary>
                             <div class="qin-two-col" style="gap:8px;">
@@ -1161,7 +1215,9 @@ function renderRightDrawerHtml(activePreset, cfg) {
                                     <span>${tr("历史视频提示词条数", "Max historical video prompts")}</span>
                                     <input type="number" class="qin-input mono" id="rp_p_hist_vid" value="${escapeHtml(activePreset.params?.max_history_video_prompts ?? '')}" step="1" min="0" max="9999" placeholder="${tr("不限", "Unlimited")}" aria-describedby="rp_history_prompt_help" />
                                 </label>
-                                <p class="qin-meta-dim" id="rp_history_prompt_help">${tr("留空不限，填 0 则省略该类提示词。", "Leave blank for unlimited. Enter 0 to omit this prompt type.")}</p>
+                                <p class="qin-meta-dim" id="rp_history_prompt_help">${stableHistory
+                                    ? tr("留空不限，填 0 则省略。正数预算在批量裁剪时生效，两次裁剪之间可暂时超出。", "Leave blank for unlimited. Enter 0 to omit. Positive limits apply at batch trims and can be exceeded between trims.")
+                                    : tr("留空不限，填 0 则省略该类提示词。", "Leave blank for unlimited. Enter 0 to omit this prompt type.")}</p>
                             </div>
                         </details>
 
@@ -1299,6 +1355,7 @@ function renderRpVideoEngineField() {
 
 function renderRpTelaVideoSettings(rp) {
     const mode = getRpTelaMode(rp);
+    const { mode: sizeMode, scale } = telaStoryboardSizeSettings({ rp, video: store.config.video });
     return `<div class="qin-box qin-rp-reference-settings">
         <div class="qin-field-bar">
             <span data-rp-tela-connection class="qin-meta-dim" role="status">${tr("正在读取 Tela 连接状态…", "Checking Tela connection…")}</span>
@@ -1306,7 +1363,7 @@ function renderRpTelaVideoSettings(rp) {
         </div>
         <label class="qin-field"><span>${tr("Tela 生成模式", "Tela generation mode")}</span>
             <select class="qin-select" id="rp_tela_video_mode">
-                <option value="fl2va" ${mode === 'fl2va' ? 'selected' : ''}>${tr("FL2VA · 文生视频 / 首帧", "FL2VA · Text to video / first frame")}</option>
+                <option value="fl2va" ${mode === 'fl2va' ? 'selected' : ''}>${tr("FL2VA · 文生视频 / 首尾帧", "FL2VA · Text to video / first and last frames")}</option>
                 <option value="ref2va" ${mode === 'ref2va' ? 'selected' : ''}>${tr("Ref2VA · 多参考图", "Ref2VA · Multiple references")}</option>
             </select>
         </label>
@@ -1315,6 +1372,17 @@ function renderRpTelaVideoSettings(rp) {
             <span>${tr("有分镜成图时用作第 1 张参考图", "Use storyboard image as the first reference when available")}</span></label>
             ${renderRpReferencePicker(rp, 'video', tr('额外参考图', "Extra references"), '')}
             <p class="qin-meta-dim">${tr("Ref2VA 接收 1–5 张图片。选中的分镜成图排第一，其余按添加顺序排列。", "Ref2VA accepts 1–5 images. The selected storyboard image comes first, followed by other images in the order added.")}</p>`}
+        ${mode === 'fl2va' ? `<label class="qin-field"><span>${tr('视频分辨率', 'Video resolution')}</span>
+            <select class="qin-select" id="rp_tela_size_mode">
+                <option value="scale" ${sizeMode === 'scale' ? 'selected' : ''}>${tr('按首帧比例和倍率', 'Scale to the first frame')}</option>
+                <option value="fixed" ${sizeMode === 'fixed' ? 'selected' : ''}>${tr('固定宽高（沿用 Tela 分镜参数）', 'Fixed dimensions (use saved Tela settings)')}</option>
+            </select>
+        </label>
+        ${sizeMode === 'scale' ? `<div class="qin-inline-row">
+            <label class="qin-inline-row" for="rp_tela_scale">${tr('倍率', 'Scale')} <input class="qin-input" id="rp_tela_scale" type="number" min="0.1" max="4" step="0.01" value="${scale}" style="width:80px"></label>
+            <div class="qin-btn-group">${[0.5, 0.75, 1].map(value => `<button type="button" class="qin-btn-xs" data-rp-tela-scale="${value}" aria-pressed="${value === scale}">${value}×</button>`).join('')}</div>
+        </div>
+        <p class="qin-meta-dim">${tr('按图片的实际宽高计算，再对齐到 32 的倍数。只有尾帧时按尾帧计算，无图时沿用保存的宽高。', 'Uses the actual image dimensions, aligned to multiples of 32. Uses the last frame if it is the only image, or saved dimensions with no images.')}</p>` : ''}` : ''}
         <p class="qin-meta-dim">${tr("在 Tela 视频画布点「保存为分镜参数」，这里会沿用对应模式的参数。", "Click Save as Storyboard Settings in Tela to reuse the parameters for this mode.")}</p>
     </div>`;
 }
@@ -1338,6 +1406,12 @@ function bindRpVideoEngineSettings(root, ctx) {
     root.querySelector('#rp_tela_video_mode')?.addEventListener('change', e => {
         store.updateConfig(c => (c.rp.telaVideoMode = e.target.value), { immediate: true });
     });
+    root.querySelector('#rp_tela_size_mode')?.addEventListener('change', e => {
+        store.updateConfig(c => (c.rp.telaSizeMode = e.target.value), { immediate: true });
+    });
+    const saveTelaScale = value => store.updateConfig(c => (c.rp.telaResolutionScale = normalizeTelaFrameScale(value)), { immediate: true });
+    root.querySelector('#rp_tela_scale')?.addEventListener('change', e => saveTelaScale(e.target.value));
+    root.querySelectorAll('[data-rp-tela-scale]').forEach(button => button.addEventListener('click', () => saveTelaScale(button.dataset.rpTelaScale)));
     root.querySelector('#rp_goto_tela')?.addEventListener('click', () => {
         rpRuntime.activePanel = null;
         rpRuntime.telaConnection = null;
@@ -1352,7 +1426,9 @@ function bindRpVideoEngineSettings(root, ctx) {
         connection = {
             workspaceId, checkedAt: Date.now(),
             status: requestTela('/state', { workspaceId }).then(state => {
-                return state.connected ? [tr('Tela 已连接', "Tela connected"), state.version, state.privacy?.enabled && tr('隐私模式', "Private mode")].filter(Boolean).join(' · ') : tr('Tela 尚未连接，请先在视频画布配置', "Tela disconnected. Configure it in the video canvas first.");
+                return state.connected ? [tr('Tela 已连接', "Tela connected"), state.version, state.privacy?.enabled &&
+                    (state.privacy.outputStorage === 'library' ? tr('算力端内存运行，成品保存本地', "Compute RAM mode, outputs saved locally")
+                        : tr('重启工作室以启用成品本地保存', "Restart studio to save private outputs locally"))].filter(Boolean).join(' · ') : tr('Tela 尚未连接，请先在视频画布配置', "Tela disconnected. Configure it in the video canvas first.");
             }).catch(() => tr('无法读取 Tela 连接状态，请到视频画布检查', "Could not check Tela connection. Check the video canvas.")),
         };
         rpRuntime.telaConnection = connection;
@@ -1479,6 +1555,8 @@ function renderRpMessage(msg, mIdx, messages, cfg, activeChar, snap) {
     const swipes = Array.isArray(msg.swipes) ? msg.swipes : [msg.content];
     const activeSwipe = Number(msg.activeSwipe) || 0;
     const speakerName = isUser ? cfg.llm?.userName || tr('导演', "Director") : activeChar?.name || 'AI';
+    const cacheUsage = !isUser && msg.swipeUsages?.[activeSwipe]
+        ? formatPromptCacheUsage(msg.swipeUsages[activeSwipe]) : '';
 
     let bodyHtml = '';
     if (isEditing) {
@@ -1505,6 +1583,7 @@ function renderRpMessage(msg, mIdx, messages, cfg, activeChar, snap) {
                       <strong class="qin-rp-speaker">${escapeHtml(speakerName)}</strong>
                       <span class="qin-meta-dim">#${mIdx + 1}</span>
                       ${!isUser ? renderReplyTime(msg.swipeTimes?.[activeSwipe] ?? msg.createdAt) : ''}
+                      ${cacheUsage ? `<span class="qin-meta-dim">${escapeHtml(cacheUsage)}</span>` : ''}
                       ${
                           !isUser && swipes.length > 1
                               ? `<span class="qin-rp-swipes">
@@ -1991,6 +2070,7 @@ function bindRpEvents(root, ctx, activePreset, activeChar) {
         const res = await studioApi.saveRpPreset({
             name: name.trim(),
             description: '自定义 RP 与分镜格式预设',
+            params: { cache_friendly: true },
             entries: [
                 {
                     id: `e_${Date.now()}`,
@@ -2050,6 +2130,23 @@ function bindRpEvents(root, ctx, activePreset, activeChar) {
     root.querySelector('#rp_p_topp')?.addEventListener('change', e => savePresetPatch(p => (p.params.top_p = normalizeSamplingValue(e.target.value, 0.92))));
     root.querySelector('#rp_p_maxtok')?.addEventListener('change', e => savePresetPatch(p => (p.params.max_tokens = Math.max(128, Number(e.target.value) || 2048))));
     root.querySelector('#rp_p_hist')?.addEventListener('change', e => savePresetPatch(p => (p.params.max_history_messages = Math.max(2, Number(e.target.value) || 30))));
+    root.querySelector('#rp_p_cache_friendly')?.addEventListener('change', async e => {
+        const input = e.target;
+        const previous = activePreset.params?.cache_friendly;
+        input.disabled = true;
+        try {
+            await savePresetPatch(p => {
+                p.params ??= {};
+                p.params.cache_friendly = input.checked;
+            });
+        } catch (err) {
+            activePreset.params.cache_friendly = previous;
+            input.checked = previous === true;
+            showToast(err?.message || tr('保存缓存优先设置失败', "Failed to save cache-friendly context settings"), 'error');
+        } finally {
+            input.disabled = false;
+        }
+    });
     root.querySelector('#rp_context_settings')?.addEventListener('toggle', e => {
         if (e.target.isConnected) rpRuntime.contextSettingsOpen = e.target.open;
     });
@@ -2285,6 +2382,11 @@ function bindRpEvents(root, ctx, activePreset, activeChar) {
             triggerRpCardImage(genImgBtn.dataset.msgId, Number(genImgBtn.dataset.slotIdx), key, activeChar);
             return;
         }
+        const genChainBtn = e.target.closest('[data-rp-gen-chain]');
+        if (genChainBtn) {
+            triggerRpCardSequence(genChainBtn.dataset.rpGenChain, Number(genChainBtn.dataset.slotIdx));
+            return;
+        }
         const genVidBtn = e.target.closest('[data-rp-gen-vid]');
         if (genVidBtn) {
             const key = genVidBtn.dataset.rpGenVid;
@@ -2361,14 +2463,13 @@ function bindRpEvents(root, ctx, activePreset, activeChar) {
     });
 }
 
-function getCardPromptText(cardKey, kind = 'image') {
+function getCardPromptText(cardKey, kind = 'image', match) {
     const [, msgId, , idxStr] = /^(.*):([0-9]+):([0-9]+)$/.exec(cardKey) || [];
     const msg = store.activeRpChat?.messages.find(x => x.id === msgId);
     if (!msg || cardKey !== storyboardCardKey(msg, Number(idxStr))) return '';
     const scopedKey = scopedStoryboardCardKey(cardKey);
     const history = msg.mediaHistory?.[cardKey];
-    const matches = parseMediaAndPromptTags(msg.content || '', getReplyTagConfig(msg));
-    const m = matches[Number(idxStr)];
+    const m = match ?? getStoryboardCards(msg.content || '', getReplyTagConfig(msg)).find(card => card.index === Number(idxStr));
     return kind === 'video'
         ? rpRuntime.videoPromptOverrides.get(scopedKey) ?? history?.videoPrompt ?? m?.videoPrompt ?? ''
         : rpRuntime.promptOverrides.get(scopedKey) ?? history?.imagePrompt ?? m?.prompt ?? '';
@@ -2457,11 +2558,14 @@ async function recordRpMediaOutcome(source, task, item) {
     if (store.auth.user?.userId !== task.workspaceId || rpRuntime.deletingChatIds.has(source.chatId)) return;
     resetPrivateVideoWorkspace();
     const key = `${source.workspaceId}/${source.chatId}/${source.cardKey}`;
-    if (item?.ephemeral || task.telaPrivacy) {
+    if (item?.ephemeral) {
         if (task.kind === 'video' && item?.ephemeral) {
             if (!rpRuntime.privateVideos.has(key)) rpRuntime.privateVideos.set(key, { items: [] });
             const entry = rpRuntime.privateVideos.get(key);
-            if (!entry.items.some(vid => vid.id === item.id)) entry.items.push({ ...item, sourceItemId: task.sourceItemId, sourceImageUrl: task.sourceImageUrl });
+            if (!entry.items.some(vid => vid.id === item.id)) entry.items.push({
+                ...item, sourceItemId: task.sourceItemId, sourceImageUrl: task.sourceImageUrl,
+                lastFrameItemId: task.lastFrameItemId, lastFrameCardKey: task.lastFrameCardKey,
+            });
             entry.selectedId = item.id;
             rpRuntime.privateVideoCheckedAt = 0;
             checkPrivateVideoAvailability();
@@ -2469,13 +2573,17 @@ async function recordRpMediaOutcome(source, task, item) {
         }
         return;
     }
+    if (task.telaPrivacy && !item) return;
     if (item && task.kind === 'video') {
         const entry = rpRuntime.privateVideos.get(key);
         if (entry) delete entry.selectedId;
     }
     const failure = task.status === 'error' ? mediaFailureRecord(task) : null;
     try {
-        if (item) await saveStoryboardMediaChange(source, { kind: task.kind, itemId: item.id, sourceItemId: task.sourceItemId });
+        if (item) await saveStoryboardMediaChange(source, {
+            kind: task.kind, itemId: item.id, sourceItemId: task.sourceItemId,
+            ...(task.lastFrameCardKey ? { lastFrameItemId: task.lastFrameItemId, lastFrameCardKey: task.lastFrameCardKey } : {}),
+        });
         const completedRemoteTaskId = task.terminalRemoteTaskId || (item ? task.remoteTaskId : undefined);
         await saveRpMediaError(source, failure, task.finishedAt, { completedRemoteTaskId, completedRemoteTaskKind: task.kind });
     } catch (err) {
@@ -2541,26 +2649,30 @@ async function uploadRpReferences(kind, files) {
     }
 }
 
-function triggerRpCardImage(msgId, slotIdx, cardKey, character, imageQueueOptions) {
+const activeMediaTask = task => task.status === 'queued' || task.status === 'running';
+
+function triggerRpCardImage(msgId, slotIdx, cardKey, character, imageQueueOptions, match) {
     const source = getStoryboardCardSource(cardKey, msgId);
     if (!source) return;
     const cardId = scopedStoryboardCardKey(cardKey);
     const tasks = queueEngine.getSnapshot().tasks.filter(task => task.cardId === cardId && task.workspaceId === source.workspaceId);
-    if (tasks.some(task => ['queued', 'running'].includes(task.status))) return;
+    const inProgress = tasks.find(task => task.kind === 'image' && activeMediaTask(task));
+    if (inProgress) return inProgress;
     const message = store.activeRpChat?.messages.find(msg => msg.id === msgId);
     const pending = getPendingMediaTask(message?.mediaHistory?.[cardKey], tasks, 'image');
     const options = pending ? {
         engine: 'cloud_api', remoteTaskId: pending.remoteTaskId, cloudImageProfileId: pending.cloudImageProfileId,
     } : imageQueueOptions ?? getRpImageQueueOptions();
     if (!options) return;
-    const raw = getCardPromptText(cardKey, 'image');
+    const raw = getCardPromptText(cardKey, 'image', match);
     if (!pending && !String(raw || '').trim()) {
         showToast(tr('这一镜缺少画面提示词。可检查主预设的媒体捕捉规则，或点「微调词」手动填写。', "This shot has no image prompt. Check the preset media capture rules or enter a prompt in Edit Prompt."), 'warn', 6500);
         return;
     }
     const finalPrompt = buildEffectiveImagePrompt(raw, character);
-    queueEngine.enqueueImage({
-        title: tr(`分镜 #${slotIdx + 1}${pending ? tr(' · 取回成图', " · Retrieve image") : ''}`, tr.format`Storyboard #${slotIdx + 1}${pending ? tr(' · 取回成图', " · Retrieve image") : ''}`),
+    const number = match?.number ?? slotIdx + 1;
+    return queueEngine.enqueueImage({
+        title: tr(`分镜 #${number}${pending ? tr(' · 取回成图', " · Retrieve image") : ''}`, tr.format`Storyboard #${number}${pending ? tr(' · 取回成图', " · Retrieve image") : ''}`),
         prompt: finalPrompt,
         ...options,
         sourceTag: 'storyboard',
@@ -2568,7 +2680,7 @@ function triggerRpCardImage(msgId, slotIdx, cardKey, character, imageQueueOption
         onRemoteTask: task => recordRpRemoteTask(source, task),
         onError: (_err, task) => recordRpMediaOutcome(source, task),
         onComplete: (item, task) => recordRpMediaOutcome(source, task, item),
-    });
+    })[0];
 }
 
 function getRpTelaQueueOptions(prompt, image) {
@@ -2596,24 +2708,50 @@ function getRpTelaQueueOptions(prompt, image) {
     };
 }
 
-function triggerRpCardVideo(msgId, slotIdx, cardKey) {
+function triggerRpCardSequence(msgId, group) {
+    const msg = store.activeRpChat?.messages.find(message => message.id === msgId);
+    if (!msg || rpRuntime.streamingMsgId === msgId) return;
+    if (!supportsStoryboardFramePair()) return showToast(storyboardFramePairHint(), 'warn');
+    const cards = getStoryboardCards(msg.content || '', getReplyTagConfig(msg));
+    const bySlot = new Map(cards.map(card => [card.index, card]));
+    let queued = 0;
+    for (const card of cards) {
+        if (card.mediaGroup === group && card.hasVideo && !card.videoIncomplete &&
+            triggerRpCardVideo(msgId, card.index, storyboardCardKey(msg, card.index), { bySlot, quiet: true })) queued++;
+    }
+    if (queued) showToast(tr(`已入队 ${queued} 段视频，将复用相邻段的交接帧`, tr.format`Queued ${queued} clips with shared transition frames`), 'info');
+}
+
+function triggerRpCardVideo(msgId, slotIdx, cardKey, { bySlot, quiet = false } = {}) {
     const source = getStoryboardCardSource(cardKey, msgId);
     if (!source) return;
     const cardId = scopedStoryboardCardKey(cardKey);
     const tasks = queueEngine.getSnapshot().tasks.filter(task => task.cardId === cardId && task.workspaceId === source.workspaceId);
-    if (tasks.some(task => ['queued', 'running'].includes(task.status))) return;
+    if (tasks.some(task => task.kind === 'video' && activeMediaTask(task))) return;
     const chat = store.activeRpChat;
     const msg = chat?.messages.find(x => x.id === msgId);
+    if (!msg || rpRuntime.streamingMsgId === msgId) return;
+    bySlot ??= new Map(getStoryboardCards(msg.content || '', getReplyTagConfig(msg)).map(card => [card.index, card]));
+    const match = bySlot.get(slotIdx);
+    if (!match) return;
     const hist = msg?.mediaHistory?.[cardKey];
     const pending = getPendingMediaTask(hist, tasks, 'video');
+    const hasLinkedFrames = !pending && match.mediaGroup != null && match.hasVideo;
+    const useTelaFirst = !pending && getRpVideoEngine() === 'tela' && getRpTelaMode() === 'fl2va' &&
+        store.config.rp.telaUseStoryboardFrame !== false && match.hasVideo && Boolean(match.prompt);
+    if (hasLinkedFrames && !supportsStoryboardFramePair()) return showToast(storyboardFramePairHint(), 'warn');
     const usesStoryboardFrame = usesLocalStoryboardFrame();
     const activeImg = pending ? hist?.images?.find(image => image.id === pending.sourceItemId)
         : usesStoryboardFrame ? hist?.images?.[hist.activeImgIdx || 0] : null;
-    if (!pending && usesStoryboardFrame && !activeImg) return showToast(tr('请先生成本镜图片再生成视频', "Generate an image for this shot before generating video"), 'warn');
-    const vidPrompt = getCardPromptText(cardKey, 'video');
+    if (!pending && !hasLinkedFrames && usesStoryboardFrame && !activeImg) return showToast(tr('请先生成本镜图片再生成视频', "Generate an image for this shot before generating video"), 'warn');
+    const vidPrompt = getCardPromptText(cardKey, 'video', match);
+    if (hasLinkedFrames && !vidPrompt.trim()) return showToast(tr('请填写视频动作提示词。', 'Enter a video motion prompt.'), 'warn');
     let options;
     if (pending) {
-        options = { engine: 'cloud_api', remoteTaskId: pending.remoteTaskId, remoteTaskPhase: pending.remoteTaskPhase, cloudVideoProfileId: pending.cloudVideoProfileId };
+        options = {
+            engine: 'cloud_api', remoteTaskId: pending.remoteTaskId, remoteTaskPhase: pending.remoteTaskPhase, cloudVideoProfileId: pending.cloudVideoProfileId,
+            lastFrameItemId: pending.lastFrameItemId, lastFrameCardKey: pending.lastFrameCardKey,
+        };
     } else if (getRpVideoEngine() === 'tela') {
         options = getRpTelaQueueOptions(vidPrompt, hist?.images?.[hist.activeImgIdx || 0]);
         if (!options) return;
@@ -2628,11 +2766,31 @@ function triggerRpCardVideo(msgId, slotIdx, cardKey) {
         } catch (err) {
             return showToast(err.message, 'warn');
         }
-        if (!activeImg && !vidPrompt.trim() && !options.storyboardReferences?.length && !options.cloudRefUrls?.length &&
+        if (!hasLinkedFrames && !activeImg && !vidPrompt.trim() && !options.storyboardReferences?.length && !options.cloudRefUrls?.length &&
             !options.firstFrameUrl && !options.lastFrameUrl) return showToast(tr('请填写视频动作提示词或添加视频素材', "Enter a motion prompt or add video assets"), 'warn');
     }
-    queueEngine.enqueueVideo({
-        title: tr(`分镜视频 #${slotIdx + 1}${pending ? tr(' · 取回视频', " · Retrieve video") : ''}`, tr.format`Storyboard video #${slotIdx + 1}${pending ? tr(' · 取回视频', " · Retrieve video") : ''}`),
+    let frames;
+    if (hasLinkedFrames || useTelaFirst) {
+        frames = resolveStoryboardFrames(match, slot => {
+            const frameCard = bySlot.get(slot);
+            if (!frameCard) return null;
+            const frameKey = storyboardCardKey(msg, slot);
+            const history = msg.mediaHistory?.[frameKey];
+            const image = history?.images?.[history.activeImgIdx ?? 0];
+            if (image) return { image };
+            const frameId = scopedStoryboardCardKey(frameKey);
+            const recent = queueEngine.getSnapshot().tasks.find(task =>
+                task.cardId === frameId && task.workspaceId === source.workspaceId && task.kind === 'image');
+            if (recent && activeMediaTask(recent)) return { task: recent };
+            if (recent?.status === 'done' && recent.resultItem?.url) return { image: recent.resultItem };
+            const task = triggerRpCardImage(msgId, slot, frameKey, getActiveCharacter(), undefined, frameCard);
+            return task ? { task } : null;
+        }, { useFirst: useTelaFirst });
+        if (!frames) return;
+        if (match.lastFrameSlot != null) frames.lastFrameCardKey = storyboardCardKey(msg, match.lastFrameSlot);
+    }
+    const task = queueEngine.enqueueVideo({
+        title: tr(`分镜视频 #${match.number}${pending ? tr(' · 取回视频', " · Retrieve video") : ''}`, tr.format`Storyboard video #${match.number}${pending ? tr(' · 取回视频', " · Retrieve video") : ''}`),
         prompt: vidPrompt,
         sourceImageUrl: activeImg?.url,
         sourceItemId: activeImg?.id,
@@ -2640,13 +2798,15 @@ function triggerRpCardVideo(msgId, slotIdx, cardKey) {
         sourceHeight: activeImg?.height,
         storyboardWithoutFrame: !usesStoryboardFrame,
         ...options,
+        ...frames,
         sourceTag: 'storyboard',
         cardId,
         onRemoteTask: task => recordRpRemoteTask(source, task),
         onError: (_err, task) => recordRpMediaOutcome(source, task),
         onComplete: (item, task) => recordRpMediaOutcome(source, task, item),
     });
-    showToast(pending ? tr('已加入视频取回队列', "Added to video retrieval queue") : tr('已将该分镜送入视频队列', "Storyboard shot added to video queue"), 'info');
+    if (!quiet) showToast(pending ? tr('已加入视频取回队列', "Added to video retrieval queue") : tr('已将该分镜送入视频队列', "Storyboard shot added to video queue"), 'info');
+    return task;
 }
 
 async function createAndSelectNewChat(character, title = '新剧本对话') {
@@ -2710,6 +2870,8 @@ async function runLlmIntoMessage(targetMsg, historyBeforeTarget) {
     const chat = store.activeRpChat;
     const workspaceId = store.auth.user?.userId;
     const index = targetMsg.activeSwipe || 0;
+    const { cacheFriendly, stableHistory } = getRpCachePolicy(preset, chat.id);
+    const isLatestReply = chat.messages.at(-1)?.id === targetMsg.id;
 
     rpRuntime.streamingMsgId = targetMsg.id;
     rpRuntime.streamStartedAt = performance.now();
@@ -2739,9 +2901,10 @@ async function runLlmIntoMessage(targetMsg, historyBeforeTarget) {
             const snap = queueEngine.getSnapshot();
             replyTemplate.innerHTML = renderMessageBody(targetMsg, character, snap, (match, slot) => {
                 const key = storyboardCardKey(targetMsg, slot);
+                const signature = JSON.stringify([match.rawMatch, match.number, match.mediaGroup, match.tailFrameNumber, match.isTailFrame, match.sequenceVideoCount]);
                 const previous = renderedTags.get(key);
-                renderedTags.set(key, match.rawMatch);
-                return previous === match.rawMatch && existingCards.has(key)
+                renderedTags.set(key, signature);
+                return previous === signature && existingCards.has(key)
                     ? `<div data-rp-card="${escapeHtml(key)}" data-rp-keep-card></div>`
                     : renderInlineMediaCard(targetMsg, match, slot, character, snap);
             });
@@ -2754,24 +2917,36 @@ async function runLlmIntoMessage(targetMsg, historyBeforeTarget) {
         if (timer) timer.textContent = elapsedReplyTime();
     }, 1000);
     try {
-        // 流式正文可能先露出可操作的分镜，先保存新候选，后续任务才能定位它。
-        await persistActiveChat(chat, character, workspaceId);
-        if (!llm?.model) throw new Error(tr('未配置分镜对话模型，请在「设置 → 配置 Key」选择模型', "Storyboard chat model not configured. Select a model in Settings → Configure Key."));
-        const assembled = buildRpMessages({
+        const request = llm?.model ? buildRpRequest({
             preset, character, chatMessages: historyBeforeTarget,
             userName: store.config.llm?.userName || '导演',
             userPersona: store.config.llm?.userPersona || '',
             tagConfig,
             legacyTagConfig: getLegacyTagConfig(),
             worldBooks: resolveActiveWorldBooks(store.worldBooks, character),
-        });
+            sessionKey: chat.id,
+            historyWindow: isLatestReply ? chat.historyWindow : null,
+        }) : null;
+        if (isLatestReply && request?.historyWindow) chat.historyWindow = request.historyWindow;
+        // 流式正文可能先露出可操作的分镜，先保存新候选，后续任务才能定位它。
+        await persistActiveChat(chat, character, workspaceId);
+        if (!request) throw new Error(tr('未配置分镜对话模型，请在「设置 → 配置 Key」选择模型', "Storyboard chat model not configured. Select a model in Settings → Configure Key."));
+        let usage = null;
         const fullText = await studioApi.streamLlmChat(
             {
                 provider: llm.provider || 'openai_compat',
                 baseUrl: llm.baseUrl || '',
                 apiKey: llm.apiKey || '',
                 model: llm.model,
-                messages: assembled,
+                messages: request.messages,
+                chatId: chat.id,
+                cacheFriendly,
+                stableHistory,
+                promptCacheKey: llm.promptCacheKey,
+                openAiApiMode: llm.openAiApiMode,
+                streamUsage: llm.streamUsage,
+                anthropicCacheTtl: llm.anthropicCacheTtl,
+                anthropicSessionHeader: llm.anthropicSessionHeader,
                 temperature: preset?.params?.temperature ?? 0.85,
                 top_p: preset?.params?.top_p ?? 0.92,
                 max_tokens: preset?.params?.max_tokens ?? 2048,
@@ -2780,6 +2955,7 @@ async function runLlmIntoMessage(targetMsg, historyBeforeTarget) {
             },
             {
                 signal: rpRuntime.streamAbort.signal,
+                onUsage: value => { usage = value; },
                 onReasoning: chunk => {
                     let versions = replyReasoning.get(targetMsg);
                     if (!versions) replyReasoning.set(targetMsg, versions = []);
@@ -2798,6 +2974,8 @@ async function runLlmIntoMessage(targetMsg, historyBeforeTarget) {
                 },
             },
         );
+        targetMsg.swipeUsages ??= [];
+        targetMsg.swipeUsages[index] = usage || {};
         targetMsg.content = fullText;
         if (Array.isArray(targetMsg.swipes)) targetMsg.swipes[index] = fullText;
     } catch (err) {
@@ -2805,7 +2983,11 @@ async function runLlmIntoMessage(targetMsg, historyBeforeTarget) {
         const message = stopped ? tr('已手动停止模型输出', "Model generation stopped manually") : (err?.message || tr('对话 API 调用失败', "Chat API call failed"));
         let origin;
         try {
-            origin = new URL(llm?.baseUrl || (llm?.provider === 'gemini' ? 'https://generativelanguage.googleapis.com' : 'https://api.openai.com')).origin;
+            const defaultLlmOrigins = {
+                gemini: 'https://generativelanguage.googleapis.com',
+                anthropic: 'https://api.anthropic.com',
+            };
+            origin = new URL(llm?.baseUrl || defaultLlmOrigins[llm?.provider] || 'https://api.openai.com').origin;
         } catch { /* 填错的地址可能嵌有凭据。 */ }
         const details = [llm?.model && tr(`模型：${llm.model}`, tr.format`Model: ${llm.model}`), llm?.model && origin && tr(`服务地址：${origin}`, tr.format`Service URL: ${origin}`), tr(`用时：${Math.round((performance.now() - rpRuntime.streamStartedAt) / 1000)} 秒`, tr.format`Elapsed: ${Math.round((performance.now() - rpRuntime.streamStartedAt) / 1000)}s`),
             tr(`已收到正文：${targetMsg.content.length} 个字符`, tr.format`Received content: ${targetMsg.content.length} characters`), (stopped ? message : (err?.detail || message))].filter(Boolean);
@@ -2834,11 +3016,11 @@ async function runLlmIntoMessage(targetMsg, historyBeforeTarget) {
         }
     }
     if (!targetMsg.swipeErrors?.[index] && store.activeRpChat === chat && store.config.rp?.autoGenerateOnReply && targetMsg.content) {
-        const matches = parseMediaAndPromptTags(targetMsg.content, tagConfig).filter(match => match.prompt);
+        const matches = getStoryboardCards(targetMsg.content, tagConfig).filter(match => match.prompt);
         if (matches.length > 0) {
             const imageQueueOptions = getRpImageQueueOptions();
             if (!imageQueueOptions) return;
-            matches.forEach(({ index: slot }) => triggerRpCardImage(targetMsg.id, slot, storyboardCardKey(targetMsg, slot), character, imageQueueOptions));
+            matches.forEach(match => triggerRpCardImage(targetMsg.id, match.index, storyboardCardKey(targetMsg, match.index), character, imageQueueOptions, match));
             showToast(tr(`已自动捕捉到 ${matches.length} 个分镜标签并入队生图`, tr.format`Automatically captured ${matches.length} storyboard tags and queued images`), 'info');
         }
     }
@@ -3117,20 +3299,37 @@ function openCharacterEditorModal(existingChar) {
     document.body.appendChild(modal);
 }
 
+function renderFreeformTaskStatus(task) {
+    if (!task) return '';
+    if (task.status === 'error') return renderMediaFailure(mediaFailureRecord(task));
+    if (!activeMediaTask(task)) return '';
+    return `<div class="qin-live-progress is-compact" data-live-task="${escapeHtml(task.id)}">
+        <div class="qin-live-progress-top">
+            <span data-live-stage>${escapeHtml(formatQueueStageText(task))}</span>
+            <strong data-live-percent>${task.progress}%</strong>
+        </div>
+        <div class="qin-progress-track"><div class="qin-progress-fill" style="width:${Math.max(5, task.progress)}%"></div></div>
+    </div>`;
+}
+
 /**
  * 兼容保留的「自由粘贴拆镜模式」（粘贴任意含标签长文本批量抽镜）
  */
 function renderFreeformPasteMode(root, ctx, rp, tagCfg, snap) {
     if (root.querySelector('[data-ff-vid-holder] video')) releaseActiveInlineVideo();
     const rawText = store.config.studioDraft?.storyboardText ?? '';
-    const parsed = parseMediaAndPromptTags(rawText, tagCfg);
+    const parsed = getStoryboardCards(rawText, tagCfg);
+    const bySlot = new Map(parsed.map(card => [card.index, card]));
     const imageMatches = parsed.filter(match => match.prompt);
     const useTela = getRpVideoEngine() === 'tela';
     const workspaceId = store.auth.user?.userId;
-    if (rpRuntime.freeformResults?.workspaceId !== workspaceId || rpRuntime.freeformResults?.text !== rawText) {
-        rpRuntime.freeformResults = { workspaceId, text: rawText, slots: new Map() };
+    const captureKey = JSON.stringify(tagCfg);
+    if (rpRuntime.freeformResults?.workspaceId !== workspaceId || rpRuntime.freeformResults?.text !== rawText || rpRuntime.freeformResults?.captureKey !== captureKey) {
+        rpRuntime.freeformResults = { workspaceId, text: rawText, captureKey, id: `ff-${Date.now()}-${Math.random().toString(36).slice(2)}`, slots: new Map() };
     }
     const resultContext = rpRuntime.freeformResults;
+    const taskCardId = index => `${workspaceId}/${resultContext.id}/${index}`;
+    const getFreeformTask = (tasks, index, kind) => tasks.find(task => task.cardId === taskCardId(index) && task.kind === kind);
 
     root.innerHTML = `
         <div class="qin-rp-shell">
@@ -3156,17 +3355,22 @@ function renderFreeformPasteMode(root, ctx, rp, tagCfg, snap) {
                             parsed.length > 0
                                 ? parsed
                                       .map(
-                                          (m, idx) => {
+                                          m => {
+                                    const idx = m.index;
                                     const result = resultContext.slots.get(idx);
+                                    const task = snap.tasks.find(item => item.cardId === taskCardId(idx));
                                     return `
                                     <article class="qin-panel qin-sb-card">
                                         <div class="qin-sb-card-head">
-                                            <span class="qin-badge is-accent">${tr("镜号 #", "Shot #")}${idx + 1}</span>
+                                            <span class="qin-badge is-accent">${m.isTailFrame && !m.hasVideo ? tr('尾帧', 'Last frame') : tr('镜号', 'Shot')} #${m.number}</span>
+                                            ${m.tailFrameNumber ? `<span class="qin-meta-dim">${tr(`尾帧 #${m.tailFrameNumber}`, tr.format`Last frame #${m.tailFrameNumber}`)}</span>` : ''}
                                             <div class="qin-btn-group">
+                                                ${useTela && supportsStoryboardFramePair() && m.sequenceVideoCount > 1 ? `<button type="button" class="qin-btn-xs qin-btn-accent" data-ff-chain="${idx}">${icon('film', 11)} ${tr(`生成整段（${m.sequenceVideoCount} 段）`, tr.format`Generate sequence (${m.sequenceVideoCount})`)}</button>` : ''}
                                                 ${m.prompt ? `<button type="button" class="qin-btn-xs qin-btn-accent" data-ff-gen="${idx}">${icon('play', 11)} ${tr("入队生图", "Queue image")}</button>` : ''}
                                                 ${useTela && m.videoPrompt ? `<button type="button" class="qin-btn-xs" data-ff-tela="${idx}">${icon('film', 11)} ${tr("Tela 生成视频", "Generate video with Tela")}</button>` : ''}
                                             </div>
                                         </div>
+                                        <div data-ff-status="${escapeHtml(taskCardId(idx))}">${renderFreeformTaskStatus(task)}</div>
                                         <pre class="qin-prompt-pre">${escapeHtml(m.prompt || '')}</pre>
                                         ${useTela && m.videoPrompt ? `<pre class="qin-prompt-pre">${escapeHtml(m.videoPrompt)}</pre>` : ''}
                                         ${result?.image ? `<img class="qin-rp-img" src="${escapeHtml(result.image.url)}" alt="${tr("分镜成图", "Storyboard image")}" />${renderMediaTiming(result.image)}` : ''}
@@ -3208,6 +3412,38 @@ function renderFreeformPasteMode(root, ctx, rp, tagCfg, snap) {
         resultContext.slots.set(index, slot);
         if (kind === 'video' && item.ephemeral) checkPrivateVideoAvailability();
         if (store.activeView === 'storyboard' && store.config.rp.mode === 'freeform') store.emit('rp');
+    };
+    const queueFreeformImage = (card, options = getRpImageQueueOptions()) => {
+        const current = getFreeformTask(queueEngine.getSnapshot().tasks, card.index, 'image');
+        if (current && activeMediaTask(current)) return current;
+        if (!options || !card.prompt) return;
+        return queueEngine.enqueueImage({
+            title: tr(`自由分镜 #${card.number}`, tr.format`Freeform shot #${card.number}`), prompt: card.prompt, ...options,
+            cardId: taskCardId(card.index),
+            onComplete: item => setResult(card.index, 'image', item),
+        })[0];
+    };
+    const queueFreeformVideo = card => {
+        const { index, number, videoPrompt } = card;
+        const current = getFreeformTask(queueEngine.getSnapshot().tasks, index, 'video');
+        if (current && activeMediaTask(current)) return;
+        if (card.mediaGroup != null && !supportsStoryboardFramePair()) return showToast(storyboardFramePairHint(), 'warn');
+        const options = getRpTelaQueueOptions(videoPrompt, resultContext.slots.get(index)?.image);
+        if (!options) return;
+        const useFirst = getRpTelaMode() === 'fl2va' && rp.telaUseStoryboardFrame !== false && Boolean(card.prompt);
+        const frames = resolveStoryboardFrames(card, slot => {
+            const image = resultContext.slots.get(slot)?.image;
+            if (image) return { image };
+            const frame = bySlot.get(slot);
+            const task = frame && queueFreeformImage(frame);
+            return task ? { task } : null;
+        }, { useFirst });
+        if (!frames) return;
+        return queueEngine.enqueueVideo({
+            title: tr(`自由分镜视频 #${number}`, tr.format`Freeform video shot #${number}`), prompt: videoPrompt, ...options, ...frames,
+            cardId: taskCardId(index),
+            onComplete: item => setResult(index, 'video', item),
+        });
     };
     const removeFreeformVideo = (slot, id) => {
         slot.videos = (slot.videos || []).filter(item => item.id !== id);
@@ -3261,35 +3497,27 @@ function renderFreeformPasteMode(root, ctx, rp, tagCfg, snap) {
     root.querySelector('#ff_batch_all')?.addEventListener('click', () => {
         const imageQueueOptions = getRpImageQueueOptions();
         if (!imageQueueOptions) return;
-        imageMatches.forEach(match => queueEngine.enqueueImage({
-            title: tr(`自由分镜 #${match.index + 1}`, tr.format`Freeform shot #${match.index + 1}`), prompt: match.prompt, ...imageQueueOptions,
-            onComplete: item => setResult(match.index, 'image', item),
-        }));
+        imageMatches.forEach(match => queueFreeformImage(match, imageQueueOptions));
         showToast(tr(`已将 ${imageMatches.length} 张分镜入队生图`, tr.format`Queued ${imageMatches.length} shots for image generation`), 'info');
     });
     root.querySelectorAll('[data-ff-gen]').forEach(btn => {
         btn.addEventListener('click', () => {
-            const m = parsed[Number(btn.dataset.ffGen)];
-            if (m) {
-                const imageQueueOptions = getRpImageQueueOptions();
-                if (!imageQueueOptions) return;
-                queueEngine.enqueueImage({
-                    title: tr(`自由分镜 #${m.index + 1}`, tr.format`Freeform shot #${m.index + 1}`), prompt: m.prompt, ...imageQueueOptions,
-                    onComplete: item => setResult(m.index, 'image', item),
-                });
+            const card = bySlot.get(Number(btn.dataset.ffGen));
+            if (card && queueFreeformImage(card)) {
                 showToast(tr('已加入生图队列', "Added to image queue"), 'info');
             }
         });
     });
     root.querySelectorAll('[data-ff-tela]').forEach(button => button.addEventListener('click', () => {
-        const index = Number(button.dataset.ffTela);
-        const prompt = parsed[index]?.videoPrompt || '';
-        const options = getRpTelaQueueOptions(prompt, resultContext.slots.get(index)?.image);
-        if (!options) return;
-        queueEngine.enqueueVideo({
-            title: tr(`自由分镜视频 #${index + 1}`, tr.format`Freeform video shot #${index + 1}`), prompt, ...options,
-            onComplete: item => setResult(index, 'video', item),
-        });
-        showToast(tr('已将分镜送入 Tela 视频队列', "Storyboard shot added to Tela video queue"), 'info');
+        const card = bySlot.get(Number(button.dataset.ffTela));
+        if (card && queueFreeformVideo(card)) showToast(tr('已将分镜送入 Tela 视频队列', "Storyboard shot added to Tela video queue"), 'info');
+    }));
+    root.querySelectorAll('[data-ff-chain]').forEach(button => button.addEventListener('click', () => {
+        const group = Number(button.dataset.ffChain);
+        let queued = 0;
+        for (const card of parsed) {
+            if (card.mediaGroup === group && card.hasVideo && !card.videoIncomplete && queueFreeformVideo(card)) queued++;
+        }
+        if (queued) showToast(tr(`已入队 ${queued} 段视频，将复用相邻段的交接帧`, tr.format`Queued ${queued} clips with shared transition frames`), 'info');
     }));
 }

@@ -5,6 +5,7 @@ import path from 'node:path';
 import os from 'node:os';
 import fs from 'node:fs/promises';
 import { createTelaWorkspace } from '../server/tela-workspace.mjs';
+import { createStorageManager } from '../server/storage.mjs';
 import { parseTelaRender, telaOutputKind } from '../server/tela-protocol.mjs';
 import {
     deleteTelaVideo, downloadTelaVideo, submitTelaVideo, waitForTelaVideo,
@@ -384,20 +385,36 @@ test('H3 图像、局部重绘、Remake 的素材与参数组合校验', () => {
     assert.throws(() => parse({ mode: 'image', firstFrame: id(1, 'png') }), /FL2VA/);
 });
 
-test('隐私运行里不能输出图片', { timeout: 20_000 }, async t => {
+test('隐私文生图和静帧重绘在远端 tmpfs 运行，并把 PNG 持久保存到本地', { timeout: 20_000 }, async t => {
     const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'qin-tela-private-image-'));
     t.after(() => fs.rm(dataDir, { recursive: true, force: true }));
     const config = { mode: 'ssh', executable: 'tela', sshHost: 'example.com', shareGpu: false };
     const ownerRoot = path.join(dataDir, 'users', 'owner', 'tela');
     await fs.mkdir(ownerRoot, { recursive: true });
     await fs.writeFile(path.join(ownerRoot, 'connection.json'), JSON.stringify(config));
+    const storage = createStorageManager(dataDir);
+    const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
+    const seen = [];
     const workspace = createTelaWorkspace({
-        dataDir, storage: { getConfig: async () => ({}) },
+        dataDir, storage,
         readJsonBody: async req => JSON.parse(await readBody(req)),
         sendJson: (res, status, body) => json(res, status, body), serveStaticFile: async () => false, authority: () => {},
         runnerFactory: async () => ({
             join: path.posix.join, url: 'http://127.0.0.1:1', version: async () => 'sfumato tela 0.5.1 (abi v4)',
             info: async () => ({ modelsDir: '/models', models: { checkpoints: [], loras: [], refmods: [] } }), close() {},
+            stage: async () => assert.fail('该任务不应创建普通远端目录'),
+            async privateRender({ dir, files, outputKind, args, reserve }) {
+                assert.match(dir, /^\/dev\/shm\/qdc_tela_[a-f0-9]{32}$/);
+                assert.equal(outputKind, 'image');
+                assert.ok(args.includes(`${dir}/output.png`));
+                assert.ok(args.includes(`@${dir}/prompt.txt`));
+                assert.ok(files.every(file => Buffer.isBuffer(file.buffer)));
+                const valid = files.find(file => file.name === 'prompt.txt').buffer.toString() !== '损坏输出';
+                const buffer = valid ? png : Buffer.from('not a PNG');
+                seen.push(files.length);
+                reserve.add(buffer.length);
+                return { buffer, durationMs: 987 };
+            },
         }),
     });
     t.after(() => workspace.close());
@@ -407,8 +424,48 @@ test('隐私运行里不能输出图片', { timeout: 20_000 }, async t => {
     });
     const post = (route, method, body) => fetch(app + prefix + route, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
     assert.equal((await post('/privacy', 'PUT', { enabled: true, limit: 1 })).status, 200);
-    await post('/connect', 'POST', config);
-    const result = await post('/jobs', 'POST', { prompt: '测试', mode: 'image', width: 512, height: 512 });
-    assert.equal(result.status, 400);
-    assert.match((await result.json()).error, /隐私运行暂不支持图片输出/);
+    assert.equal((await post('/connect', 'POST', config)).status, 200);
+    const image = { prompt: '文生图', mode: 'image', width: 512, height: 512 };
+    const preview = await (await post('/preview', 'POST', image)).json();
+    assert.equal(preview.transport, 'cli');
+    assert.match(preview.command, /\/dev\/shm\/qdc_tela_[^']+\/output\.png/);
+    async function render(body) {
+        const response = await post('/jobs', 'POST', body);
+        assert.equal(response.status, 202);
+        const { job } = await response.json();
+        assert.equal(job.privateExecution, true);
+        for (const deadline = Date.now() + 10_000; Date.now() < deadline;) {
+            const { job: detail } = await (await fetch(app + prefix + '/jobs/' + job.id)).json();
+            if (['completed', 'failed'].includes(detail.status)) return detail;
+            await new Promise(resolve => setTimeout(resolve, 15));
+        }
+        assert.fail('图片任务未结束');
+    }
+    async function upload(name) {
+        const response = await fetch(app + prefix + '/assets?name=' + name, { method: 'POST', body: png });
+        assert.equal(response.status, 201);
+        const asset = await response.json();
+        assert.equal(asset.ephemeral, true);
+        return asset.id;
+    }
+    const original = await render(image);
+    const canvas = await upload('canvas.png');
+    const mask = await upload('mask.png');
+    const retouch = await render({ mode: 'inpaint', prompt: '静帧重绘', canvas, mask });
+    assert.deepEqual(seen, [1, 3]);
+    for (const job of [original, retouch]) {
+        assert.equal(job.status, 'completed', job.error);
+        assert.equal(job.result.mediaType, 'image');
+        assert.equal(job.result.ephemeral, undefined);
+        assert.equal(job.result.prompt, undefined);
+        assert.deepEqual([job.result.width, job.result.height, job.result.durationMs], [1, 1, 987]);
+        assert.match(job.result.url, /^\/media\/owner\/img_.+\.png$/);
+    }
+    const broken = await render({ ...image, prompt: '损坏输出' });
+    assert.equal(broken.status, 'failed');
+    assert.match(broken.error, /PNG/);
+    assert.equal((await post('/privacy/clear', 'POST')).status, 200);
+    const freshStorage = createStorageManager(dataDir);
+    assert.deepEqual((await freshStorage.getGallery('owner')).map(item => item.id), [retouch.result.id, original.result.id]);
+    assert.deepEqual(await fs.readFile(freshStorage.resolveMediaFile('owner', retouch.result.filename)), png);
 });

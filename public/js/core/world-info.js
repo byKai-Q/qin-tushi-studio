@@ -287,6 +287,13 @@ function messageText(message) {
     return typeof message === 'string' ? message : String(message?.content ?? '');
 }
 
+function stableProbability(sessionKey, bookId, entryId, text) {
+    const input = JSON.stringify([sessionKey, bookId, entryId, text]);
+    let hash = 2166136261;
+    for (let index = 0; index < input.length; index++) hash = Math.imul(hash ^ input.charCodeAt(index), 16777619);
+    return (hash >>> 0) / 4294967296;
+}
+
 /**
  * 根据最近的聊天消息，计算本次请求应注入哪些世界书条目。
  *
@@ -294,7 +301,8 @@ function messageText(message) {
  * - 条目被禁用、内容为空则跳过；constant 条目总是候选；其余需主关键词命中（任意一个），且次关键词满足 selectiveLogic。
  * - 扫描范围：条目 scanDepth，其次世界书 scanDepth，其次参数 scanDepth，最后 4 条最近消息。
  * - 大小写与整词：条目设置优先，其次世界书设置。
- * - 概率：probability < 100 且 useProbability 不为 false 时按 random() 掷骰（constant 条目同样受概率控制）。
+ * - 概率：probability < 100 且 useProbability 不为 false 时抽样（constant 条目同样受概率控制）。
+ *   启用稳定抽样时按会话、条目及扫描内容确定结果，缓存优先模式也会优先给常驻条目分配预算。
  * - 预算：按 order 从高到低占用字符预算，遇到第一个放不下的条目就停止（与酒馆一致，低优先级被舍弃）；budgetChars 为 0 表示不限。
  * - 输出顺序：同一位置内按 order 升序，order 越大越靠近对话。
  * - 位置：before_char / after_char 注入角色设定前 / 后；depth 按 depth 与 role 插入聊天记录；an_top / an_bottom
@@ -302,9 +310,11 @@ function messageText(message) {
  *
  * 已知限制（有意不做）：不支持递归扫描（条目内容再触发其他条目）、条目分组、sticky / cooldown / delay、向量匹配。
  *
- * @param {{ books: object[], messages: Array<string|{content:string}>, scanDepth?: number, budgetChars?: number, random?: () => number }} options
+ * @param {{ books: object[], messages: Array<string|{content:string}>, scanDepth?: number, budgetChars?: number, random?: () => number, cacheFriendly?: boolean, stableSampling?: boolean, sessionKey?: string }} options
  */
-export function activateWorldInfo({ books = [], messages = [], scanDepth, budgetChars, random = Math.random } = {}) {
+export function activateWorldInfo({
+    books = [], messages = [], scanDepth, budgetChars, random = Math.random, cacheFriendly = false, stableSampling = cacheFriendly, sessionKey = '',
+} = {}) {
     const recent = messages.map(messageText);
     const candidates = [];
     const stats = { overflow: 0, rolledOut: 0 };
@@ -315,11 +325,12 @@ export function activateWorldInfo({ books = [], messages = [], scanDepth, budget
             const order = sequence++;
             if (entry.enabled === false || !String(entry.content || '').trim()) continue;
             let reason = '';
+            let haystack = '';
             if (entry.constant) {
                 reason = 'constant';
             } else if (entry.keys?.length) {
                 const depth = entry.scanDepth ?? book.scanDepth ?? scanDepth ?? WORLD_INFO_DEFAULT_SCAN_DEPTH;
-                const haystack = depth > 0 ? recent.slice(-depth).join('\n') : '';
+                haystack = depth > 0 ? recent.slice(-depth).join('\n') : '';
                 const options = {
                     caseSensitive: entry.caseSensitive ?? book.caseSensitive ?? false,
                     matchWholeWords: entry.matchWholeWords ?? book.matchWholeWords ?? false,
@@ -327,9 +338,12 @@ export function activateWorldInfo({ books = [], messages = [], scanDepth, budget
                 if (entry.keys.some(key => matchesKey(key, haystack, options)) && secondaryPasses(entry, haystack, options)) reason = 'keyword';
             }
             if (!reason) continue;
-            if (entry.useProbability !== false && entry.probability < 100 && !(random() * 100 < entry.probability)) {
-                stats.rolledOut++;
-                continue;
+            if (entry.useProbability !== false && entry.probability < 100) {
+                const roll = stableSampling ? stableProbability(sessionKey, book.id, entry.id, haystack) : random();
+                if (!(roll * 100 < entry.probability)) {
+                    stats.rolledOut++;
+                    continue;
+                }
             }
             candidates.push({ book, entry, reason, sequence: order });
         }
@@ -338,15 +352,19 @@ export function activateWorldInfo({ books = [], messages = [], scanDepth, budget
     const budget = budgetChars ?? WORLD_INFO_DEFAULT_BUDGET_CHARS;
     const accepted = [];
     let used = 0;
-    for (const item of candidates.slice().sort((a, b) => b.entry.order - a.entry.order || a.sequence - b.sequence)) {
-        const length = item.entry.content.length;
-        if (budget > 0 && used + length > budget) {
-            stats.overflow = candidates.length - accepted.length;
-            break;
+    const byPriority = (a, b) => b.entry.order - a.entry.order || a.sequence - b.sequence;
+    const pools = cacheFriendly
+        ? [candidates.filter(item => item.entry.constant), candidates.filter(item => !item.entry.constant)]
+        : [candidates];
+    for (const pool of pools) {
+        for (const item of pool.sort(byPriority)) {
+            const length = item.entry.content.length;
+            if (budget > 0 && used + length > budget) break;
+            used += length;
+            accepted.push(item);
         }
-        used += length;
-        accepted.push(item);
     }
+    stats.overflow = candidates.length - accepted.length;
 
     const row = ({ book, entry, reason }) => {
         const authorNote = entry.position === 'an_top' || entry.position === 'an_bottom';

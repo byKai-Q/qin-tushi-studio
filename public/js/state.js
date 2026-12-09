@@ -8,6 +8,7 @@
 import { bindWorkspaceUser, studioApi } from './api.js';
 import { DEFAULT_NOVELAI_NEGATIVE } from './core/novelai-client.js';
 import { createDefaultCloudConfig } from './core/cloud-presets.js';
+import { LLM_PROTOCOLS, withLlmProtocol } from './core/llm-profile.js';
 
 export function createDefaultConfig() {
     return {
@@ -150,7 +151,10 @@ export function createDefaultConfig() {
             cloudEditProfileId: '', // 云端改图使用的已保存生图档案 ID，留空则自动选第一个已配置完整的
             cloudAttachOverlay: false, // 云端改图时是否把带编号标记的示意图作为附加参考图一并发送
             useVisionApi: false,
-            visionProvider: 'gemini', // 'gemini' | 'openai_compat'
+            visionProfileId: '',
+            visionProfileModel: '',
+            visionProfileProvider: '',
+            visionProvider: 'gemini', // 'gemini' | 'openai_compat' | 'anthropic'
             visionBaseUrl: '',
             visionApiKey: '',
             visionModel: 'gemini-2.5-flash',
@@ -159,12 +163,13 @@ export function createDefaultConfig() {
         // 大语言模型（RP / 剧本分镜引擎）配置
         llm: {
             activeProfileId: 'llm_default',
+            editorProfileId: '',
             modelSelections: {},
             profiles: [
                 {
                     id: 'llm_default',
                     name: '默认 OpenAI 兼容端点',
-                    provider: 'openai_compat', // 'openai_compat' | 'gemini'
+                    provider: 'openai_compat', // 'openai_compat' | 'gemini' | 'anthropic'
                     baseUrl: 'https://api.openai.com/v1',
                     apiKey: '',
                     model: 'gpt-4o-mini',
@@ -279,13 +284,45 @@ function mergeWorkspaceConfig(base, incoming) {
     return merged;
 }
 
-function resolveLlmProfileFor(config, scope) {
+const LLM_SCOPES = ['storyboard', 'director', 'workshop', 'vision'];
+
+function savedLlmProtocol(config, scope) {
+    const provider = scope === 'vision' ? config.director?.visionProfileProvider : config.llm?.modelSelections?.[scope]?.provider;
+    return LLM_PROTOCOLS.includes(provider) ? provider : '';
+}
+
+export function resolveLlmProfileFor(config, scope) {
     const profiles = config.llm?.profiles || [];
+    const provider = savedLlmProtocol(config, scope);
+    if (scope === 'vision') {
+        const vision = config.director || {};
+        const linked = profiles.find(profile => profile.id === vision.visionProfileId);
+        if (!linked) return null;
+        const profile = vision.visionProfileModel ? { ...linked, model: vision.visionProfileModel } : linked;
+        return withLlmProtocol(profile, provider);
+    }
     const selection = config.llm?.modelSelections?.[scope];
     const savedProfile = profiles.find(profile => profile.id === selection?.profileId);
-    if (savedProfile) return { ...savedProfile, model: selection.model || savedProfile.model };
+    if (savedProfile) return withLlmProtocol({ ...savedProfile, model: selection.model || savedProfile.model }, provider);
     const defaultProfileId = (scope !== 'storyboard' && config.agent?.llmProfileId) || config.llm?.activeProfileId;
     return profiles.find(profile => profile.id === defaultProfileId) || profiles[0] || null;
+}
+
+export function resolveDirectorVisionProfile(config) {
+    const vision = config.director || {};
+    const linked = resolveLlmProfileFor(config, 'vision');
+    if (linked) return linked;
+    return {
+        provider: vision.visionProvider || 'gemini',
+        baseUrl: vision.visionBaseUrl || '',
+        apiKey: vision.visionApiKey || '',
+        model: vision.visionModel || '',
+        promptCacheKey: vision.visionPromptCacheKey,
+        openAiApiMode: vision.visionOpenAiApiMode,
+        streamUsage: vision.visionStreamUsage,
+        anthropicCacheTtl: vision.visionAnthropicCacheTtl,
+        anthropicSessionHeader: vision.visionAnthropicSessionHeader,
+    };
 }
 
 class StudioStore {
@@ -327,21 +364,59 @@ class StudioStore {
         this._savedCloudConfig = null;
     }
 
-    getActiveLlmProfile() {
+    getLlmEditorProfile() {
         const list = this.config.llm?.profiles || [];
-        return list.find(p => p.id === this.config.llm?.activeProfileId) || list[0] || null;
+        const { editorProfileId, activeProfileId } = this.config.llm || {};
+        return list.find(p => p.id === editorProfileId) || list.find(p => p.id === activeProfileId) || list[0] || null;
     }
 
     getLlmProfileFor(scope) {
         return resolveLlmProfileFor(this.config, scope);
     }
 
-    setLlmSelection(scope, profileId, model) {
-        const modelId = String(model || '').trim();
-        if (!['storyboard', 'director', 'workshop'].includes(scope) || !modelId ||
+    getLlmProtocol(scope) {
+        return savedLlmProtocol(this.config, scope);
+    }
+
+    setLlmSelection(scope, profileId, model = '') {
+        if (!LLM_SCOPES.includes(scope)) return;
+        if ((scope !== 'vision' || profileId) &&
             !(this.config.llm?.profiles || []).some(profile => profile.id === profileId)) return;
+        const modelId = String(model || '').trim();
         this.updateConfig(config => {
-            config.llm.modelSelections = { ...config.llm.modelSelections, [scope]: { profileId, model: modelId } };
+            if (scope === 'vision') {
+                if (config.director.visionProfileId !== profileId) config.director.visionProfileProvider = '';
+                config.director.visionProfileId = profileId;
+                config.director.visionProfileModel = profileId ? modelId : '';
+            } else {
+                const previous = config.llm.modelSelections?.[scope];
+                const provider = previous?.profileId === profileId ? savedLlmProtocol(config, scope) : '';
+                config.llm.modelSelections = {
+                    ...config.llm.modelSelections,
+                    [scope]: { profileId, model: modelId, ...(provider ? { provider } : {}) },
+                };
+            }
+        }, { immediate: true, topic: 'agent_silent' });
+    }
+
+    setLlmProtocol(scope, provider) {
+        if (!LLM_SCOPES.includes(scope) || (provider !== '' && !LLM_PROTOCOLS.includes(provider))) return;
+        const profile = this.getLlmProfileFor(scope);
+        if (!profile) return;
+        this.updateConfig(config => {
+            if (scope === 'vision') {
+                config.director.visionProfileProvider = provider;
+            } else {
+                const saved = config.llm.modelSelections?.[scope];
+                config.llm.modelSelections = {
+                    ...config.llm.modelSelections,
+                    [scope]: {
+                        profileId: profile.id,
+                        model: saved?.profileId === profile.id ? saved.model || '' : '',
+                        ...(provider ? { provider } : {}),
+                    },
+                };
+            }
         }, { immediate: true, topic: 'agent_silent' });
     }
 

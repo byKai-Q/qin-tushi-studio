@@ -1,11 +1,12 @@
 import { getLanguage, t as tr } from '../i18n.js';
-import { copyTextToClipboard, escapeHtml, formatBytes, formatGenerationDuration, mountVideoThumbnails, renderVideoThumbnail } from '../canvas-utils.js';
+import { copyTextToClipboard, escapeHtml, formatGenerationDuration, inspectAndResizeImage, mountVideoThumbnails, renderVideoThumbnail } from '../canvas-utils.js';
 import { icon } from '../icons.js';
 import { store } from '../state.js';
 import { studioApi } from '../api.js';
 import { showToast } from '../ui-kit.js';
 import { removeAfterExit } from '../motion.js';
 import { requestTela, telaWorkspaceMediaPath, uploadTelaAsset } from '../core/tela-client.js';
+import { computeTelaFrameSize, normalizeTelaFrameScale, telaStoryboardSizeSettings } from '../core/tela-frame-size.js';
 import { TELA_OPTIONAL_PARAMS, parseTelaOptionalParamValue, telaParamAvailable } from '../core/tela-optional-params.js';
 
 const DEFAULT_FRONTEND_PORT = 8289;
@@ -242,12 +243,12 @@ function viewMarkup() {
         <section class="qin-panel qin-tela-panel qin-tela-privacy">
             <div class="qin-tela-heading"><h3>${tr("隐私运行", "Private execution")}</h3><span class="qin-tela-status" data-el="privacy-status" role="status">${tr("读取设置中…", "Loading settings…")}</span></div>
             <div class="qin-tela-actions">
-                <label class="qin-inline-row qin-tela-privacy-toggle"><input type="checkbox" data-el="privacy-enabled" /> ${tr("内存模式", "In-memory mode")}</label>
-                <label class="qin-inline-row">${tr("保留最近", "Keep last")} <input class="qin-input mono" type="number" min="1" max="25" step="1" value="10" data-el="privacy-limit" aria-label="${tr("内存成片保留数量", "In-memory output retention")}" /> ${tr("条成片", "outputs")}</label>
-                ${action('save-privacy', tr('应用上限', "Apply limit"), 'save')}
+                <label class="qin-inline-row qin-tela-privacy-toggle"><input type="checkbox" data-el="privacy-enabled" /> ${tr("算力端内存运行", "Use RAM on the compute host")}</label>
+                <label class="qin-inline-row" data-el="privacy-legacy-limit" hidden>${tr("旧临时成片保留", "Retain legacy temporary outputs")} <input class="qin-input mono" type="number" min="1" max="25" step="1" value="10" data-el="privacy-limit" aria-label="${tr("旧临时成片保留数量", "Legacy temporary output retention")}" /> ${tr("条", "outputs")}</label>
+                ${action('save-privacy', tr('应用上限', "Apply limit"), 'save', 'qin-btn-xs', 'hidden')}
                 ${action('clear-privacy', tr('清空内存素材', "Clear in-memory assets"), 'trash', 'qin-btn-xs is-danger')}
             </div>
-            <p class="qin-tela-note" data-el="privacy-note">${tr("内存模式用于 SSH 云算力，新上传素材及新成片保存在内存，达到上限自动清理最早的成片。", "In-memory mode for SSH compute stores newly uploaded assets and outputs in memory, automatically removing the oldest outputs at the limit.")}</p>
+            <p class="qin-tela-note" data-el="privacy-note">${tr("SSH 算力端在内存盘处理，成品回传后保存到工作室素材库。", "SSH compute uses a RAM disk. Finished media is saved to the studio library.")}</p>
         </section>
 
         <div class="qin-tela-layout">
@@ -265,6 +266,11 @@ function viewMarkup() {
                     <input type="file" data-el="input-files" hidden />
                     ${field(tr('提示词', "Prompt"), ('<textarea class="qin-textarea" name="prompt" rows="4" placeholder="' + tr("写下画面、动作、运镜和声音", "Describe visuals, action, camera motion, and sound") + '" required></textarea>'))}
                     <label class="qin-inline-row" data-el="auto-size-row" hidden><input type="checkbox" name="autoSize" checked /> ${tr("沿用输入素材的尺寸与帧数（帧数填 0）", "Reuse input dimensions and frame count (set frames to 0)")}</label>
+                    <div class="qin-tela-fields" data-el="frame-size-settings">
+                        ${field(tr('视频分辨率', "Video resolution"), choiceInput('frameSizeMode', [['scale', tr('按首帧比例和倍率', "Scale to first frame")], ['fixed', tr('固定宽高', "Fixed dimensions")]]))}
+                        ${field(tr('倍率', "Scale"), numberInput('frameResolutionScale', 0.5, 'min="0.1" max="4" step="any" required'))}
+                    </div>
+                    <p class="qin-tela-note" data-el="frame-size-preview" role="status" hidden></p>
                     <div class="qin-tela-measure">
                         ${field(tr('宽度', "Width"), numberInput('width', 768, 'min="32" max="8192" step="32" required'))}
                         ${field(tr('高度', "Height"), numberInput('height', 448, 'min="32" max="8192" step="32" required'))}
@@ -390,7 +396,7 @@ function viewMarkup() {
                     <a class="qin-btn-xs" data-el="download" download hidden>${icon('download', 13)} ${tr("下载成品", "Download output")}</a>
                 </div>
                 <section class="qin-tela-panel" data-el="private-history" hidden>
-                    <div class="qin-tela-heading"><h3>${tr("内存成片", "In-memory outputs")}</h3><span class="qin-tela-note" data-el="private-count"></span></div>
+                    <div class="qin-tela-heading"><h3>${tr("旧临时成片", "Legacy temporary outputs")}</h3><span class="qin-tela-note" data-el="private-count"></span></div>
                     <div class="qin-tela-private-history" data-el="private-list"></div>
                 </section>
                 ${codePanel(tr('等效 Tela 命令', "Equivalent Tela command"), 'command', true)}
@@ -464,6 +470,8 @@ export function createTelaView({ workspaceId = '', comfyUrl = '', renderPresets 
     let privateJobs = [];
     let savingPrivacy = false;
     const selectedFiles = { first: null, last: null, canvas: null, mask: null, refs: [] };
+    const frameDimensions = new WeakMap();
+    let frameSizeRevision = 0;
     let refmodRefs = [];
     let refmodJob = null;
     let refmodTimer;
@@ -573,16 +581,19 @@ export function createTelaView({ workspaceId = '', comfyUrl = '', renderPresets 
     function renderPrivacy() {
         el('privacy-enabled').checked = privacy.enabled;
         el('privacy-limit').value = privacy.limit;
-        const retained = privacy.retainedVideos || privacy.retainedAssets || privacy.enabled;
-        const usage = retained ? tr(` · ${privacy.retainedVideos || 0}/${privacy.limit} 条成片 · ${privacy.retainedAssets || 0} 个素材 · ${formatBytes(privacy.bytes || 0)}`, tr.format` · ${privacy.retainedVideos || 0}/${privacy.limit} outputs · ${privacy.retainedAssets || 0} assets · ${formatBytes(privacy.bytes || 0)}`) : '';
-        setStatus('privacy-status', `${privacy.enabled ? tr('内存模式已开启', "In-memory mode enabled") : tr('普通保存模式', "Standard storage mode")}${usage}`, privacy.enabled ? 'ok' : '');
-        el('privacy-note').textContent = privacy.supported
-            ? tr('开启后，Tela 新上传素材与新成片只保存在内存。达到上限或内存预算时自动清理，已有落盘素材仍可从素材库读取。', "New Tela uploads and outputs are stored only in memory. The oldest are removed at the retention limit or memory budget. Saved assets remain available in the library.")
-            : tr('内存模式需要 SSH 云算力和远端内存文件系统。请先连接 SSH 云算力。', "In-memory mode requires SSH compute and a remote memory filesystem. Connect to SSH compute first.");
+        const hasLegacy = Boolean(privacy.retainedVideos);
+        el('privacy-legacy-limit').hidden = !hasLegacy;
+        button('save-privacy').hidden = !hasLegacy;
+        setStatus('privacy-status', privacy.enabled ? tr('算力端内存模式已开启', "Compute RAM mode enabled") : tr('普通模式', "Standard mode"), privacy.enabled ? 'ok' : '');
+        el('privacy-note').textContent = !privacy.supported
+            ? tr('内存模式需要 SSH 云算力和远端内存文件系统。请先连接 SSH 云算力。', "RAM mode requires SSH compute and a remote RAM disk. Connect to SSH compute first.")
+            : privacy.outputStorage === 'library'
+                ? tr('算力端在内存盘处理素材和成品。生成的图片和视频回传后保存到工作室素材库，清空内存素材不会删除已入库的作品。', "The compute host processes assets and outputs on a RAM disk. Generated images and videos are saved to the studio library. Clearing memory leaves library items available.")
+                : tr('工作室服务需要重启才能启用成品本地保存。旧临时成片可先下载。', "Restart the studio service to save generated media to the library. Download any legacy temporary outputs first.");
     }
 
     function renderPrivateHistory() {
-        el('private-history').hidden = !privacy.enabled && !privateJobs.length;
+        el('private-history').hidden = !privateJobs.length;
         el('private-count').textContent = tr(`${privateJobs.length}/${privacy.limit} 条`, tr.format`${privateJobs.length}/${privacy.limit} outputs`);
         const list = el('private-list');
         const signature = getLanguage() + ':' + privateJobs.map(item => item.id).join(',');
@@ -635,7 +646,7 @@ export function createTelaView({ workspaceId = '', comfyUrl = '', renderPresets 
             el('privacy-limit').reportValidity();
             return;
         }
-        if (clear && !window.confirm(tr('清空当前账号的所有内存素材和成片？', "Clear all in-memory assets and outputs for this account?"))) return;
+        if (clear && !window.confirm(tr('清空当前账号的内存素材和旧临时成片？已入库的作品会保留。', "Clear in-memory assets and legacy temporary outputs? Library items will be kept."))) return;
         savingPrivacy = true;
         updateButtons();
         setStatus('privacy-status', clear ? tr('正在清理内存…', "Clearing memory…") : tr('正在保存设置…', "Saving settings…"));
@@ -849,6 +860,53 @@ export function createTelaView({ workspaceId = '', comfyUrl = '', renderPresets 
         }
     }
 
+    function frameSizeReference() {
+        if (mode !== 'fl2va' || fieldFor('frameSizeMode').value === 'fixed') return null;
+        return selectedFiles.first || selectedFiles.last;
+    }
+
+    function readFrameDimensions(asset) {
+        if (!frameDimensions.has(asset)) {
+            const measured = (async () => {
+                const response = await fetch(`/api/studio/tela/assets/${encodeURIComponent(asset.id)}`, {
+                    credentials: 'same-origin',
+                    headers: { 'X-Studio-Workspace': workspaceId },
+                });
+                if (!response.ok) throw new Error(`HTTP ${response.status}`);
+                const { naturalWidth, naturalHeight } = await inspectAndResizeImage(await response.blob(), { shouldResize: false });
+                return { width: naturalWidth, height: naturalHeight };
+            })().catch(cause => {
+                frameDimensions.delete(asset);
+                throw new Error(tr('无法读取帧图片尺寸，请重新选择图片或切换到固定宽高。', "Could not read frame dimensions. Select the image again or choose fixed dimensions."), { cause });
+            });
+            frameDimensions.set(asset, measured);
+        }
+        return frameDimensions.get(asset);
+    }
+
+    function updateFrameSizePreview() {
+        const revision = ++frameSizeRevision;
+        const preview = el('frame-size-preview');
+        const scaleMode = mode === 'fl2va' && fieldFor('frameSizeMode').value === 'scale';
+        const asset = frameSizeReference();
+        preview.hidden = !scaleMode;
+        if (!scaleMode) return;
+        if (!asset) {
+            preview.textContent = tr('添加首帧后自动计算宽高。仅有尾帧时按尾帧计算，两帧都空时使用下方的宽高。', "Dimensions follow the first frame, or the last frame if it is the only image. With no frames, use the fields below.");
+            return;
+        }
+        const scale = normalizeTelaFrameScale(fieldFor('frameResolutionScale').value);
+        const frameLabel = asset === selectedFiles.first ? tr('首帧', "First frame") : tr('尾帧', "Last frame");
+        preview.textContent = tr('正在读取图片尺寸…', "Reading image dimensions…");
+        void readFrameDimensions(asset).then(source => {
+            if (revision !== frameSizeRevision) return;
+            const target = computeTelaFrameSize(source.width, source.height, scale);
+            preview.textContent = tr(`${frameLabel} ${source.width}×${source.height} · 输出 ${target.width}×${target.height}`, tr.format`${frameLabel} ${source.width}×${source.height} · Output ${target.width}×${target.height}`);
+        }).catch(error => {
+            if (revision === frameSizeRevision) preview.textContent = error.message;
+        });
+    }
+
     function applyModeUi() {
         const image = outputKind() === 'image';
         const adaptive = mode === 'remake' || mode === 'inpaint';
@@ -857,7 +915,16 @@ export function createTelaView({ workspaceId = '', comfyUrl = '', renderPresets 
         el('auto-size-row').hidden = !adaptive;
         const autoSize = fieldFor('autoSize');
         autoSize.disabled = !adaptive;
-        for (const name of ['width', 'height']) fieldFor(name).disabled = adaptive && autoSize.checked;
+        toggleSection(el('frame-size-settings'), mode === 'fl2va');
+        fieldFor('frameResolutionScale').closest('label').hidden = mode !== 'fl2va' || fieldFor('frameSizeMode').value === 'fixed';
+        fieldFor('frameResolutionScale').disabled = fieldFor('frameResolutionScale').closest('label').hidden;
+        const useFrameSize = Boolean(frameSizeReference());
+        for (const name of ['width', 'height']) {
+            const field = fieldFor(name);
+            field.closest('label').hidden = useFrameSize;
+            field.disabled = useFrameSize || (adaptive && autoSize.checked);
+        }
+        updateFrameSizePreview();
         for (const node of view.querySelectorAll('.qin-tela-video-only')) toggleSection(node, !image);
         const audio = fieldFor('audio');
         const forcedAudio = [...audio.options].find(option => option.value === 'forced');
@@ -1212,12 +1279,20 @@ export function createTelaView({ workspaceId = '', comfyUrl = '', renderPresets 
         const params = readRenderParams();
         if (!params) return;
         const saveMode = mode;
+        const frameSizeMode = fieldFor('frameSizeMode').value;
+        const frameScale = normalizeTelaFrameScale(fieldFor('frameResolutionScale').value);
+        if (saveMode === 'fl2va' && frameSizeReference()) {
+            for (const name of ['width', 'height']) {
+                if (!Number.isInteger(params[name]) || params[name] < 32 || params[name] > 8192 || params[name] % 32) params[name] = RENDER_DEFAULTS[name];
+            }
+        }
         savingRenderPreset = true;
         updateButtons();
         setStatus('render-preset-status', tr('正在保存分镜参数…', "Saving storyboard settings…"));
         try {
             store.updateConfig(config => {
                 config.telaRenderPresets = { ...config.telaRenderPresets, [saveMode]: params };
+                if (saveMode === 'fl2va') Object.assign(config.rp, { telaSizeMode: frameSizeMode, telaResolutionScale: frameScale });
             }, { immediate: true });
             await store.flushConfigSave();
             if (mode === saveMode) setStatus('render-preset-status', tr(`已保存 ${saveMode.toUpperCase()} 分镜参数`, tr.format`Saved ${saveMode.toUpperCase()} storyboard settings`), 'ok');
@@ -1247,12 +1322,12 @@ export function createTelaView({ workspaceId = '', comfyUrl = '', renderPresets 
             return fail(tr('沿用参考音频需要引导视频或参考音频。', "Reusing reference audio requires a motion reference video or reference audio."));
         }
         const slotAssets = mode === 'fl2va' ? [selectedFiles.first, selectedFiles.last] : [...refs, ...(mode === 'inpaint' ? [selectedFiles.canvas, selectedFiles.mask] : [])];
-        const ephemeral = privacy.enabled || el('privacy-enabled').checked || slotAssets.some(asset => asset?.ephemeral);
-        if (ephemeral && outputKind() === 'image') return fail(tr('隐私运行暂不支持图片输出，请先关闭隐私运行。', "Private execution does not currently support image output. Disable it first."));
+        const privateExecution = privacy.enabled || el('privacy-enabled').checked || slotAssets.some(asset => asset?.ephemeral);
+        if (privateExecution && privacy.outputStorage !== 'library') return fail(tr('请重启工作室服务，以启用隐私成品本地保存。', "Restart the studio service to save private render outputs to the library."));
         const payload = {
             ...params,
             mode,
-            ...(ephemeral ? { ephemeral: true } : {}),
+            ...(privateExecution ? { privateExecution: true } : {}),
             prompt: fieldFor('prompt').value.trim(),
             firstFrame: mode === 'fl2va' ? selectedFiles.first?.id || '' : '',
             lastFrame: mode === 'fl2va' ? selectedFiles.last?.id || '' : '',
@@ -1402,7 +1477,9 @@ export function createTelaView({ workspaceId = '', comfyUrl = '', renderPresets 
         setStatus('run-status', job.error ? `${status} · ${job.error}` : status, job.error ? 'error' : output ? 'ok' : '');
         const timing = el('render-time');
         timing.hidden = !job.result;
-        timing.textContent = `${formatGenerationDuration(job.result?.durationMs ?? job.durationMs)}${job.result?.ephemeral ? tr(' · 内存成片', " · In-memory output") : ''}`;
+        const outputStatus = job.result?.ephemeral ? tr(' · 旧临时成片', " · Legacy temporary output")
+            : job.result && job.privateExecution ? tr(' · 已保存到素材库', " · Saved to library") : '';
+        timing.textContent = `${formatGenerationDuration(job.result?.durationMs ?? job.durationMs)}${outputStatus}`;
         el('private-list').querySelectorAll('[data-private-job]').forEach(control => control.classList.toggle('is-active', control.dataset.privateJob === job.id));
         updateButtons();
         if (justCompleted && data.result?.id) {
@@ -1521,12 +1598,18 @@ export function createTelaView({ workspaceId = '', comfyUrl = '', renderPresets 
     async function submit(generate) {
         const payload = generationPayload();
         if (!payload) return;
+        const frameAsset = frameSizeReference();
+        const frameScale = normalizeTelaFrameScale(fieldFor('frameResolutionScale').value);
         const requestedRevision = draftRevision;
         if (generate) starting = true;
         else previewing = true;
         updateButtons();
         setStatus('run-status', generate ? tr('正在提交任务…', "Submitting task…") : tr('正在预览命令…', "Previewing command…"));
         try {
+            if (frameAsset) {
+                const source = await readFrameDimensions(frameAsset);
+                Object.assign(payload, computeTelaFrameSize(source.width, source.height, frameScale));
+            }
             const response = await api(generate ? '/jobs' : '/preview', { method: 'POST', payload });
             if (generate) {
                 showJob(response.job);
@@ -1559,6 +1642,10 @@ export function createTelaView({ workspaceId = '', comfyUrl = '', renderPresets 
         if (event.target === el('extra-param-picker')) button('add-extra-param').disabled = !event.target.value;
         if (event.target === el('refmod-picker')) updateButtons();
         if (event.target === fieldFor('autoSize') || event.target === fieldFor('samplingOverride')) applyModeUi();
+        if (event.target === fieldFor('frameSizeMode')) {
+            clearPreview();
+            applyModeUi();
+        }
         if (event.target === el('input-files')) {
             const files = Array.from(event.target.files);
             event.target.value = '';
@@ -1572,6 +1659,7 @@ export function createTelaView({ workspaceId = '', comfyUrl = '', renderPresets 
         }
     });
     fieldFor('frames').addEventListener('input', updateDuration);
+    fieldFor('frameResolutionScale').addEventListener('input', updateFrameSizePreview);
     form.addEventListener('input', event => {
         if (event.target !== el('extra-param-picker')) clearPreview();
     });
@@ -1687,6 +1775,9 @@ export function createTelaView({ workspaceId = '', comfyUrl = '', renderPresets 
     });
 
     setting('comfyUrl').value = comfyUrl || DEFAULT_COMFY_URL;
+    const frameSizing = telaStoryboardSizeSettings(store.config);
+    fieldFor('frameSizeMode').value = frameSizing.mode;
+    fieldFor('frameResolutionScale').value = frameSizing.scale;
     syncConnectionMode();
     renderGpuSharing(savedShareGpu);
     applyModels();

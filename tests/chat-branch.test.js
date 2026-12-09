@@ -51,16 +51,20 @@ test('对话分支复制指定楼层及素材快照，后续修改、任务回�
         pendingImageTask: { remoteTaskId: 'pending-image', kind: 'image' }, pendingImageTaskAt: 10, closedImageTaskIds: ['old-image'],
         pendingVideoTask: { remoteTaskId: 'pending-video', kind: 'video' }, pendingVideoTaskAt: 11, closedVideoTaskIds: ['old-video'],
     };
-    const sourceResult = await call('POST', chats, { title: '原剧情', messages: [
+    const historyWindow = { start: { id: 'm2', floor: 2 }, mediaThrough: { id: 'm4', floor: 4 } };
+    const usage = { inputTokens: 1536, cacheReadTokens: 1024, cacheWriteTokens: 0 };
+    const sourceResult = await call('POST', chats, { title: '原剧情', historyWindow, messages: [
         { id: 'm1', role: 'assistant', content: '开场', createdAt: 1 },
         { id: 'm2', role: 'user', content: '向前走', createdAt: 2 },
-        { id: 'm3', role: 'assistant', content: '候选二', swipes: ['候选一', '候选二'], activeSwipe: 1, swipeTimes: [3, 4], createdAt: 3, mediaHistory: { [cardKey]: history } },
+        { id: 'm3', role: 'assistant', content: '候选二', swipes: ['候选一', '候选二'], activeSwipe: 1,
+            swipeTimes: [3, 4], swipeUsages: [null, usage], createdAt: 3, mediaHistory: { [cardKey]: history } },
         { id: 'm4', role: 'user', content: '只保留在原剧情中的后续轮次', createdAt: 5 },
     ] });
     assert.equal(sourceResult.status, 200);
     const source = sourceResult.body.chat;
     const sourcePath = `${chats}/${source.id}`;
     const snapshot = (await call('GET', sourcePath)).body.chat;
+    assert.deepEqual(snapshot.historyWindow, historyWindow);
     assert.equal((await call('POST', `${sourcePath}/branch`, {})).status, 400);
     assert.equal((await call('POST', `${sourcePath}/branch`, { messageId: '不存在' })).status, 404);
     assert.equal((await call('POST', `${sourcePath}/branch`, { messageId: 'm3' }, other)).status, 404);
@@ -80,6 +84,9 @@ test('对话分支复制指定楼层及素材快照，后续修改、任务回�
     assert.deepEqual(branch.messages.map(msg => msg.id), ['m1', 'm2', 'm3']);
     assert.deepEqual(alternate.messages.map(msg => msg.id), ['m1', 'm2']);
     assert.deepEqual(branch.messages[2].swipes, snapshot.messages[2].swipes);
+    assert.deepEqual(branch.messages[2].swipeUsages[1], usage);
+    assert.equal(branch.historyWindow, undefined);
+    assert.equal(alternate.historyWindow, undefined);
     assert.equal(branch.messages[2].activeSwipe, 1);
     const branchHistory = branch.messages[2].mediaHistory[cardKey];
     assert.deepEqual(branchHistory.images, snapshot.messages[2].mediaHistory[cardKey].images);
@@ -106,6 +113,19 @@ test('对话分支复制指定楼层及素材快照，后续修改、任务回�
     const originalAfter = (await call('GET', sourcePath)).body.chat;
     assert.deepEqual(originalAfter.messages.map(msg => msg.id), ['m1', 'm2', 'm3', 'm4']);
     assert.deepEqual(originalAfter.messages[2].mediaHistory[cardKey].images.map(item => item.id), [image.id, laterImage.id]);
+    delete originalAfter.historyWindow;
+    delete originalAfter.messages[2].swipeUsages;
+    const oldClient = await call('POST', chats, originalAfter);
+    assert.equal(oldClient.status, 200);
+    assert.deepEqual(oldClient.body.chat.historyWindow, historyWindow);
+    assert.deepEqual(oldClient.body.chat.messages[2].swipeUsages[1], usage);
+    for (const start of [{ id: 'm1', floor: 1 }, historyWindow.start]) {
+        const staleClient = await call('POST', chats, {
+            ...originalAfter, historyWindow: { start, mediaThrough: { id: 'm3', floor: 3 } },
+        });
+        assert.equal(staleClient.status, 200);
+        assert.deepEqual(staleClient.body.chat.historyWindow, historyWindow);
+    }
     const branchPath = `${chats}/${branch.id}`;
     const branchedAfter = (await call('GET', branchPath)).body.chat;
     assert.deepEqual(branchedAfter.messages.map(msg => msg.id), ['m1', 'm2', 'm3', 'm5']);

@@ -1,7 +1,7 @@
 /**
  * 视图：连接与引擎中心（Engines & Connections）
  * 四大清爽子页：
- * 1. AI 大语言模型 API（多档案管理、OpenAI 兼容 / Gemini 原生、/models 拉取、玩家人设 {{user}}）
+ * 1. AI 大语言模型 API（多档案管理、OpenAI 兼容 / Anthropic / Gemini、/models 拉取、玩家人设 {{user}}）
  * 2. ComfyUI 算力与超时（图/视频/导演三端地址、书签、GPU 显存监测、独立超时）
  * 3. NovelAI 旗舰引擎（V5/V4.5/V4/V3、Anlas 查验、Opus 保护）
  * 4. 视觉导演、多账号与迁移（AI 审片视觉 API、多账号隔离入口、局域网地址、STLP 迁移）
@@ -30,7 +30,7 @@ import {
 import { CUSTOM_MEDIA_PROTOCOL as CUSTOM_CLOUD_PROTOCOL } from '../core/cloud-media-inputs.js';
 import { CLOUD_MEDIA_PROTOCOL_CONVERSION_PROMPT } from '../core/cloud-channel-format.js';
 import { formatDurationHint } from '../core/comfy-client.js';
-import { store } from '../state.js';
+import { resolveDirectorVisionProfile, store } from '../state.js';
 import { studioApi } from '../api.js';
 import { novelAiClient, queueEngine, syncClientUrls } from '../queue-engine.js';
 import { escapeHtml, formatBytes, formatTimeAgo, copyTextToClipboard, downloadTextFile } from '../canvas-utils.js';
@@ -39,7 +39,7 @@ import { showToast, bindDatalistDropdown, renderDatalistOptions } from '../ui-ki
 import { removeAfterExit } from '../motion.js';
 import { renderAgentSettingsHtml, bindAgentSettings } from './agent-settings.js';
 import { renderComfyPrivatePanel, bindComfyPrivatePanel } from './comfy-private-panel.js';
-import { loadLlmModelCatalog, saveLlmModelCatalog } from '../model-picker.js';
+import { bindModelPicker, llmProtocolLabel, loadLlmModelCatalog, renderModelPicker, saveLlmModelCatalog } from '../model-picker.js';
 
 let activeSubTab = 'llm'; // 'llm' | 'agent' | 'cloud' | 'comfy' | 'novelai' | 'director_lan'
 let naiStatusCache = null;
@@ -450,16 +450,54 @@ function bindCloudRecovery(root, profile, kind, workspaceId) {
 }
 
 function getDirectorConnection(config) {
+    const profile = resolveDirectorVisionProfile(config);
     return {
-        provider: config.visionProvider === 'gemini' ? 'gemini' : 'openai_compat',
-        baseUrl: String(config.visionBaseUrl || '').trim(),
-        apiKey: String(config.visionApiKey || '').trim(),
+        provider: profile.provider,
+        baseUrl: String(profile.baseUrl || '').trim(),
+        apiKey: String(profile.apiKey || '').trim(),
     };
+}
+
+function renderLlmCacheFields(profile, prefix, { streaming = false } = {}) {
+    if (profile.provider === 'anthropic') {
+        return `<label class="qin-field">
+            <span>${t('缓存保留时间', 'Cache lifetime')}</span>
+            <select class="qin-select" id="${prefix}_cache_ttl">
+                <option value="5m" ${profile.anthropicCacheTtl !== '1h' ? 'selected' : ''}>${t('5 分钟（默认）', '5 minutes (default)')}</option>
+                <option value="1h" ${profile.anthropicCacheTtl === '1h' ? 'selected' : ''}>${t('1 小时（写入费用较高）', '1 hour (higher write cost)')}</option>
+            </select>
+        </label>
+        <label class="qin-check-mini">
+            <input type="checkbox" id="${prefix}_session_header" ${profile.anthropicSessionHeader === true ? 'checked' : ''}>
+            <span>${t('向 Anthropic 中转站发送会话头', 'Send the session header to Anthropic relays')} <code>X-Session-ID</code></span>
+        </label>`;
+    }
+    if (profile.provider === 'gemini') return '';
+    return `<label class="qin-field">
+        <span>${t('OpenAI 兼容接口', 'OpenAI-compatible endpoint')}</span>
+        <select class="qin-select" id="${prefix}_api_mode">
+            <option value="auto" ${!['chat', 'responses'].includes(profile.openAiApiMode) ? 'selected' : ''}>${t('自动（新款 GPT 优先使用 Responses）', 'Auto (prefer Responses for newer GPT models)')}</option>
+            <option value="chat" ${profile.openAiApiMode === 'chat' ? 'selected' : ''}>Chat Completions</option>
+            <option value="responses" ${profile.openAiApiMode === 'responses' ? 'selected' : ''}>Responses</option>
+        </select>
+    </label>
+    <label class="qin-field">
+        <span>${t('会话缓存路由键', 'Session cache routing key')} <code>prompt_cache_key</code></span>
+        <select class="qin-select" id="${prefix}_cache_key">
+            <option value="auto" ${!['on', 'off'].includes(profile.promptCacheKey) ? 'selected' : ''}>${t('自动（官方与兼容接口均尝试）', 'Auto (try on official and compatible endpoints)')}</option>
+            <option value="on" ${profile.promptCacheKey === 'on' ? 'selected' : ''}>${t('启用（接口拒收时自动回退）', 'On (retry without the field if rejected)')}</option>
+            <option value="off" ${profile.promptCacheKey === 'off' ? 'selected' : ''}>${t('关闭', 'Off')}</option>
+        </select>
+    </label>
+    ${streaming ? `<label class="qin-check-mini">
+        <input type="checkbox" id="${prefix}_stream_usage" ${profile.streamUsage !== false ? 'checked' : ''}>
+        <span>${t('请求流式用量统计（接口拒收时自动回退）', 'Request streaming usage (retry without the field if rejected)')}</span>
+    </label>` : ''}`;
 }
 
 function getDirectorCatalog(config) {
     const catalog = directorModelCatalog;
-    if (!catalog || catalog.config !== config || catalog.workspaceId !== store.auth.user?.userId) return null;
+    if (!catalog || catalog.config !== config.director || catalog.workspaceId !== store.auth.user?.userId) return null;
     const connection = getDirectorConnection(config);
     return Object.keys(connection).every(key => connection[key] === catalog.connection[key]) ? catalog : null;
 }
@@ -468,7 +506,7 @@ function updateDirectorCatalogControls(root) {
     const select = root.querySelector('#dir_cfg_model_list');
     if (!select) return;
     const config = store.config.director;
-    const catalog = getDirectorCatalog(config);
+    const catalog = getDirectorCatalog(store.config);
     const models = catalog?.models || [];
     const button = root.querySelector('#dir_cfg_fetch_models');
     button.disabled = Boolean(catalog?.loading);
@@ -509,9 +547,10 @@ export function renderEnginesView(root, ctx) {
     const cfg = store.config;
     const nai = cfg.novelai || {};
     const dcfg = cfg.director || {};
-    const visionConnection = getDirectorConnection(dcfg);
     const llm = cfg.llm || { profiles: [], activeProfileId: '', userName: '导演', userPersona: '' };
-    const activeLlm = store.getActiveLlmProfile();
+    const visionProfile = resolveDirectorVisionProfile(cfg);
+    const linkedVisionProfile = store.getLlmProfileFor('vision');
+    const activeLlm = store.getLlmEditorProfile();
     const cloud = cfg.cloud || { imageProfiles: [], videoProfiles: [] };
     const activeCloudImg = store.getActiveCloudImageProfile();
     const mupixartActive = activeCloudImg?.protocol === MUPIXART_SD55_PROTOCOL;
@@ -576,7 +615,7 @@ export function renderEnginesView(root, ctx) {
                             <div class="qin-panel-head">
                                 <div>
                                     <h2>${t("对话模型（LLM API）", "Chat models (LLM API)")}</h2>
-                                    <span class="qin-meta-dim">${t("驱动「分镜对话」里的实时角色扮演，并自动写出图片 / 视频提示词；请求由服务端转发，不受浏览器跨域限制", "Powers live roleplay in Storyboard Chat and generates image/video prompts. Server proxy bypasses browser CORS restrictions.")}</span>
+                                    <span class="qin-meta-dim">${t('每份 API 档案保存地址、Key 和默认协议。下面可为各入口单独选择调用协议。', 'Each API profile stores a URL, key, and default protocol. Set individual request protocols for each feature below.')}</span>
                                 </div>
                                 <div class="qin-btn-group">
                                     <button type="button" class="qin-btn" id="llm_add_profile">${icon('plus', 14)} ${t("新增 API 档案", "Add API profile")}</button>
@@ -585,10 +624,10 @@ export function renderEnginesView(root, ctx) {
                             </div>
 
                             <div class="qin-inline-row" style="gap:8px;margin-bottom:14px;flex-wrap:wrap;">
-                                <select class="qin-select" id="llm_profile_select" style="flex:1;min-width:220px;">
+                                <select class="qin-select" id="llm_profile_select" aria-label="${t('选择要编辑的 API 档案', 'Choose an API profile to edit')}" style="flex:1;min-width:220px;">
                                     ${(llm.profiles || [])
                                         .map(
-                                            p => `<option value="${escapeHtml(p.id)}" ${p.id === activeLlm?.id ? 'selected' : ''}>${escapeHtml(p.name)} (${escapeHtml(p.model || t('未填模型', "No model set"))})</option>`,
+                                            p => `<option value="${escapeHtml(p.id)}" ${p.id === activeLlm?.id ? 'selected' : ''}>${escapeHtml(`${p.name || p.id} · ${llmProtocolLabel(p.provider)}`)}</option>`,
                                         )
                                         .join('')}
                                 </select>
@@ -604,14 +643,15 @@ export function renderEnginesView(root, ctx) {
                                         </label>
                                         <label class="qin-field">
                                             <span>${t("接口协议", "API protocol")}</span>
-                                            <select class="qin-select" id="llm_p_provider">
-                                                <option value="openai_compat" ${activeLlm.provider !== 'gemini' ? 'selected' : ''}>${t("OpenAI 兼容（DeepSeek / OpenRouter / 中转站 / Ollama）", "OpenAI compatible (DeepSeek / OpenRouter / relay / Ollama)")}</option>
+                                            <select class="qin-select" id="llm_p_provider" aria-describedby="llm_protocol_hint">
+                                                <option value="openai_compat" ${!['gemini', 'anthropic'].includes(activeLlm.provider) ? 'selected' : ''}>${t("OpenAI 兼容（DeepSeek / OpenRouter / 中转站 / Ollama）", "OpenAI compatible (DeepSeek / OpenRouter / relay / Ollama)")}</option>
+                                                <option value="anthropic" ${activeLlm.provider === 'anthropic' ? 'selected' : ''}>${t('Anthropic 原生协议', 'Native Anthropic protocol')}</option>
                                                 <option value="gemini" ${activeLlm.provider === 'gemini' ? 'selected' : ''}>${t("Google Gemini 原生协议", "Native Google Gemini protocol")}</option>
                                             </select>
                                         </label>
                                         <label class="qin-field">
                                             <span>API Base URL</span>
-                                            <input type="text" class="qin-input mono" id="llm_p_url" value="${escapeHtml(activeLlm.baseUrl || '')}" placeholder="${t("https://api.openai.com/v1 或 https://api.deepseek.com/v1", "https://api.openai.com/v1 or https://api.deepseek.com/v1")}" />
+                                            <input type="text" class="qin-input mono" id="llm_p_url" value="${escapeHtml(activeLlm.baseUrl || '')}" placeholder="${t('留空使用该协议的官方地址', 'Leave blank for the official endpoint for this protocol')}" />
                                         </label>
                                         <label class="qin-field">
                                             <span>API Key</span>
@@ -624,9 +664,31 @@ export function renderEnginesView(root, ctx) {
                                                 ${loadLlmModelCatalog(activeLlm).map(m => `<option value="${escapeHtml(m)}"></option>`).join('')}
                                             </datalist>
                                         </label>
+                                        ${renderLlmCacheFields(activeLlm, 'llm_p', { streaming: true })}
+                                        <div class="qin-meta-dim" id="llm_protocol_hint" style="grid-column:1 / -1;">
+                                            ${t('Claude 系列优先选 Anthropic 原生协议，可使用完整缓存断点。OpenAI 兼容协议会尝试读取 GPT、DeepSeek、OpenRouter 等接口返回的前缀缓存统计。', 'For Claude, use the native Anthropic protocol for cache breakpoints. OpenAI-compatible profiles read prefix cache statistics reported by GPT, DeepSeek, OpenRouter, and other endpoints.')}
+                                        </div>
                                     </div>`
                                     : ''
                             }
+
+                            <div class="qin-divider"></div>
+
+                            <div class="qin-panel-head">
+                                <div>
+                                    <h2>${t('各入口使用的 API 档案、协议和模型', 'API profile, protocol, and model by feature')}</h2>
+                                    <span class="qin-meta-dim">${t('同一个档案可以供多个入口复用地址和 Key，各入口按中转所支持的接口选择协议。', 'Features can share the same profile URL and key and use different protocols supported by the gateway.')}</span>
+                                </div>
+                            </div>
+                            <div class="qin-two-col">
+                                ${[
+                                    ['storyboard', t('分镜对话', 'Storyboard chat')],
+                                    ['director', t('局部精修 AI 助手', 'Local refinement AI assistant')],
+                                    ['workshop', t('节点工坊 AI 助手', 'Node workshop AI assistant')],
+                                    ['vision', t('视觉审片编译', 'Vision review compilation')],
+                                ].map(([scope, label]) => `<div class="qin-field"><span>${label}</span>${renderModelPicker(scope)}</div>`).join('')}
+                            </div>
+                            <p class="qin-meta-dim" style="margin:6px 0 0;">${t('视觉审片选择「独立填写」时，连接信息在「账号 · 审图模型 · 备份」中设置。', 'When vision review is configured separately, set its connection under Accounts · Vision model · Backup.')}</p>
 
                             <div class="qin-divider"></div>
 
@@ -1169,18 +1231,24 @@ export function renderEnginesView(root, ctx) {
                                         <input type="checkbox" id="dir_cfg_use_vision" ${dcfg.useVisionApi ? 'checked' : ''} />
                                         <span>${t("默认启用 AI 视觉审片", "Enable AI vision review by default")}</span>
                                     </label>
-                                    <button type="button" class="qin-btn qin-btn-primary" id="dir_cfg_fetch_models">
+                                    ${!linkedVisionProfile ? `<button type="button" class="qin-btn qin-btn-primary" id="dir_cfg_fetch_models">
                                         ${icon('refresh', 14)} <span>${t("拉取模型", "Fetch models")}</span>
-                                    </button>
+                                    </button>` : ''}
                                 </div>
                             </div>
 
                             <div class="qin-two-col">
+                                <div class="qin-field" style="grid-column:1 / -1;">
+                                    <span>${t('视觉审片连接', 'Vision review connection')}</span>
+                                    ${renderModelPicker('vision')}
+                                </div>
+                                ${linkedVisionProfile ? `<div class="qin-meta-dim" style="grid-column:1 / -1;">${t('使用所选档案的连接信息和缓存设置，调用协议在上方选择。请选择支持图片输入的模型。', 'Uses the selected profile connection and cache settings. Choose a request protocol above and a model that supports image input.')}</div>` : `
                                 <label class="qin-field">
                                     <span>${t("视觉接口协议", "Vision API protocol")}</span>
                                     <select class="qin-select" id="dir_cfg_provider">
-                                        <option value="gemini" ${visionConnection.provider === 'gemini' ? 'selected' : ''}>${t("Google Gemini 原生协议", "Native Google Gemini protocol")}</option>
-                                        <option value="openai_compat" ${visionConnection.provider === 'openai_compat' ? 'selected' : ''}>${t("OpenAI 兼容多模态", "OpenAI-compatible multimodal")}</option>
+                                        <option value="gemini" ${visionProfile.provider === 'gemini' ? 'selected' : ''}>${t("Google Gemini 原生协议", "Native Google Gemini protocol")}</option>
+                                        <option value="anthropic" ${visionProfile.provider === 'anthropic' ? 'selected' : ''}>${t('Anthropic 原生协议', 'Native Anthropic protocol')}</option>
+                                        <option value="openai_compat" ${visionProfile.provider === 'openai_compat' ? 'selected' : ''}>${t("OpenAI 兼容多模态", "OpenAI-compatible multimodal")}</option>
                                     </select>
                                 </label>
                                 <div class="qin-field">
@@ -1196,6 +1264,7 @@ export function renderEnginesView(root, ctx) {
                                     <span>API Key</span>
                                     <input type="password" class="qin-input mono" id="dir_cfg_apikey" value="${escapeHtml(dcfg.visionApiKey || '')}" autocomplete="off" />
                                 </label>
+                                ${renderLlmCacheFields(visionProfile, 'dir_cfg', { streaming: true })}`}
                             </div>
                             <div id="dir_cfg_model_status" class="qin-meta-dim" role="status" style="margin-top:8px;"></div>
 
@@ -1245,8 +1314,11 @@ export function renderEnginesView(root, ctx) {
     if (activeSubTab === 'agent') bindAgentSettings();
 
     // LLM 子页事件
+    if (activeSubTab === 'llm') {
+        for (const scope of ['storyboard', 'director', 'workshop', 'vision']) bindModelPicker(root, scope);
+    }
     root.querySelector('#llm_profile_select')?.addEventListener('change', e => {
-        store.updateConfig(c => (c.llm.activeProfileId = e.target.value), { immediate: true });
+        store.updateConfig(c => (c.llm.editorProfileId = e.target.value), { immediate: true });
     });
     root.querySelector('#llm_add_profile')?.addEventListener('click', () => {
         const name = prompt(t('新建 LLM API 档案名称（例如：DeepSeek V3 / Claude 中转）：', "New LLM API profile name (e.g. DeepSeek V3 / Claude relay):"));
@@ -1257,11 +1329,11 @@ export function renderEnginesView(root, ctx) {
                 id,
                 name: name.trim(),
                 provider: 'openai_compat',
-                baseUrl: 'https://api.openai.com/v1',
+                baseUrl: '',
                 apiKey: '',
                 model: '',
             });
-            c.llm.activeProfileId = id;
+            c.llm.editorProfileId = id;
         }, { immediate: true });
         showToast(t(`已新增 LLM 档案「${name.trim()}」`, t.format`Added LLM profile "${name.trim()}"`), 'success');
     });
@@ -1269,26 +1341,44 @@ export function renderEnginesView(root, ctx) {
         if (!activeLlm || !confirm(t(`确定删除 LLM 档案「${activeLlm.name}」吗？`, t.format`Delete LLM profile "${activeLlm.name}"?`))) return;
         store.updateConfig(c => {
             c.llm.profiles = c.llm.profiles.filter(p => p.id !== activeLlm.id);
-            c.llm.activeProfileId = c.llm.profiles[0]?.id || '';
+            c.llm.editorProfileId = '';
+            if (c.llm.activeProfileId === activeLlm.id) c.llm.activeProfileId = c.llm.profiles[0]?.id || '';
         }, { immediate: true });
     });
 
-    const bindLlm = (sel, key) => {
+    const bindLlm = (sel, key, read = input => input.value.trim()) => {
         root.querySelector(sel)?.addEventListener('change', e => {
             store.updateConfig(c => {
-                const p = c.llm.profiles.find(x => x.id === c.llm.activeProfileId) || c.llm.profiles[0];
-                if (p) p[key] = e.target.value.trim();
+                const p = store.getLlmEditorProfile();
+                if (p) p[key] = read(e.target);
             }, { immediate: true });
         });
     };
     bindLlm('#llm_p_name', 'name');
-    bindLlm('#llm_p_provider', 'provider');
+    root.querySelector('#llm_p_provider')?.addEventListener('change', e => {
+        store.updateConfig(c => {
+            const profile = store.getLlmEditorProfile();
+            if (!profile) return;
+            const officialHosts = {
+                openai_compat: 'https://api.openai.com/v1',
+                gemini: 'https://generativelanguage.googleapis.com',
+                anthropic: 'https://api.anthropic.com',
+            };
+            if (String(profile.baseUrl || '').trim().replace(/\/+$/, '') === officialHosts[profile.provider]) profile.baseUrl = '';
+            profile.provider = e.target.value;
+        }, { immediate: true });
+    });
     bindLlm('#llm_p_url', 'baseUrl');
     bindLlm('#llm_p_key', 'apiKey');
     bindLlm('#llm_p_model', 'model');
+    bindLlm('#llm_p_api_mode', 'openAiApiMode');
+    bindLlm('#llm_p_cache_key', 'promptCacheKey');
+    bindLlm('#llm_p_stream_usage', 'streamUsage', input => input.checked);
+    bindLlm('#llm_p_cache_ttl', 'anthropicCacheTtl');
+    bindLlm('#llm_p_session_header', 'anthropicSessionHeader', input => input.checked);
 
     const doFetchLlm = async () => {
-        const p = { ...store.getActiveLlmProfile() };
+        const p = { ...store.getLlmEditorProfile() };
         const workspaceId = store.auth.user?.userId;
         const res = await studioApi.fetchLlmModels({ provider: p.provider, baseUrl: p.baseUrl, apiKey: p.apiKey });
         const list = Array.isArray(res.models) ? res.models : [];
@@ -1296,7 +1386,7 @@ export function renderEnginesView(root, ctx) {
         return list;
     };
     root.querySelector('#llm_fetch_models')?.addEventListener('click', async () => {
-        if (!store.getActiveLlmProfile()) return;
+        if (!store.getLlmEditorProfile()) return;
         try {
             showToast(t('正在通过服务端免跨域代理拉取模型列表...', "Fetching model list through the server proxy..."), 'info');
             const list = await doFetchLlm();
@@ -1308,10 +1398,10 @@ export function renderEnginesView(root, ctx) {
     });
     // 点击模型框展示全部候选；刷新后无缓存则静默拉取并直接回填
     bindDatalistDropdown(root.querySelector('#llm_p_model'), {
-        getOptions: () => loadLlmModelCatalog(store.getActiveLlmProfile()),
+        getOptions: () => loadLlmModelCatalog(store.getLlmEditorProfile()),
         onNeedLoad: async () => {
-            const p = store.getActiveLlmProfile();
-            return p?.baseUrl && p?.apiKey ? doFetchLlm() : [];
+            const p = store.getLlmEditorProfile();
+            return p?.apiKey || (p?.provider === 'openai_compat' && p?.baseUrl) ? doFetchLlm() : [];
         },
     });
 
@@ -1600,6 +1690,15 @@ export function renderEnginesView(root, ctx) {
     // 导演 API 与多账号
     root.querySelector('#eng_open_account_mgr')?.addEventListener('click', () => ctx.openAccountManager());
     root.querySelector('#dir_cfg_use_vision')?.addEventListener('change', e => store.updateConfig(c => (c.director.useVisionApi = e.target.checked), { immediate: true }));
+    if (activeSubTab === 'director_lan') {
+        bindModelPicker(root, 'vision', { onChange: () => {
+            if (Boolean(store.getLlmProfileFor('vision')) !== Boolean(linkedVisionProfile)) renderEnginesView(root, ctx);
+        } });
+    }
+    root.querySelector('#dir_cfg_session_header')?.addEventListener('change', e =>
+        store.updateConfig(c => (c.director.visionAnthropicSessionHeader = e.target.checked), { immediate: true, topic: 'engines_silent' }));
+    root.querySelector('#dir_cfg_stream_usage')?.addEventListener('change', e =>
+        store.updateConfig(c => (c.director.visionStreamUsage = e.target.checked), { immediate: true, topic: 'engines_silent' }));
     updateDirectorCatalogControls(root);
     for (const [id, key] of [
         ['dir_cfg_provider', 'visionProvider'],
@@ -1607,10 +1706,18 @@ export function renderEnginesView(root, ctx) {
         ['dir_cfg_apikey', 'visionApiKey'],
         ['dir_cfg_model', 'visionModel'],
         ['dir_cfg_model_list', 'visionModel'],
+        ['dir_cfg_api_mode', 'visionOpenAiApiMode'],
+        ['dir_cfg_cache_key', 'visionPromptCacheKey'],
+        ['dir_cfg_cache_ttl', 'visionAnthropicCacheTtl'],
     ]) {
         root.querySelector(`#${id}`)?.addEventListener('change', e => {
             const value = e.target.value.trim();
             if (id === 'dir_cfg_model_list' && !value) return;
+            if (key === 'visionProvider') {
+                directorModelCatalog = null;
+                store.updateConfig(c => (c.director[key] = value), { immediate: true });
+                return;
+            }
             store.updateConfig(c => (c.director[key] = value), { immediate: true, topic: 'engines_silent' });
             if (id === 'dir_cfg_model_list') {
                 root.querySelector('#dir_cfg_model').value = value;
@@ -1622,8 +1729,8 @@ export function renderEnginesView(root, ctx) {
     }
 
     root.querySelector('#dir_cfg_fetch_models')?.addEventListener('click', async () => {
-        const connection = getDirectorConnection(dcfg);
-        if (!connection.apiKey) {
+        const connection = getDirectorConnection(store.config);
+        if (!connection.apiKey && (connection.provider !== 'openai_compat' || !connection.baseUrl)) {
             showToast(t('请先填写精修审图模型的 API Key', "Enter the API key for the refinement vision model first"), 'warn');
             root.querySelector('#dir_cfg_apikey')?.focus();
             return;
@@ -1635,13 +1742,14 @@ export function renderEnginesView(root, ctx) {
             const { models } = await studioApi.fetchLlmModels(connection);
             request.models = Array.isArray(models) ? [...new Set(models.filter(model => typeof model === 'string' && model.trim()))] : [];
         } catch (err) {
-            request.error = String(err?.message || t('请检查 API 地址和 Key', "Check API URL and key"))
-                .replaceAll(connection.apiKey, '[已隐藏]')
-                .replaceAll(encodeURIComponent(connection.apiKey), '[已隐藏]')
-                .slice(0, 280);
+            let message = String(err?.message || t('请检查 API 地址和 Key', "Check API URL and key"));
+            if (connection.apiKey) {
+                message = message.replaceAll(connection.apiKey, '[已隐藏]').replaceAll(encodeURIComponent(connection.apiKey), '[已隐藏]');
+            }
+            request.error = message.slice(0, 280);
         } finally {
             request.loading = false;
-            if (getDirectorCatalog(store.config.director) === request) updateDirectorCatalogControls(root);
+            if (getDirectorCatalog(store.config) === request) updateDirectorCatalogControls(root);
         }
     });
 

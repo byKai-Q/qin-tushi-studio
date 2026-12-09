@@ -178,7 +178,7 @@ test('分镜 Tela 队列区分首帧和多参考图，复用已保存参数并�
     });
     const workspaceId = 'local_test';
     const base = `/media/${workspaceId}/`;
-    const uploadIds = ['11111111-1111-1111-1111-111111111111.png', '22222222-2222-2222-2222-222222222222.png', '33333333-3333-3333-3333-333333333333.png', '44444444-4444-4444-4444-444444444444.png'];
+    const uploadIds = ['11111111-1111-1111-1111-111111111111.png', '22222222-2222-2222-2222-222222222222.png', '33333333-3333-3333-3333-333333333333.png', '44444444-4444-4444-4444-444444444444.png', '55555555-5555-5555-5555-555555555555.png'];
     globalThis.location = new URL('http://127.0.0.1:3888/');
     store.auth = { ...original.auth, user: { userId: workspaceId } };
     const extraParams = [{ key: 'step-cache', value: 'tea' }, { key: 'pix-fmt', value: 'yuv444p' }];
@@ -191,13 +191,14 @@ test('分镜 Tela 队列区分首帧和多参考图，复用已保存参数并�
     const finalized = new Map();
     let uploads = 0;
     let privacyEnabled = false;
+    let outputStorage = 'library';
     t.mock.method(globalThis, 'fetch', async (url, options = {}) => {
         if (url.startsWith(base)) {
             readPaths.push(url);
             return new Response(new Blob(['test image'], { type: 'image/png' }));
         }
         assert.equal(options.headers['X-Studio-Workspace'], workspaceId);
-        if (url.endsWith('/state')) return Response.json({ connected: true, jobs: [], privacy: { enabled: privacyEnabled } });
+        if (url.endsWith('/state')) return Response.json({ connected: true, jobs: [], privacy: { enabled: privacyEnabled, outputStorage } });
         if (url.includes('/assets?name=')) {
             assert.equal(options.method, 'POST');
             assert.ok(options.body instanceof Blob);
@@ -208,7 +209,6 @@ test('分镜 Tela 队列区分首帧和多参考图，复用已保存参数并�
             const payload = JSON.parse(options.body);
             const id = `test_job_${submissions.push(payload)}`;
             const result = { id: `video_${id}`, engine: 'tela', mediaType: 'video', url: `${base}${id}.mp4` };
-            if (payload.ephemeral) Object.assign(result, { ephemeral: true, url: `/api/studio/tela/private-media/${id}.mp4` });
             finalized.set(id, result);
             return Response.json({ job: { id, status: payload.mode === 'ref2va' ? 'running' : 'completed', result } }, { status: 202 });
         }
@@ -222,7 +222,7 @@ test('分镜 Tela 队列区分首帧和多参考图，复用已保存参数并�
         engine: 'tela', cardId: 'card-1', prompt: '镜头缓慢前移', ...params,
         onComplete: (item, task) => resolve({ item, task }), onError: reject,
     }));
-    const fl = await run({ telaMode: 'fl2va', sourceItemId: 'image-1', sourceImageUrl: `${base}first.png` });
+    const fl = await run({ telaMode: 'fl2va', telaSizeMode: 'fixed', sourceItemId: 'image-1', sourceImageUrl: `${base}first.png` });
     assert.equal(fl.task.sourceItemId, 'image-1');
     assert.equal(fl.task.cardId, 'card-1');
     assert.deepEqual(submissions[0], {
@@ -241,11 +241,34 @@ test('分镜 Tela 队列区分首帧和多参考图，复用已保存参数并�
     await assert.rejects(run({ telaMode: 'fl2va', sourceImageUrl: '/media/another_user/other.png' }), /当前工作室/);
     assert.equal(submissions.length, 2);
     privacyEnabled = true;
+    outputStorage = undefined;
+    await assert.rejects(run({ telaMode: 'fl2va', sourceImageBlob: new Blob(['private frame'], { type: 'image/png' }) }), /重启工作室/);
+    assert.equal(submissions.length, 2);
+    assert.equal(uploadRequests.length, 3);
+    outputStorage = 'library';
     const retainedGallery = store.gallery.map(item => item.id);
-    const privateVideo = await run({ telaMode: 'fl2va', sourceImageBlob: new Blob(['private frame'], { type: 'image/png' }) });
+    const privateVideo = await run({ telaMode: 'fl2va', telaSizeMode: 'fixed', sourceImageBlob: new Blob(['private frame'], { type: 'image/png' }) });
     assert.equal(privateVideo.task.telaPrivacy, true);
-    assert.equal(privateVideo.item.ephemeral, true);
-    assert.equal(submissions[2].ephemeral, true);
+    assert.equal(privateVideo.item.ephemeral, undefined);
+    assert.equal(submissions[2].privateExecution, true);
     assert.ok(uploadRequests[3].includes('ephemeral=1'));
-    assert.deepEqual(store.gallery.map(item => item.id), retainedGallery);
+    assert.deepEqual(store.gallery.map(item => item.id), [privateVideo.item.id, ...retainedGallery]);
+
+    const originalImage = globalThis.Image;
+    globalThis.Image = class {
+        set src(_url) {
+            this.naturalWidth = 2336;
+            this.naturalHeight = 1752;
+            this.onload();
+        }
+    };
+    t.after(() => {
+        if (originalImage) globalThis.Image = originalImage;
+        else delete globalThis.Image;
+    });
+    const scaled = await run({ telaMode: 'fl2va', sourceWidth: 1440, sourceHeight: 768, sourceImageUrl: `${base}actual.png` });
+    assert.deepEqual([scaled.task.width, scaled.task.height], [1152, 864]);
+    const render = parseTelaRender(submissions[3]);
+    assert.deepEqual([render.width, render.height], [1152, 864]);
+    assert.equal(render.firstFrame, uploadIds[4]);
 });

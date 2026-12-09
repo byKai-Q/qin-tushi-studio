@@ -92,7 +92,7 @@ const wk = {
     sheet: '',
     // 点选接线：先点输出口，再点目标输入口
     linking: null,
-    menuOpen: false,
+    menuOpen: '',
     // 当前单指交互（平移 / 拖节点 / 拖线）的取消函数：第二根手指按下时用来打断它，改为双指缩放
     interaction: null,
     pointerType: 'mouse',
@@ -319,7 +319,11 @@ function applyPanelState() {
     const left = document.getElementById('wk_left_panel');
     const right = document.getElementById('wk_right');
     if (left) left.inert = !leftOpen;
-    if (right) right.inert = !rightOpen;
+    if (right) {
+        const reopening = rightOpen && right.inert;
+        right.inert = !rightOpen;
+        if (reopening) workshopChat?.scrollToLatest();
+    }
     for (const btn of shell.querySelectorAll('[data-wk="toggle_left"]')) btn.setAttribute('aria-pressed', String(leftOpen));
     for (const btn of shell.querySelectorAll('[data-wk="toggle_right"]')) btn.setAttribute('aria-pressed', String(rightOpen));
 }
@@ -370,19 +374,34 @@ function bindGlobalsOnce() {
     document.addEventListener(
         'pointerdown',
         e => {
-            if (wk.menuOpen && !e.target.closest('#wk_menu, [data-wk="menu"]')) closeMenu();
+            if (wk.menuOpen && !e.target.closest(`#wk_menu, [data-wk="${wk.menuOpen}"]`)) closeMenu();
         },
         true,
     );
+    window.addEventListener('resize', () => {
+        if (wk.menuOpen) closeMenu();
+    });
     // 双指缩放：所有触点的移动 / 抬起都在 window 上统一跟踪
     window.addEventListener('pointermove', onTouchMove);
     window.addEventListener('pointerup', onTouchEnd);
     window.addEventListener('pointercancel', onTouchEnd);
 }
 
-// ---------------------------------------------------------------- 窄屏工具栏「⋯」菜单
-function menuGroups() {
+// ---------------------------------------------------------------- 工具栏菜单
+function menuGroups(menu) {
     const cfg = store.config;
+    const loadItems = [
+        { act: 'load_image_cfg', ico: 'layers', label: tr(`载入当前生图工作流（${cfg.workflowSourceLabel || tr('未载入', "Not loaded")}）`, tr.format`Load current image workflow (${cfg.workflowSourceLabel || tr('未载入', "Not loaded")})`), disabled: !cfg.workflowApiPrompt },
+        { act: 'load_video_cfg', ico: 'film', label: tr(`载入当前视频工作流（${cfg.video?.workflowSourceLabel || tr('未载入', "Not loaded")}）`, tr.format`Load current video workflow (${cfg.video?.workflowSourceLabel || tr('未载入', "Not loaded")})`), disabled: !cfg.video?.workflowApiPrompt },
+        { act: 'apply_image_cfg', ico: 'aperture', label: tr('把画布应用为「生成」页工作流', "Apply canvas to Generate page") },
+        { act: 'apply_video_cfg', ico: 'film', label: tr('把画布应用为「视频」页工作流', "Apply canvas to Video page") },
+    ];
+    const exportItems = [
+        { act: 'export_api', ico: 'download', label: tr('导出 API 格式 JSON', "Export API JSON") },
+        { act: 'export_ui', ico: 'download', label: tr('导出 ComfyUI 画布 JSON', "Export ComfyUI canvas JSON") },
+    ];
+    if (menu === 'from_cfg') return [{ items: loadItems }];
+    if (menu === 'export') return [{ items: exportItems }];
     const cur = currentComfyUrl();
     const errCount = wk.issues.filter(i => i.level === 'error').length;
     return [
@@ -397,17 +416,7 @@ function menuGroups() {
                 { act: 'validate', ico: errCount ? 'alert' : 'check', label: errCount ? tr(`校验（${errCount} 个问题）`, tr.format`Validate (${errCount} issues)`) : tr('校验', "Validate"), danger: errCount > 0 },
             ],
         },
-        {
-            label: tr('工作流', "Workflow"),
-            items: [
-                { act: 'load_image_cfg', ico: 'layers', label: tr(`载入当前生图工作流（${cfg.workflowSourceLabel || tr('未载入', "Not loaded")}）`, tr.format`Load current image workflow (${cfg.workflowSourceLabel || tr('未载入', "Not loaded")})`), disabled: !cfg.workflowApiPrompt },
-                { act: 'load_video_cfg', ico: 'film', label: tr(`载入当前视频工作流（${cfg.video?.workflowSourceLabel || tr('未载入', "Not loaded")}）`, tr.format`Load current video workflow (${cfg.video?.workflowSourceLabel || tr('未载入', "Not loaded")})`), disabled: !cfg.video?.workflowApiPrompt },
-                { act: 'apply_image_cfg', ico: 'aperture', label: tr('把画布应用为「生成」页工作流', "Apply canvas to Generate page") },
-                { act: 'apply_video_cfg', ico: 'film', label: tr('把画布应用为「视频」页工作流', "Apply canvas to Video page") },
-                { act: 'export_api', ico: 'download', label: tr('导出 API 格式 JSON', "Export API JSON") },
-                { act: 'export_ui', ico: 'download', label: tr('导出 ComfyUI 画布 JSON', "Export ComfyUI canvas JSON") },
-            ],
-        },
+        { label: tr('工作流', "Workflow"), items: [...loadItems, ...exportItems] },
         {
             label: tr('ComfyUI 连接', "ComfyUI connection"),
             items: [
@@ -430,19 +439,18 @@ function menuItemHtml(it) {
     </button>`;
 }
 
-function openMenu() {
+function openMenu(menu) {
     closeMenu();
     const shell = document.getElementById('wk_root');
-    const toolbar = document.getElementById('wk_toolbar');
-    if (!shell || !toolbar) return;
-    // 挂在工坊外壳上而不是工具栏里：工具栏是玻璃表面，放进去菜单就看不到后面的画面了
+    const trigger = shell?.querySelector(`[data-wk="${menu}"]`);
+    if (!trigger) return;
+    // 挂在工坊外壳上，菜单与画布可直接比较层叠顺序。
     const pop = document.createElement('div');
     pop.className = 'qin-wk-menu-pop';
     pop.id = 'wk_menu';
     pop.setAttribute('role', 'menu');
-    pop.setAttribute('aria-label', tr('节点工坊操作', "Node workshop actions"));
-    pop.style.top = `${toolbar.offsetTop + toolbar.offsetHeight + 6}px`;
-    pop.innerHTML = menuGroups()
+    pop.setAttribute('aria-label', trigger.title || trigger.textContent.trim());
+    pop.innerHTML = menuGroups(menu)
         .map(
             g => `<div class="qin-wk-menu-group" role="group" ${g.label ? `aria-label="${escapeHtml(g.label)}"` : ''}>
                 ${g.label ? `<div class="qin-wk-menu-label" aria-hidden="true">${escapeHtml(g.label)}</div>` : ''}
@@ -451,22 +459,51 @@ function openMenu() {
         )
         .join('');
     shell.appendChild(pop);
-    wk.menuOpen = true;
-    document.querySelector('[data-wk="menu"]')?.setAttribute('aria-expanded', 'true');
+    const shellRect = shell.getBoundingClientRect();
+    const triggerRect = trigger.getBoundingClientRect();
+    const toolbarBottom = document.getElementById('wk_toolbar').getBoundingClientRect().bottom;
+    const top = toolbarBottom - shellRect.top + 6;
+    const left = menu === 'menu' ? triggerRect.right - shellRect.left - pop.offsetWidth : triggerRect.left - shellRect.left;
+    pop.style.top = `${top}px`;
+    pop.style.left = `${Math.max(0, Math.min(left, shell.clientWidth - pop.offsetWidth))}px`;
+    pop.style.maxHeight = `min(70vh, ${Math.max(0, shell.clientHeight - top)}px)`;
+    wk.menuOpen = menu;
+    trigger.setAttribute('aria-expanded', 'true');
+    trigger.setAttribute('aria-controls', pop.id);
     pop.addEventListener('click', e => {
         const urlBtn = e.target.closest('[data-wk-url]');
         const actBtn = e.target.closest('[data-wk-menu]');
         if (!urlBtn && !actBtn) return;
-        closeMenu();
+        closeMenu(true);
         if (urlBtn) changeComfyUrl(urlBtn.dataset.wkUrl);
         else onToolbarAction(actBtn.dataset.wkMenu);
     });
-    pop.querySelector('button:not(:disabled)')?.focus({ preventScroll: true });
+    pop.addEventListener('focusout', e => {
+        if (wk.menuOpen === menu && e.relatedTarget !== trigger && !pop.contains(e.relatedTarget)) closeMenu();
+    });
+    const items = [...pop.querySelectorAll('button:not(:disabled)')];
+    pop.addEventListener('keydown', e => {
+        const index = items.indexOf(e.target);
+        const next = {
+            ArrowDown: (index + 1) % items.length,
+            ArrowUp: (index + items.length - 1) % items.length,
+            Home: 0,
+            End: items.length - 1,
+        }[e.key];
+        if (next === undefined) return;
+        e.preventDefault();
+        items[next]?.focus();
+    });
+    items[0]?.focus({ preventScroll: true });
 }
 
-function closeMenu() {
-    wk.menuOpen = false;
-    document.querySelector('[data-wk="menu"]')?.setAttribute('aria-expanded', 'false');
+function closeMenu(restoreFocus = false) {
+    if (!wk.menuOpen) return;
+    const trigger = document.querySelector(`#wk_toolbar [data-wk="${wk.menuOpen}"]`);
+    wk.menuOpen = '';
+    trigger?.setAttribute('aria-expanded', 'false');
+    trigger?.removeAttribute('aria-controls');
+    if (restoreFocus) trigger?.focus({ preventScroll: true });
     const pop = document.getElementById('wk_menu');
     if (!pop) return;
     // 先去掉 id：退场动画期间立刻重新打开，新菜单不会和正在淡出的旧菜单同名
@@ -513,7 +550,7 @@ export function renderWorkshopView(root, ctx) {
     // 重新进入工坊：抽屉、菜单、接线模式都从干净状态开始
     wk.sheet = '';
     wk.linking = null;
-    wk.menuOpen = false;
+    wk.menuOpen = '';
     wk.interaction = null;
     root.innerHTML = `
         <div class="qin-wk-shell" id="wk_root" data-language="${getLanguage()}">
@@ -588,6 +625,7 @@ function restoreDraft() {
 function renderToolbar() {
     const el = document.getElementById('wk_toolbar');
     if (!el) return;
+    closeMenu();
     const urls = comfyUrlOptions();
     const cur = currentComfyUrl();
     const errCount = wk.issues.filter(i => i.level === 'error').length;
@@ -602,23 +640,9 @@ function renderToolbar() {
             <div class="qin-wk-tb-tools">
             <button type="button" class="qin-btn-xs" data-wk="new">${icon('plus', 12)} ${tr("新建画布", "New canvas")}</button>
             <button type="button" class="qin-btn-xs" data-wk="import">${icon('upload', 12)} ${tr("导入 JSON/PNG", "Import JSON/PNG")}</button>
-            <div class="qin-wk-dd">
-                <button type="button" class="qin-btn-xs" data-wk="from_cfg">${icon('layers', 12)} ${tr('载入生图/视频工作流', 'Load image/video workflow')} ${icon('chevronDown', 11)}</button>
-                <div class="qin-wk-dd-menu">
-                    <button type="button" data-wk="load_image_cfg" ${store.config.workflowApiPrompt ? '' : 'disabled'}>${tr("当前生图工作流（", "Current image workflow (")}${escapeHtml(store.config.workflowSourceLabel || tr('未载入', "Not loaded"))}）</button>
-                    <button type="button" data-wk="load_video_cfg" ${store.config.video?.workflowApiPrompt ? '' : 'disabled'}>${tr("当前视频工作流（", "Current video workflow (")}${escapeHtml(store.config.video?.workflowSourceLabel || tr('未载入', "Not loaded"))}）</button>
-                    <button type="button" data-wk="apply_image_cfg">${tr("把画布应用为「生成」页工作流", "Apply canvas to Generate page")}</button>
-                    <button type="button" data-wk="apply_video_cfg">${tr("把画布应用为「视频」页工作流", "Apply canvas to Video page")}</button>
-                </div>
-            </div>
+            <button type="button" class="qin-btn-xs" data-wk="from_cfg" aria-haspopup="menu" aria-expanded="false">${icon('layers', 12)} ${tr('载入生图/视频工作流', 'Load image/video workflow')} ${icon('chevronDown', 11)}</button>
             <button type="button" class="qin-btn-xs" data-wk="save">${icon('save', 12)} ${tr("保存到本地库", "Save to local library")}</button>
-            <div class="qin-wk-dd">
-                <button type="button" class="qin-btn-xs">${icon('download', 12)} ${tr('导出', 'Export')} ${icon('chevronDown', 11)}</button>
-                <div class="qin-wk-dd-menu">
-                    <button type="button" data-wk="export_api">${tr("导出 API 格式 JSON", "Export API JSON")}</button>
-                    <button type="button" data-wk="export_ui">${tr("导出 ComfyUI 画布 JSON（可拖进 ComfyUI）", "Export ComfyUI canvas JSON (drag into ComfyUI)")}</button>
-                </div>
-            </div>
+            <button type="button" class="qin-btn-xs" data-wk="export" aria-haspopup="menu" aria-expanded="false">${icon('download', 12)} ${tr('导出', 'Export')} ${icon('chevronDown', 11)}</button>
             <button type="button" class="qin-btn-xs" data-wk="layout">${icon('workflow', 12)} ${tr("自动排版", "Auto layout")}</button>
             <button type="button" class="qin-btn-xs" data-wk="undo" ${wk.history.length ? '' : 'disabled'} title="${tr("撤销（Ctrl+Z）", "Undo (Ctrl+Z)")}">${icon('undo', 12)}</button>
             </div>
@@ -637,7 +661,7 @@ function renderToolbar() {
                     ? `<button type="button" class="qin-btn is-danger" data-wk="stop">${icon('square', 13)} ${tr("停止", "Stop")}</button>`
                     : `<button type="button" class="qin-btn qin-btn-primary" data-wk="run" ${Object.keys(wk.graph).length ? '' : 'disabled'}>${icon('play', 13)} ${tr("运行", "Run")}</button>`
             }
-            <button type="button" class="qin-wk-tb-toggle qin-wk-tb-more" data-wk="menu" aria-haspopup="menu" aria-expanded="${wk.menuOpen}" title="${tr("更多操作", "More actions")}">${icon('more', 16)}</button>
+            <button type="button" class="qin-wk-tb-toggle qin-wk-tb-more" data-wk="menu" aria-haspopup="menu" aria-expanded="false" title="${tr("更多操作", "More actions")}">${icon('more', 16)}</button>
             <button type="button" class="qin-wk-tb-toggle" data-wk="toggle_right" aria-pressed="${rightOpen}" aria-controls="wk_right" title="${tr("AI 工作流伙伴", "AI workflow assistant")}">${icon('bot', 15)}</button>
         </div>`;
 
@@ -686,7 +710,8 @@ async function onToolbarAction(act) {
             break;
         case 'export_ui':
             try {
-                downloadTextFile(`${wk.name || 'workflow'}.json`, JSON.stringify(convertApiWorkflowToUi(wk.graph, wk.objectInfo || {}), null, 2));
+                const { uiWorkflow } = convertApiWorkflowToUi(wk.graph, wk.objectInfo || {});
+                downloadTextFile(`${wk.name || 'workflow'}.json`, JSON.stringify(uiWorkflow, null, 2));
             } catch (err) {
                 showToast(err?.message || tr('导出失败', "Export failed"), 'error');
             }
@@ -741,8 +766,10 @@ async function onToolbarAction(act) {
             closeSheet();
             break;
         case 'menu':
-            if (wk.menuOpen) closeMenu();
-            else openMenu();
+        case 'from_cfg':
+        case 'export':
+            if (wk.menuOpen === act) closeMenu(true);
+            else openMenu(act);
             break;
         case 'add_node':
             openPaletteAtCenter();
@@ -1513,14 +1540,12 @@ function bindViewport(root) {
             if (store.activeView !== 'workshop') return;
             // Esc 依次收起：菜单 → 接线模式 → 抽屉（节点搜索框自己处理 Esc）
             if (e.key === 'Escape' && !wk.palette) {
-                if (wk.menuOpen) {
-                    closeMenu();
-                    document.querySelector('[data-wk="menu"]')?.focus({ preventScroll: true });
-                } else if (wk.linking) cancelLink();
+                if (wk.menuOpen) closeMenu(true);
+                else if (wk.linking) cancelLink();
                 else if (wk.sheet) closeSheet();
                 return;
             }
-            if (isTyping()) return;
+            if (wk.menuOpen || isTyping()) return;
             if ((e.key === 'Delete' || e.key === 'Backspace') && wk.selected) {
                 e.preventDefault();
                 removeNode(wk.selected);

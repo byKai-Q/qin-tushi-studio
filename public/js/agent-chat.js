@@ -13,6 +13,7 @@ import { icon } from './icons.js';
 import { showToast } from './ui-kit.js';
 import { bindModelPicker, renderModelPicker } from './model-picker.js';
 import { dismissElement } from './motion.js';
+import { formatPromptCacheUsage } from './core/llm-usage.js';
 
 export const TOOL_LABELS = {
     get comfy_status() { return tr("查看 ComfyUI 状态", "Check ComfyUI status"); },
@@ -34,6 +35,8 @@ export const TOOL_LABELS = {
     get skill_get() { return tr("读取技能", "Read skill"); },
     get memory_add() { return tr("写入长期记忆", "Write long-term memory"); },
     get runs_list() { return tr("查看运行记录", "View run history"); },
+    get web_search() { return tr('联网搜索', 'Search online'); },
+    get web_read() { return tr('读取公开资料', 'Read public docs'); },
 };
 
 let skillsCache = null;
@@ -70,7 +73,8 @@ export function renderMiniMarkdown(text) {
 
 function summarizeArgs(name, args = {}) {
     if (name === 'workflow_edit') return `${tr(`${(args.ops || []).length} 项操作`, tr.format`${(args.ops || []).length} operations`)}${args.note ? ` · ${args.note}` : ''}`;
-    if (name === 'comfy_search_nodes') return args.query || '';
+    if (name === 'comfy_search_nodes' || name === 'web_search') return args.query || '';
+    if (name === 'web_read') return args.id || '';
     if (name === 'comfy_node_info') return args.class_type || '';
     if (name === 'comfy_list_models') return args.folder || tr("全部目录", "All directories");
     if (name === 'comfy_upload_image' || name === 'view_image') return args.source || '';
@@ -81,12 +85,25 @@ function summarizeArgs(name, args = {}) {
     return '';
 }
 
+function renderResearchLinks(name, data) {
+    if (!data || !['web_search', 'web_read'].includes(name)) return '';
+    const results = name === 'web_search' ? data.results || [] : [data];
+    if (!Array.isArray(results)) return '';
+    const links = results.flatMap(item => {
+        if (!URL.canParse(item?.url)) return [];
+        const url = new URL(item.url);
+        if (!['https://github.com', 'https://huggingface.co', 'https://registry.comfy.org'].includes(url.origin) || url.username || url.password) return [];
+        return [`<li><a href="${escapeHtml(url.href)}" target="_blank" rel="noopener noreferrer">${escapeHtml(item.title || item.id)}</a></li>`];
+    });
+    return links.length ? `<ul class="qin-agent-research-links">${links.join('')}</ul>` : '';
+}
+
 /**
  * @param {object} opts
  * @param {'edit'|'workshop'} opts.kind
  * @param {string} opts.containerId 面板挂载容器 ID（视图整体重绘后按 ID 重新寻找）
  * @param {() => object} [opts.capture] 发出一轮请求时固定本轮上下文
- * @param {(session: object, text: string, context?: object) => Promise<{ text?: string, contextText?: string, attachmentIds?: string[], graph?: object }>} [opts.prepare]
+ * @param {(session: object, text: string, context: object, options: { signal: AbortSignal }) => Promise<{ text?: string, contextText?: string, attachmentIds?: string[], graph?: object }>} [opts.prepare]
  * @param {(graph: object, reason: string) => void} [opts.onGraph]
  * @param {(item: object, context?: object) => void} [opts.onMedia]
  * @param {(issues: Array) => void} [opts.onIssues]
@@ -110,13 +127,34 @@ export function createAgentChat(opts) {
         runInfo: null,
         draft: '',
         showSessions: false,
-        abort: null,
         loadedFor: '',
         showReasoning: false,
+        webResearchSaving: false,
     };
     const reasoningBySession = new Map();
 
     const container = () => document.getElementById(opts.containerId);
+    let followingLatest = true;
+    let lastLogHeight = 0;
+    let lastScrollHeight = 0;
+    let logResizeObserver;
+    const isNearLatest = log => log.scrollHeight - log.clientHeight - log.scrollTop <= 24;
+    const logSizeChanged = log => log.clientHeight !== lastLogHeight || log.scrollHeight !== lastScrollHeight;
+    const rememberLogSize = log => {
+        lastLogHeight = log.clientHeight;
+        lastScrollHeight = log.scrollHeight;
+    };
+    const updateJumpToLatest = log => {
+        log.parentElement.querySelector('[data-agent-act="latest"]').hidden = isNearLatest(log);
+    };
+    ctl.scrollToLatest = () => {
+        const log = container()?.querySelector('.qin-agent-log');
+        if (!log) return;
+        followingLatest = true;
+        log.scrollTop = log.scrollHeight;
+        updateJumpToLatest(log);
+    };
+
     function liveText() {
         const run = ctl.runInfo;
         const status = typeof ctl.status === 'function' ? ctl.status() : ctl.status;
@@ -145,7 +183,7 @@ export function createAgentChat(opts) {
             ctl.loadedFor = uid;
         } finally {
             ctl.loading = false;
-            ctl.render();
+            ctl.render({ jumpToLatest: true });
         }
     };
 
@@ -155,12 +193,12 @@ export function createAgentChat(opts) {
         ctl.render();
     };
 
-    ctl.newSession = async () => {
-        const res = await studioApi.agentCreateSession({ kind: opts.kind, skillIds: store.config.agent?.[skillKey] || [] });
+    ctl.newSession = async ({ webResearchEnabled = false } = {}) => {
+        const res = await studioApi.agentCreateSession({ kind: opts.kind, skillIds: store.config.agent?.[skillKey] || [], webResearchEnabled });
         ctl.session = res.session;
         store.updateConfig(c => (c.agent[sessionKey] = res.session.id), { topic: 'agent_silent' });
         ctl.opts.onSessionChange?.(ctl.session);
-        ctl.render();
+        ctl.render({ jumpToLatest: true });
         return ctl.session;
     };
 
@@ -169,13 +207,32 @@ export function createAgentChat(opts) {
         return ctl.newSession();
     };
 
+    ctl.setWebResearch = async enabled => {
+        if (ctl.loading || ctl.running || ctl.webResearchSaving) return;
+        ctl.webResearchSaving = true;
+        const selected = ctl.session;
+        ctl.render();
+        try {
+            if (!selected) await ctl.newSession({ webResearchEnabled: enabled });
+            else {
+                const { session } = await studioApi.agentPatchSession(selected.id, { webResearchEnabled: enabled });
+                if (ctl.session?.id === selected.id) ctl.session.webResearchEnabled = session.webResearchEnabled;
+            }
+        } catch (error) {
+            showToast(error.message, 'error');
+        } finally {
+            ctl.webResearchSaving = false;
+            ctl.render();
+        }
+    };
+
     ctl.openSession = async id => {
         const res = await studioApi.agentGetSession(id);
         ctl.session = res.session;
         ctl.showSessions = false;
         store.updateConfig(c => (c.agent[sessionKey] = id), { topic: 'agent_silent' });
         ctl.opts.onSessionChange?.(ctl.session);
-        ctl.render();
+        ctl.render({ jumpToLatest: true });
     };
 
     ctl.deleteSession = async id => {
@@ -193,26 +250,39 @@ export function createAgentChat(opts) {
         store.updateConfig(c => (c.agent[skillKey] = ids), { topic: 'agent_silent' });
         if (ctl.session) {
             ctl.session.skillIds = ids;
+            ctl.session.skillSelectionExplicit = true;
             await studioApi.agentPatchSession(ctl.session.id, { skillIds: ids }).catch(() => {});
         }
         ctl.render();
     };
 
+    let activeTurn = null;
     ctl.stop = async () => {
-        ctl.abort?.abort();
-        if (ctl.session) await studioApi.agentStopSession(ctl.session.id).catch(() => {});
+        const turn = activeTurn;
+        if (turn?.sent && turn.workspaceId === store.auth.user?.userId) {
+            const result = await studioApi.agentStopSession(turn.sessionId).catch(() => null);
+            if (result?.stopped) return;
+        }
+        turn?.abort.abort();
     };
 
     ctl.send = async rawText => {
         const submittedDraft = ctl.draft;
         const text = String(rawText ?? ctl.draft).trim();
-        if (ctl.running) return;
+        if (ctl.running || ctl.webResearchSaving) return;
         const workspaceId = store.auth.user?.userId;
         const profile = store.getLlmProfileFor(modelScope);
         if (!profile?.model) {
             showToast(tr("请先在「连接 → AI 大语言模型 API」中配置模型", "Configure a model in Connections → LLM API first"), 'warn', 4500);
             return;
         }
+        const turn = { workspaceId, sessionId: null, sent: false, abort: new AbortController() };
+        activeTurn = turn;
+        const { signal } = turn.abort;
+        let accepted = false;
+        let clearedDraft = false;
+        let finalText;
+        let previousUserId;
         ctl.running = true;
         ctl.status = () => tr("准备上下文...", "Preparing context...");
         ctl.runInfo = null;
@@ -221,23 +291,24 @@ export function createAgentChat(opts) {
             const context = opts.capture?.();
             const session = await ctl.ensureSession();
             if (workspaceId !== store.auth.user?.userId) return;
-            const prep = (await opts.prepare?.(session, text, context)) || {};
+            signal.throwIfAborted();
+            turn.sessionId = session.id;
+            previousUserId = (session.messages || []).findLast(m => m.role === 'user' && !m.synthetic)?.id;
+            const prep = (await opts.prepare?.(session, text, context, { signal })) || {};
+            await store.flushConfigSave();
             if (workspaceId !== store.auth.user?.userId) return;
-            const finalText = text || prep.defaultText || '';
-            if (!finalText && !prep.contextText) {
-                ctl.running = false;
-                ctl.status = '';
-                ctl.render();
-                return;
-            }
+            signal.throwIfAborted();
+            finalText = text || prep.defaultText || '';
+            if (!finalText && !prep.contextText) return;
             if (ctl.draft === submittedDraft && submittedDraft.trim() === text) {
+                clearedDraft = true;
                 ctl.draft = '';
                 const draftBox = container()?.querySelector('textarea');
                 if (draftBox) draftBox.value = '';
             }
             ctl.status = () => tr("发送中...", "Sending...");
-            ctl.render();
-            ctl.abort = new AbortController();
+            ctl.render({ jumpToLatest: true });
+            turn.sent = true;
             await studioApi.agentChat(
                 session.id,
                 {
@@ -251,8 +322,9 @@ export function createAgentChat(opts) {
                     showReasoning: ctl.showReasoning,
                 },
                 {
-                    signal: ctl.abort.signal,
+                    signal,
                     onEvent: ev => {
+                        if (ev.type === 'message' && ev.message.role === 'user' && !ev.message.synthetic) accepted = true;
                         if (workspaceId !== store.auth.user?.userId) return;
                         if (ctl.session?.id === session.id || ev.type === 'media') ctl.handleEvent(ev, context);
                     },
@@ -261,15 +333,32 @@ export function createAgentChat(opts) {
         } catch (err) {
             if (workspaceId !== store.auth.user?.userId) return;
             if (err?.name !== 'AbortError') showToast(err?.message || tr("AI 请求失败", "AI request failed"), 'error', 5000);
-            if (ctl.session) {
-                const res = await studioApi.agentGetSession(ctl.session.id).catch(() => null);
-                if (res?.session) ctl.session = res.session;
+            if (turn.sent) {
+                ctl.status = () => tr('正在从工作室同步会话…', 'Recovering the session from the studio…');
+                ctl.render();
+                const syncSession = () => studioApi.agentGetSession(turn.sessionId, { signal: AbortSignal.timeout(4000) }).catch(() => null);
+                let result = await syncSession();
+                while (result?.session && workspaceId === store.auth.user?.userId) {
+                    const lastUser = (result.session.messages || []).findLast(m => m.role === 'user' && !m.synthetic);
+                    if (err?.status !== 409 && lastUser?.id !== previousUserId && lastUser?.content === finalText) accepted = true;
+                    if (ctl.session?.id === turn.sessionId) ctl.session = result.session;
+                    if (!result.running || signal.aborted) break;
+                    ctl.render();
+                    await new Promise(resolve => setTimeout(resolve, 1250));
+                    if (signal.aborted || workspaceId !== store.auth.user?.userId) break;
+                    result = await syncSession();
+                }
+            }
+            if (!accepted && clearedDraft && !ctl.draft && workspaceId === store.auth.user?.userId) {
+                ctl.draft = submittedDraft;
+                const draftBox = container()?.querySelector('textarea');
+                if (draftBox) draftBox.value = submittedDraft;
             }
         } finally {
             ctl.running = false;
             ctl.status = '';
             ctl.runInfo = null;
-            ctl.abort = null;
+            activeTurn = null;
             ctl.render();
         }
     };
@@ -288,6 +377,9 @@ export function createAgentChat(opts) {
                 break;
             case 'thinking':
                 ctl.status = () => tr(`思考中 · 第 ${ev.step} 步`, tr.format`Thinking · Step ${ev.step}`);
+                return refreshLiveText();
+            case 'retry':
+                ctl.status = () => tr(`上游暂时断开 · 第 ${ev.step} 步重试 ${ev.attempt}/${ev.maxRetries}`, tr.format`Upstream interrupted · Step ${ev.step}, retry ${ev.attempt}/${ev.maxRetries}`);
                 return refreshLiveText();
             case 'tool_start':
                 ctl.status = () => {
@@ -331,7 +423,8 @@ export function createAgentChat(opts) {
                 break;
             case 'error':
                 if (!ev.aborted) showToast(ev.error || tr("AI 执行出错", "AI execution failed"), 'error', 6000);
-                if (s) s.messages = [...(s.messages || []), { id: `err_${Date.now()}`, role: 'assistant', content: ev.aborted ? tr("（已手动停止）", "(Stopped manually)") : tr(`出错了：${ev.error}`, tr.format`Error: ${ev.error}`), isError: !ev.aborted, toolCalls: [] }];
+                if (ev.session) ctl.session = ev.session;
+                else if (s) s.messages = [...(s.messages || []), { id: `err_${Date.now()}`, role: 'assistant', content: ev.aborted ? tr("（已手动停止）", "(Stopped manually)") : tr(`出错了：${ev.error}`, tr.format`Error: ${ev.error}`), isError: !ev.aborted, toolCalls: [] }];
                 break;
             default:
                 break;
@@ -357,7 +450,7 @@ export function createAgentChat(opts) {
             .map(m => {
                 if (m.role === 'user') {
                     const atts = (m.attachmentIds || []).map(id => (s.attachments || []).find(a => a.id === id)).filter(Boolean);
-                    return `<div class="qin-agent-msg is-user">
+                    return `<div class="qin-agent-msg is-user" data-agent-message="${escapeHtml(m.id)}">
                         <div class="qin-agent-bubble">${renderMiniMarkdown(m.content)}</div>
                         ${atts.length ? `<div class="qin-agent-atts">${atts.map(a => `<img src="${escapeHtml(a.url)}" title="${escapeHtml(a.kind)} · ${escapeHtml(a.label || '')}" loading="lazy" />`).join('')}</div>` : ''}
                     </div>`;
@@ -385,27 +478,47 @@ export function createAgentChat(opts) {
                                 <span class="qin-agent-tool-arg">${escapeHtml(summarizeArgs(tc.name, tc.args))}</span>
                             </summary>
                             ${errText}
+                            ${renderResearchLinks(tc.name, parsed)}
                             <pre class="qin-md-pre">${escapeHtml(JSON.stringify(tc.args || {}, null, 1).slice(0, 2400))}</pre>
                             ${res ? `<pre class="qin-md-pre is-result">${escapeHtml(String(res.content || '').slice(0, 3000))}</pre>` : ''}
                         </details>${thumbs ? `<div class="qin-agent-thumbs">${thumbs}</div>` : ''}`;
                     })
                     .join('');
                 const reasoning = ctl.showReasoning && reasoningBySession.get(s.id)?.get(m.id);
-                return `<div class="qin-agent-msg is-ai ${m.isError ? 'is-error' : ''}">
+                const cacheUsage = Object.hasOwn(m, 'usage') ? formatPromptCacheUsage(m.usage) : '';
+                const requestUsage = Object.hasOwn(m, 'requestUsage') ? formatPromptCacheUsage(m.requestUsage, { showInput: true }) : '';
+                const requestRoute = m.requestInfo?.api || '';
+                const requestId = m.requestInfo?.requestId || '';
+                return `<div class="qin-agent-msg is-ai ${m.isError ? 'is-error' : ''}" data-agent-message="${escapeHtml(m.id)}">
                     ${reasoning ? `<details class="qin-agent-tool" data-tc="reasoning:${escapeHtml(m.id)}"><summary>${tr("模型返回的思考摘要", "Model reasoning summary")}</summary><pre class="qin-md-pre">${escapeHtml(reasoning)}</pre></details>` : ''}
                     ${m.content ? `<div class="qin-agent-bubble">${renderMiniMarkdown(m.content)}</div>` : ''}
                     ${tools ? `<div class="qin-agent-tools">${tools}</div>` : ''}
+                    ${cacheUsage ? `<span class="qin-meta-dim">${escapeHtml(cacheUsage)}</span>` : ''}
+                    ${requestUsage ? `<details class="qin-agent-tool" data-tc="usage:${escapeHtml(m.id)}">
+                        <summary>${tr('本次模型请求', 'Model request')}${requestRoute ? ' · ' + escapeHtml(requestRoute) : ''}</summary>
+                        <div class="qin-meta-dim">${escapeHtml(requestUsage)}</div>
+                        ${requestId ? `<div class="qin-meta-dim">${tr('请求 ID', 'Request ID')} <code>${escapeHtml(requestId)}</code></div>` : ''}
+                    </details>` : ''}
                 </div>`;
             })
             .join('');
     };
 
-    ctl.render = () => {
+    ctl.render = ({ jumpToLatest = false } = {}) => {
         const el = container();
         if (!el) return;
-        const prevScroll = el.querySelector('.qin-agent-log');
-        const wasAtBottom = !prevScroll || prevScroll.scrollHeight - prevScroll.scrollTop - prevScroll.clientHeight < 60;
-        const enabledIds = ctl.session?.skillIds?.length ? ctl.session.skillIds : store.config.agent?.[skillKey] || [];
+        const prevLog = el.querySelector('.qin-agent-log');
+        const prevMessages = prevLog?.firstElementChild;
+        const followLatest = jumpToLatest || !prevLog || isNearLatest(prevLog) ||
+            (followingLatest && logSizeChanged(prevLog));
+        const previousTop = prevLog?.scrollTop || 0;
+        const logTop = !followLatest && prevLog.getBoundingClientRect().top;
+        // 工具详情可能在可见楼层上方展开，用楼层定位可以维持正在阅读的位置。
+        const anchor = !followLatest && Array.from(prevMessages.children).find(row =>
+            row.dataset.agentMessage && row.getBoundingClientRect().bottom > logTop,
+        );
+        const anchorOffset = anchor && anchor.getBoundingClientRect().top - logTop;
+        const enabledIds = ctl.session?.skillSelectionExplicit || ctl.session?.skillIds?.length ? ctl.session.skillIds || [] : store.config.agent?.[skillKey] || [];
         const skills = (skillsCache || []).filter(sk => enabledIds.includes(sk.id));
         // 已挂载的输入框始终留在文档中，浏览器才能继续处理输入法候选词。
         const oldTa = el.querySelector('textarea');
@@ -413,54 +526,66 @@ export function createAgentChat(opts) {
         const template = document.createElement('template');
         template.innerHTML = `
             <div class="qin-agent-panel">
-                <div class="qin-agent-head">
-                    <button type="button" class="qin-agent-title" data-agent-act="sessions" title="${tr("会话历史", "Session history")}">
-                        ${icon('message', 13)}
-                        <span>${escapeHtml(ctl.session?.title || tr("新会话", "New session"))}</span>
-                        ${icon(ctl.showSessions ? 'chevronUp' : 'chevronDown', 12)}
-                    </button>
-                    <div class="qin-btn-group">
-                        <button type="button" class="qin-icon-btn is-sm" data-agent-act="new" title="${tr("新建会话", "New session")}">${icon('plus', 13)}</button>
-                        <button type="button" class="qin-icon-btn is-sm" data-agent-act="skills" title="${tr("技能包", "Skill packs")}">${icon('package', 13)}</button>
+                <div class="qin-agent-heading">
+                    <div class="qin-agent-head">
+                        <button type="button" class="qin-agent-title" data-agent-act="sessions" title="${tr("会话历史", "Session history")}">
+                            ${icon('message', 13)}
+                            <span>${escapeHtml(ctl.session?.title || tr("新会话", "New session"))}</span>
+                            ${icon(ctl.showSessions ? 'chevronUp' : 'chevronDown', 12)}
+                        </button>
+                        <div class="qin-btn-group">
+                            <button type="button" class="qin-icon-btn is-sm" data-agent-act="new" title="${tr("新建会话", "New session")}">${icon('plus', 13)}</button>
+                            <button type="button" class="qin-icon-btn is-sm" data-agent-act="skills" title="${tr("技能包", "Skill packs")}">${icon('package', 13)}</button>
+                        </div>
+                    </div>
+                    ${
+                        ctl.showSessions
+                            ? `<div class="qin-agent-sessions">
+                                ${ctl.sessions.length ? '' : `<div class="qin-meta-dim" style="padding:8px;">${tr("暂无历史会话", "No previous sessions")}</div>`}
+                                ${ctl.sessions
+                                    .map(
+                                        x => `<div class="qin-agent-sess ${x.id === ctl.session?.id ? 'is-active' : ''}" data-agent-open="${escapeHtml(x.id)}">
+                                            <div><strong>${escapeHtml(x.title || tr("未命名", "Untitled"))}</strong><span class="qin-meta-dim">${tr(`${x.messageCount} 条`, tr.format`${x.messageCount} messages`)} · ${escapeHtml(formatTimeAgo(x.updatedAt))}</span></div>
+                                            <button type="button" class="qin-icon-btn is-sm" data-agent-del="${escapeHtml(x.id)}" title="${tr("删除", "Delete")}">${icon('trash', 12)}</button>
+                                        </div>`,
+                                    )
+                                    .join('')}
+                            </div>`
+                            : ''
+                    }
+                    <div class="qin-agent-skillbar">
+                        ${skills.map(sk => `<span class="qin-agent-skill-chip" title="${escapeHtml(sk.description || '')}">${escapeHtml(sk.name)}</span>`).join('') || `<span class="qin-meta-dim">${tr("未启用技能", "No skills enabled")}</span>`}
                     </div>
                 </div>
-                ${
-                    ctl.showSessions
-                        ? `<div class="qin-agent-sessions">
-                            ${ctl.sessions.length ? '' : `<div class="qin-meta-dim" style="padding:8px;">${tr("暂无历史会话", "No previous sessions")}</div>`}
-                            ${ctl.sessions
-                                .map(
-                                    x => `<div class="qin-agent-sess ${x.id === ctl.session?.id ? 'is-active' : ''}" data-agent-open="${escapeHtml(x.id)}">
-                                        <div><strong>${escapeHtml(x.title || tr("未命名", "Untitled"))}</strong><span class="qin-meta-dim">${tr(`${x.messageCount} 条`, tr.format`${x.messageCount} messages`)} · ${escapeHtml(formatTimeAgo(x.updatedAt))}</span></div>
-                                        <button type="button" class="qin-icon-btn is-sm" data-agent-del="${escapeHtml(x.id)}" title="${tr("删除", "Delete")}">${icon('trash', 12)}</button>
-                                    </div>`,
-                                )
-                                .join('')}
-                        </div>`
-                        : ''
-                }
-                <div class="qin-agent-skillbar">
-                    ${skills.map(sk => `<span class="qin-agent-skill-chip" title="${escapeHtml(sk.description || '')}">${escapeHtml(sk.name)}</span>`).join('') || `<span class="qin-meta-dim">${tr("未启用技能", "No skills enabled")}</span>`}
+                <div class="qin-agent-transcript">
+                    <div class="qin-agent-log" tabindex="0" role="region" aria-label="${tr('聊天记录', 'Chat history')}"><div class="qin-agent-log-messages">${ctl.loading ? `<div class="qin-skeleton-lines" role="status" aria-label="${tr("正在加载会话", "Loading session")}"><span></span><span></span><span></span></div>` : renderMessages()}</div></div>
+                    <button type="button" class="qin-btn-xs qin-agent-jump-latest" data-agent-act="latest" hidden>${icon('chevronDown', 14)} ${tr('回到最新', 'Jump to latest')}</button>
                 </div>
-                <div class="qin-agent-log">${ctl.loading ? `<div class="qin-skeleton-lines" role="status" aria-label="${tr("正在加载会话", "Loading session")}"><span></span><span></span><span></span></div>` : renderMessages()}</div>
-                ${
-                    ctl.running
-                        ? `<div class="qin-agent-live">
-                            <span class="qin-agent-spinner"></span>
-                            <span class="qin-agent-live-text qin-shimmer-text">${escapeHtml(liveText())}</span>
-                            <button type="button" class="qin-btn-xs is-danger" data-agent-act="stop">${icon('square', 11)} ${tr("停止", "Stop")}</button>
-                        </div>`
-                        : ''
-                }
+                <div class="qin-agent-status">
+                    ${
+                        ctl.running
+                            ? `<div class="qin-agent-live">
+                                <span class="qin-agent-spinner"></span>
+                                <span class="qin-agent-live-text qin-shimmer-text">${escapeHtml(liveText())}</span>
+                                <button type="button" class="qin-btn-xs is-danger" data-agent-act="stop">${icon('square', 11)} ${tr("停止", "Stop")}</button>
+                            </div>`
+                            : ''
+                    }
+                </div>
                 <div class="qin-agent-input">
                     <div class="qin-meta-dim">${tr("工具进度实时更新，模型每步完成后显示该步正文。", "Tool progress updates in real time. The model's response appears after each step.")}</div>
-                    <label class="qin-inline-row" title="${tr("仅显示服务商提供的摘要，刷新后清除。", "Shows provider-supplied summaries only, cleared on refresh.")}">
-                        <input type="checkbox" data-agent-reasoning ${ctl.showReasoning ? 'checked' : ''} ${ctl.running ? 'disabled' : ''}><span data-agent-reasoning-label>${tr("显示 API 思考摘要", "Show API reasoning summary")}</span>
-                    </label>
+                    <div class="qin-agent-chat-options">
+                        <label class="qin-inline-row" title="${tr("仅显示服务商提供的摘要，刷新后清除。", "Shows provider-supplied summaries only, cleared on refresh.")}">
+                            <input type="checkbox" data-agent-reasoning ${ctl.showReasoning ? 'checked' : ''} ${ctl.running ? 'disabled' : ''}><span>${tr("显示 API 思考摘要", "Show API reasoning summary")}</span>
+                        </label>
+                        <label class="qin-inline-row" title="${tr('仅对当前会话开启。发送公开关键词到 Comfy Registry、GitHub 和 Hugging Face。', 'Enable for this session only. Sends public keywords to Comfy Registry, GitHub and Hugging Face.')}">
+                            <input type="checkbox" data-agent-research ${ctl.session?.webResearchEnabled ? 'checked' : ''} ${ctl.running || ctl.loading || ctl.webResearchSaving ? 'disabled' : ''}>${icon('globe', 13)}<span>${tr('联网查资料', 'Search online')}</span>
+                        </label>
+                    </div>
                     <textarea class="qin-textarea" id="${opts.containerId}_input" rows="3" placeholder="${escapeHtml(opts.placeholder || tr("说说你想怎么做…（Enter 发送，Shift+Enter 换行）", "Describe what you want to do… (Enter to send, Shift+Enter for a new line)"))}">${escapeHtml(ctl.draft)}</textarea>
                     <div class="qin-agent-input-bar">
                         ${renderModelPicker(modelScope, { disabled: ctl.running })}
-                        <button type="button" class="qin-btn qin-btn-primary" data-agent-act="send" ${ctl.running ? 'disabled' : ''}>${icon('send', 13)} ${tr("发送", "Send")}</button>
+                        <button type="button" class="qin-btn qin-btn-primary" data-agent-act="send" ${ctl.running || ctl.webResearchSaving ? 'disabled' : ''}>${icon('send', 13)} ${tr("发送", "Send")}</button>
                     </div>
                 </div>
             </div>`;
@@ -470,23 +595,57 @@ export function createAgentChat(opts) {
             const panel = input.parentElement;
             const nextPanel = template.content.firstElementChild;
             const nextInput = nextPanel.querySelector('.qin-agent-input');
-            // 更新输入栏周围的控件；不移动、替换或重新赋值 textarea。
-            while (input.previousElementSibling) input.previousElementSibling.remove();
-            while (nextPanel.firstElementChild !== nextInput) panel.insertBefore(nextPanel.firstElementChild, input);
+            // 保留触摸滚动容器与输入法所在的 textarea，更新周围的控件。
+            for (const selector of ['.qin-agent-heading', '.qin-agent-status', '[data-agent-act="latest"]']) {
+                panel.querySelector(selector).replaceWith(nextPanel.querySelector(selector));
+            }
+            const nextLog = nextPanel.querySelector('.qin-agent-log');
+            prevLog.setAttribute('aria-label', nextLog.getAttribute('aria-label'));
+            prevMessages.replaceChildren(...nextLog.firstElementChild.childNodes);
             input.querySelector('.qin-agent-input-bar').replaceWith(nextInput.querySelector('.qin-agent-input-bar'));
-            input.querySelector('[data-agent-reasoning]').disabled = ctl.running;
-            input.querySelector('[data-agent-reasoning]').checked = ctl.showReasoning;
+            input.querySelector('.qin-agent-chat-options').replaceWith(nextInput.querySelector('.qin-agent-chat-options'));
             oldTa.placeholder = nextInput.querySelector('textarea').placeholder;
             input.querySelector('.qin-meta-dim').textContent = nextInput.querySelector('.qin-meta-dim').textContent;
-            input.querySelector('label').title = nextInput.querySelector('label').title;
-            input.querySelector('[data-agent-reasoning-label]').textContent = nextInput.querySelector('[data-agent-reasoning-label]').textContent;
         } else {
             el.replaceChildren(template.content);
         }
 
         const log = el.querySelector('.qin-agent-log');
-        if (log) log.scrollTop = wasAtBottom ? log.scrollHeight : prevScroll.scrollTop;
+        const messages = log.firstElementChild;
         if (openTools.size) el.querySelectorAll('details.qin-agent-tool').forEach(d => openTools.has(d.dataset.tc) && (d.open = true));
+        if (followLatest) ctl.scrollToLatest();
+        else {
+            followingLatest = false;
+            const nextAnchor = anchor && Array.from(messages.children).find(row => row.dataset.agentMessage === anchor.dataset.agentMessage);
+            log.scrollTop = nextAnchor
+                ? log.scrollTop + nextAnchor.getBoundingClientRect().top - log.getBoundingClientRect().top - anchorOffset
+                : previousTop;
+            updateJumpToLatest(log);
+        }
+        rememberLogSize(log);
+        if (!prevLog) {
+            log.addEventListener('scroll', () => {
+                if (!logSizeChanged(log)) followingLatest = isNearLatest(log);
+                updateJumpToLatest(log);
+            }, { passive: true });
+            logResizeObserver?.disconnect();
+            if (typeof ResizeObserver === 'function') {
+                const observer = new ResizeObserver(() => {
+                    if (!log.isConnected) return observer.disconnect();
+                    rememberLogSize(log);
+                    if (followingLatest) ctl.scrollToLatest();
+                    else updateJumpToLatest(log);
+                });
+                logResizeObserver = observer;
+                observer.observe(log);
+                // 图片加载和工具详情展开可以改变内容高度，而滚动区自身不变。
+                observer.observe(messages);
+            }
+        }
+        el.querySelector('[data-agent-act="latest"]').addEventListener('click', event => {
+            if (event.detail === 0) log.focus({ preventScroll: true });
+            ctl.scrollToLatest();
+        });
         const ta = el.querySelector('textarea');
         if (!oldTa) ta?.addEventListener('input', () => (ctl.draft = ta.value));
         if (!oldTa) ta?.addEventListener('keydown', e => {
@@ -496,10 +655,11 @@ export function createAgentChat(opts) {
             }
         });
         el.querySelector('[data-agent-act="send"]')?.addEventListener('click', () => ctl.send(ta?.value || ''));
-        if (!oldTa) el.querySelector('[data-agent-reasoning]')?.addEventListener('change', e => {
+        el.querySelector('[data-agent-reasoning]')?.addEventListener('change', e => {
             ctl.showReasoning = e.target.checked;
             ctl.render();
         });
+        el.querySelector('[data-agent-research]')?.addEventListener('change', e => ctl.setWebResearch(e.target.checked));
         el.querySelector('[data-agent-act="stop"]')?.addEventListener('click', () => ctl.stop());
         el.querySelector('[data-agent-act="new"]')?.addEventListener('click', () => ctl.newSession().catch(err => showToast(err.message, 'error')));
         el.querySelector('[data-agent-act="skills"]')?.addEventListener('click', () => openSkillsModal({ enabledIds, onChange: ids => ctl.setSkills(ids), scope: opts.kind }));

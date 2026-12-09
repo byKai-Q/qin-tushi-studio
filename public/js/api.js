@@ -304,8 +304,8 @@ export const studioApi = {
     agentCreateSession(payload) {
         return requestJson('/api/studio/agent/sessions', { method: 'POST', body: JSON.stringify(payload || {}) });
     },
-    agentGetSession(id) {
-        return requestJson(`/api/studio/agent/sessions/${encodeURIComponent(id)}`, { method: 'GET' });
+    agentGetSession(id, { signal } = {}) {
+        return requestJson(`/api/studio/agent/sessions/${encodeURIComponent(id)}`, { method: 'GET', signal });
     },
     agentPatchSession(id, patch) {
         return requestJson(`/api/studio/agent/sessions/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(patch) });
@@ -381,8 +381,8 @@ export const studioApi = {
     comfyStatus(url) {
         return requestJson(`/api/studio/comfy/status?url=${encodeURIComponent(url || '')}`, { method: 'GET' });
     },
-    /** 通用 SSE POST：逐条回调 onEvent，返回全部事件 */
-    async streamSse(url, payload, { onEvent, signal } = {}) {
+    /** 通用 SSE POST：逐条回调 onEvent，有结束事件的任务用它区分正常完成和连接中断。 */
+    async streamSse(url, payload, { onEvent, signal, terminalTypes } = {}) {
         const resp = await fetch(url, {
             method: 'POST',
             credentials: 'same-origin',
@@ -398,36 +398,45 @@ export const studioApi = {
             } catch {
                 // ignore
             }
-            throw new Error(msg || `请求失败 (${resp.status})`);
+            throw Object.assign(new Error(msg || `请求失败 (${resp.status})`), { status: resp.status });
         }
         const reader = resp.body.getReader();
         const dec = new TextDecoder('utf-8');
         let buffer = '';
-        while (true) {
-            const { done, value } = await reader.read();
-            if (done) break;
-            buffer += dec.decode(value, { stream: true });
-            const blocks = buffer.split(/\r?\n\r?\n/);
-            buffer = blocks.pop() || '';
-            for (const block of blocks) {
-                const line = block.split(/\r?\n/).find(l => l.startsWith('data:'));
-                if (!line) continue;
-                try {
-                    onEvent?.(JSON.parse(line.slice(5).trim()));
-                } catch {
-                    // ignore
+        let terminal;
+        try {
+            while (true) {
+                const { done, value } = await reader.read().catch(error => {
+                    if (signal?.aborted) throw signal.reason;
+                    throw new Error('与工作室的连接在任务执行时中断。', { cause: error });
+                });
+                buffer += done ? dec.decode() + '\n\n' : dec.decode(value, { stream: true });
+                const blocks = buffer.split(/\r?\n\r?\n/);
+                buffer = blocks.pop() || '';
+                for (const block of blocks) {
+                    const line = block.split(/\r?\n/).find(l => l.startsWith('data:'));
+                    if (!line) continue;
+                    const event = JSON.parse(line.slice(5).trim());
+                    onEvent?.(event);
+                    if (terminalTypes?.includes(event?.type)) terminal = event;
                 }
+                if (done || terminal) break;
             }
+        } finally {
+            await reader.cancel().catch(() => {});
+            reader.releaseLock();
         }
+        if (!terminal && terminalTypes) throw Object.assign(new Error('与工作室的连接提前结束，未收到本轮结束状态。'), { code: 'STUDIO_STREAM_INCOMPLETE' });
+        return terminal;
     },
     agentChat(sessionId, payload, opts) {
-        return this.streamSse(`/api/studio/agent/sessions/${encodeURIComponent(sessionId)}/chat`, payload, opts);
+        return this.streamSse(`/api/studio/agent/sessions/${encodeURIComponent(sessionId)}/chat`, payload, { ...opts, terminalTypes: ['done', 'error'] });
     },
     agentRun(payload, opts) {
-        return this.streamSse('/api/studio/agent/run', payload, opts);
+        return this.streamSse('/api/studio/agent/run', payload, { ...opts, terminalTypes: ['result', 'error'] });
     },
 
-    async streamLlmChat(payload, { onDelta, onReasoning, signal } = {}) {
+    async streamLlmChat(payload, { onDelta, onReasoning, onUsage, onToolCalls, signal } = {}) {
         const resp = await fetch('/api/studio/llm/chat', {
             method: 'POST',
             credentials: 'same-origin',
@@ -451,6 +460,7 @@ export const studioApi = {
         let buffer = '';
         let fullText = '';
         let completed = false;
+        let hasToolCalls = false;
         while (true) {
             const { done, value } = await reader.read();
             buffer += done ? dec.decode() + '\n' : dec.decode(value, { stream: true });
@@ -464,6 +474,11 @@ export const studioApi = {
                 const obj = JSON.parse(dataStr);
                 if (obj.error) throw Object.assign(new Error(obj.error), { detail: obj.detail });
                 if (obj.done) completed = true;
+                if (Object.hasOwn(obj, 'usage')) onUsage?.(obj.usage);
+                if (obj.toolCalls?.length) {
+                    hasToolCalls = true;
+                    onToolCalls?.(obj.toolCalls);
+                }
                 if (typeof obj.reasoning === 'string') onReasoning?.(obj.reasoning);
                 if (obj.delta) {
                     fullText += obj.delta;
@@ -473,7 +488,7 @@ export const studioApi = {
             if (done) break;
         }
         if (!completed) throw new Error('模型输出连接提前结束，请重试');
-        if (!fullText.trim()) throw new Error('本次请求结束，但没有收到模型正文，请重试或切换模型');
+        if (!fullText.trim() && !hasToolCalls) throw new Error('本次请求结束，但没有收到模型正文，请重试或切换模型');
         return fullText;
     },
 };

@@ -343,14 +343,14 @@ export function parsePromptTags(text, config = {}) {
     if (!regex) return [];
 
     const matches = [];
+    const customRegex = config.mode === 'regex';
     const openingTag = (config.mode || 'tag_pair') === 'tag_pair' ? config.startTag ?? '<image>' : '';
     const nestedOpener = openingTag ? new RegExp(escapeRegExp(openingTag), config.caseSensitive ? '' : 'i') : null;
     let match;
     let guard = 0;
 
     while ((match = regex.exec(text)) !== null) {
-        guard += 1;
-        if (guard > 200) break;
+        if (customRegex && ++guard > 200) break;
 
         // 避免零宽正则死循环
         if (match[0].length === 0) {
@@ -496,6 +496,61 @@ function recoverAdjacentMedia(text, image, config) {
     };
 }
 
+function splitMediaChain(card, children, text, firstExtraSlot) {
+    // 旧卡槽记录的是媒体包里的第一张图和第一段视频。仅将明确以图→视频→图开头的包展开。
+    if (children[0]?.kind !== 'image' || children[1]?.kind !== 'video' ||
+        children[1].incomplete || children[2]?.kind !== 'image') return null;
+    const items = [];
+    const offset = card.container.innerStartOffset;
+    for (let i = 0; i < children.length; i++) {
+        const child = children[i];
+        const image = child.kind === 'image' ? child : null;
+        const video = !image ? child : children[i + 1]?.kind === 'video' ? children[++i] : null;
+        const startOffset = items.length ? offset + child.startOffset : card.startOffset;
+        const endOffset = i + 1 < children.length ? offset + children[i + 1].startOffset : card.endOffset;
+        items.push({
+            index: items.length ? firstExtraSlot + items.length - 1 : card.index,
+            kind: 'media_bundle',
+            hasVideo: Boolean(video?.prompt),
+            prompt: image?.prompt || '',
+            videoPrompt: video?.prompt || '',
+            videoIncomplete: Boolean(video?.incomplete),
+            promptSpans: [image, video].filter(Boolean).map(item => promptSpan(item.kind, item, offset)),
+            container: card.container,
+            rawMatch: text.slice(startOffset, endOffset),
+            rawInner: text.slice(offset + child.startOffset, offset + (video || image).endOffset),
+            startOffset,
+            endOffset,
+        });
+    }
+    return items;
+}
+
+function connectMediaFrames(cards, text, config) {
+    const alt = alternateBracketTagConfig(config);
+    const openTags = [
+        config.startTag ?? '<image>', alt?.startTag,
+        config.videoStartTag ?? '[video]', config.mediaStartTag ?? '<media>', config.mediaEndTag ?? '</media>',
+    ].filter(Boolean);
+    const tagBoundary = new RegExp(openTags.map(escapeRegExp).join('|'), config.caseSensitive ? '' : 'i');
+    for (let i = 1; i < cards.length; i++) {
+        const source = cards[i - 1];
+        const target = cards[i];
+        if (!source.prompt || !source.hasVideo || source.videoIncomplete || !target.prompt) continue;
+        const sameMedia = source.container && source.container === target.container;
+        if (!sameMedia && (target.container || source.endOffset > (source.container?.innerEndOffset ?? source.endOffset))) continue;
+        const motion = source.promptSpans.find(span => span.kind === 'video');
+        const image = target.promptSpans.find(span => span.kind === 'image');
+        if (!motion || !image || motion.endOffset > image.startOffset) continue;
+        const gap = text.slice(motion.endOffset, image.startOffset);
+        // 外层漏闭合时只接相邻标签。不跳过空的标签占位，防止接错后面的帧。
+        if (sameMedia ? tagBoundary.test(gap) : gap.trim()) continue;
+        source.lastFrameSlot = target.index;
+        source.mediaGroup ??= source.index;
+        target.mediaGroup = source.mediaGroup;
+    }
+}
+
 /** 流式输出时，未成卡的提示词暂不排进正文。调用方传入最后一张已解析卡片之后的文本。 */
 export function streamingProsePrefix(tail, config = {}) {
     const pairs = [];
@@ -530,11 +585,13 @@ export function streamingProsePrefix(tail, config = {}) {
 
 /**
  * 按原文顺序解析独立图片、独立视频和复合分镜。无外层时，图片与紧随其后的视频合并。
+ * index 是与旧分镜存档相容的槽位 ID，不一定等于结果数组下标。lastFrameSlot 指向共用的下一张图；
+ * mediaGroup 是有首尾帧衔接的一串分镜的首槽位。
  * promptSpans 保存原文中的子标签完整区间。container 保存外层标签之间的区间。
  *
  * @param {string} text
  * @param {object} [config={}]
- * @returns {Array<{ index: number, kind: 'image_only'|'media_bundle', hasVideo: boolean, rawMatch: string, rawInner: string, prompt: string, videoPrompt: string, videoIncomplete?: boolean, startOffset: number, endOffset: number, promptSpans: Array<{kind: 'image'|'video', startOffset: number, endOffset: number}>, container?: {innerStartOffset: number, innerEndOffset: number} }>}
+ * @returns {Array<{ index: number, kind: 'image_only'|'media_bundle', hasVideo: boolean, rawMatch: string, rawInner: string, prompt: string, videoPrompt: string, videoIncomplete?: boolean, lastFrameSlot?: number, mediaGroup?: number, startOffset: number, endOffset: number, promptSpans: Array<{kind: 'image'|'video', startOffset: number, endOffset: number}>, container?: {innerStartOffset: number, innerEndOffset: number} }>}
  */
 export function parseMediaAndPromptTags(text, config = {}) {
     if (typeof text !== 'string' || !text.trim()) return [];
@@ -552,6 +609,7 @@ export function parseMediaAndPromptTags(text, config = {}) {
 
     const combined = [];
     const containerRanges = [];
+    const mediaChildren = new Map();
 
     const mediaRegex = buildMediaContainerRegExp(config);
     const videoConfig = {
@@ -604,7 +662,7 @@ export function parseMediaAndPromptTags(text, config = {}) {
 
             containerRanges.push({ start: startOffset, end: endOffset });
             const innerStartOffset = startOffset + mediaStart.length;
-            combined.push({
+            const card = {
                 index: 0,
                 kind: 'media_bundle',
                 hasVideo: Boolean(videoPrompt),
@@ -617,7 +675,9 @@ export function parseMediaAndPromptTags(text, config = {}) {
                 container: { innerStartOffset, innerEndOffset: innerStartOffset + rawInner.length },
                 startOffset,
                 endOffset,
-            });
+            };
+            combined.push(card);
+            mediaChildren.set(card, children);
         }
     }
 
@@ -651,10 +711,18 @@ export function parseMediaAndPromptTags(text, config = {}) {
     }
 
     combined.sort((a, b) => a.startOffset - b.startOffset);
-    return combined.map((item, idx) => ({
-        ...item,
-        index: idx,
-    }));
+    let firstExtraSlot = combined.length;
+    const cards = combined.flatMap((item, index) => {
+        item.index = index;
+        const children = mediaChildren.get(item);
+        if (!children) return [item];
+        const chain = splitMediaChain(item, children, text, firstExtraSlot);
+        if (!chain) return [item];
+        firstExtraSlot += chain.length - 1;
+        return chain;
+    });
+    connectMediaFrames(cards, text, config);
+    return cards;
 }
 
 function resolveSlotLiveValue(slot, customTextValues = {}, workflowApiPrompt = null) {

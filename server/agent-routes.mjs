@@ -32,7 +32,7 @@ function runningSessionsFor(ws) {
 function sseStart(res) {
     res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-cache, no-transform', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
     return obj => {
-        if (!res.writableEnded) res.write(`data: ${JSON.stringify(obj)}\n\n`);
+        if (!res.destroyed && !res.writableEnded) res.write(`data: ${JSON.stringify(obj)}\n\n`);
     };
 }
 
@@ -378,8 +378,16 @@ export async function handleAgentRoutes(env) {
             return withSessionLock(async () => {
                 const live = runningSessions.get(key);
                 if (live) {
+                    if (typeof patch.webResearchEnabled === 'boolean') {
+                        sendJson(res, 409, { error: '本轮正在执行，请先停止或等本轮结束再切换联网。' });
+                        return true;
+                    }
                     if (patch.graph) live.session.graph = patch.graph;
                     if (patch.layout) live.session.layout = patch.layout;
+                    if (Array.isArray(patch.skillIds)) {
+                        live.session.skillIds = patch.skillIds.map(String);
+                        live.session.skillSelectionExplicit = true;
+                    }
                     sendJson(res, 200, { ok: true, running: true });
                     return true;
                 }
@@ -389,11 +397,15 @@ export async function handleAgentRoutes(env) {
                     return true;
                 }
                 if (typeof patch.title === 'string') s.title = patch.title.slice(0, 120);
-                if (Array.isArray(patch.skillIds)) s.skillIds = patch.skillIds.map(String);
+                if (Array.isArray(patch.skillIds)) {
+                    s.skillIds = patch.skillIds.map(String);
+                    s.skillSelectionExplicit = true;
+                }
                 if (patch.graph && typeof patch.graph === 'object') s.graph = patch.graph;
                 if (patch.layout && typeof patch.layout === 'object') s.layout = patch.layout;
                 if (typeof patch.workflowId === 'string') s.workflowId = patch.workflowId;
                 if (typeof patch.comfyUrl === 'string') s.comfyUrl = patch.comfyUrl;
+                if (s.kind !== 'mcp' && typeof patch.webResearchEnabled === 'boolean') s.webResearchEnabled = patch.webResearchEnabled;
                 const saved = await ws.saveSession(uid, s);
                 sendJson(res, 200, { ok: true, session: publicSession(saved) });
                 return true;
@@ -510,8 +522,9 @@ export async function handleAgentRoutes(env) {
                 if (runningSessions.get(key) === ctx) return ws.saveSession(uid, ctx.session);
             });
             const keepAlive = setInterval(() => {
-                if (!res.writableEnded) res.write(': ping\n\n');
+                if (!res.destroyed && !res.writableEnded) res.write(': ping\n\n');
             }, 15000);
+            let terminal;
             try {
                 const userMessage = {
                     content: String(body.text || '').slice(0, 20000),
@@ -528,12 +541,12 @@ export async function handleAgentRoutes(env) {
                     persistSession,
                 });
                 ctx.signal.throwIfAborted();
-                send({ type: 'done', ...result, session: publicSession(ctx.session) });
+                terminal = { type: 'done', ...result };
             } catch (err) {
                 const aborted = ctx.signal.aborted;
                 const msg = aborted ? '已停止' : String(err?.message || err);
                 ctx.session.messages.push({ id: `m_${Date.now().toString(36)}_err`, at: Date.now(), role: 'assistant', content: aborted ? '（已手动停止）' : `出错了：${msg}`, toolCalls: [], uiOnly: true, isError: !aborted });
-                send({ type: 'error', error: msg, aborted });
+                terminal = { type: 'error', error: msg, aborted };
             } finally {
                 clearInterval(keepAlive);
                 await withSessionLock(async () => {
@@ -543,7 +556,10 @@ export async function handleAgentRoutes(env) {
                     } finally {
                         runningSessions.delete(key);
                     }
-                }).catch(() => {});
+                }).catch(() => {
+                    if (terminal?.type === 'done') terminal = { type: 'error', error: '会话写入失败，请检查工作室数据目录后继续。' };
+                });
+                if (terminal) send({ ...terminal, session: publicSession(ctx.session) });
                 if (!res.writableEnded) res.end();
             }
             return true;

@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import { parseMediaAndPromptTags, streamingProsePrefix } from '../public/js/core/tag-parser.js';
 import { buildRpMessages, normalizeImportedPresetJson } from '../public/js/core/rp-engine.js';
 
+import { migrateMessageCardHistory } from '../server/storyboard-media.mjs';
+
 const CFG = {
     tagMode: 'tag_pair',
     startTag: '<image>',
@@ -122,4 +124,70 @@ test('旧候选卡片索引沿用原来的图片顺序', () => {
     const current = parseMediaAndPromptTags(reply, CFG);
     assert.deepEqual(old.map(x => [x.index, x.prompt, x.hasVideo]), [[0, '原槽位零', false]]);
     assert.deepEqual(current.map(x => [x.index, x.prompt, x.hasVideo]), [[0, '', true], [1, '原槽位零', true]]);
+});
+
+test('闭合媒体包把尾帧同时接作下一段首帧，旧片段槽位和正文位置保留', () => {
+    const sequence = '<media>[image]首帧[/image][video]转身[/video]\n[image]共享帧[/image][video]追拍[/video][image]尾帧[/image]</media>';
+    const reply = '开场。' + sequence + '过场。<media>[image]第二个媒体包原来的图片[/image][video]淡出[/video]</media>完。';
+    for (const legacyCardSlots of [false, true]) {
+        const matches = parseMediaAndPromptTags(reply, { ...CFG, legacyCardSlots });
+        assert.deepEqual(matches.map(({ index, prompt, videoPrompt, lastFrameSlot, mediaGroup }) => [index, prompt, videoPrompt, lastFrameSlot, mediaGroup]), [
+            [0, '首帧', '转身', 2, 0], [2, '共享帧', '追拍', 3, 0], [3, '尾帧', '', undefined, 0], [1, '第二个媒体包原来的图片', '淡出', undefined, undefined],
+        ]);
+        assert.equal(matches.slice(0, 3).map(card => card.rawMatch).join(''), sequence);
+        assert.equal(reply.slice(matches[2].endOffset, matches[3].startOffset), '过场。');
+        assert.equal(reply.slice(matches[3].endOffset), '完。');
+        for (const card of matches) {
+            assert.equal(reply.slice(card.startOffset, card.endOffset), card.rawMatch);
+            assert.ok(card.promptSpans.every(span => card.startOffset <= span.startOffset && span.endOffset <= card.endOffset));
+        }
+    }
+});
+
+test('自由粘贴和流式漏闭合时保持已完成的接力，未写完的视频不配尾帧', () => {
+    const text = '[image]A[/image]\n[video]第一段[/video]\n[image]B[/image]\n[video]第二段';
+    for (const opening of ['', '<media>']) {
+        const [first, second] = parseMediaAndPromptTags(opening + text, CFG);
+        assert.deepEqual([first.prompt, first.lastFrameSlot, second.prompt, second.mediaGroup], ['A', 1, 'B', 0]);
+        assert.equal(second.videoPrompt, '第二段');
+        assert.equal(second.videoIncomplete, true);
+        assert.equal(second.lastFrameSlot, undefined);
+    }
+    const [first, second] = parseMediaAndPromptTags(text + '[/video]\n[image]还没写完', CFG);
+    assert.equal(first.lastFrameSlot, 1);
+    assert.equal(second.lastFrameSlot, undefined);
+});
+
+test('空标签不会生成空帧，也不会越过占位去借错下一张图', () => {
+    const sequence = '<media>[image]A[/image][video]第一段[/video][image]  [/image][image]下组首帧[/image][video]第二段[/video][image]下组尾帧[/image]</media>';
+    const matches = parseMediaAndPromptTags(sequence, CFG);
+    assert.deepEqual(matches.map(({ prompt, lastFrameSlot }) => [prompt, lastFrameSlot]), [
+        ['A', undefined], ['下组首帧', 2], ['下组尾帧', undefined],
+    ]);
+});
+
+test('标签对允许连续录入超过 200 段视频，复用帧仍只出现一次', () => {
+    const sequence = '<media>' + Array.from({ length: 201 }, (_, index) =>
+        `[image]帧 ${index}[/image][video]视频 ${index}[/video]`).join('') + '[image]终帧[/image]</media>';
+    const matches = parseMediaAndPromptTags(sequence, CFG);
+    assert.equal(matches.length, 202);
+    assert.equal(matches[200].lastFrameSlot, 201);
+    assert.equal(matches[201].prompt, '终帧');
+    assert.equal(matches[201].mediaGroup, 0);
+});
+
+test('展开分镜链后，非零槽位的旧成品仍通过原提示词迁移至正确候选', () => {
+    const clip = (frame, motion, tail = '') => `<media><image>${frame}</image>[video]${motion}[/video]${tail ? '<image>' + tail + '</image>' : ''}</media>`;
+    const swipes = [
+        clip('首镜一', '镜头一', '终点一') + clip('旧卡一', '收尾一'),
+        clip('首镜二', '镜头二', '终点二') + clip('旧卡二', '收尾二'),
+    ];
+    const gallery = new Map([['previous-generation', { prompt: '旧卡二', createdAt: 80 }]]);
+    const msg = { id: 'a', swipes, swipeTimes: [10, 20], mediaHistory: {
+        'a:1': { images: [{ id: 'previous-generation' }] },
+    } };
+    migrateMessageCardHistory(msg, gallery);
+    assert.deepEqual(msg.mediaHistory['a:1:1'].images.map(item => item.id), ['previous-generation']);
+    assert.equal(msg.mediaHistory['a:1'], undefined);
+    assert.equal(msg.mediaHistory['a:1:2'], undefined);
 });

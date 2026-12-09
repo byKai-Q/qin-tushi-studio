@@ -3,7 +3,7 @@ import { telaError } from './tela-protocol.mjs';
 
 export const privateMediaMaxBytes = 512 * 1024 * 1024;
 export const privateMediaGlobalMaxBytes = 1024 * 1024 * 1024;
-export const privateVideoMaxBytes = 256 * 1024 * 1024;
+export const privateResultMaxBytes = 256 * 1024 * 1024;
 export const privateLimits = Object.freeze({ min: 1, max: 25, default: 10 });
 
 export function createPrivateMediaCache(onVideoEvicted, globalBytes) {

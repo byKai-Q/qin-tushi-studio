@@ -6,13 +6,116 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { createStudioServer } from '../server.mjs';
-import { buildRpMessages, buildStoryboardContextPreview, moveStoryboardContextEntry, normalizeImportedPresetJson } from '../public/js/core/rp-engine.js';
+import { createStorageManager } from '../server/storage.mjs';
+import { buildRpMessages, buildRpRequest, buildStoryboardContextPreview, getRpCachePolicy, moveStoryboardContextEntry, normalizeImportedPresetJson } from '../public/js/core/rp-engine.js';
+import { parseMediaAndPromptTags } from '../public/js/core/tag-parser.js';
 
 const entry = (name, position, content, extra = {}) => ({ name, position, content, role: 'system', ...extra });
 const message = (role, content) => ({ role, content });
 const image = content => `<image>${content}</image>`;
 const video = content => `[video]${content}[/video]`;
 const bundle = (picture, motion) => `<media>${image(picture)}\n${video(motion)}</media>`;
+
+test('缓存优先历史窗口仅在超限时批量推进，普通追加保留已发送前缀', () => {
+    const preset = { params: { max_history_messages: 30, cache_friendly: true }, entries: [entry('开场', 'top', '固定开场')] };
+    const chatMessages = Array.from({ length: 41 }, (_, index) => ({
+        id: `m${index + 1}`, role: index % 2 ? 'assistant' : 'user', content: `第 ${index + 1} 楼`,
+    }));
+    const compose = (count, historyWindow) => buildRpRequest({ preset, chatMessages: chatMessages.slice(0, count), historyWindow });
+    const before = compose(29);
+    const atLimit = compose(30, before.historyWindow);
+    assert.equal(JSON.stringify(atLimit.messages.slice(0, -1)), JSON.stringify(before.messages));
+
+    const trimmed = compose(31, atLimit.historyWindow);
+    assert.deepEqual(trimmed.historyWindow.start, { id: 'm11', floor: 11 });
+    assert.equal(trimmed.messages.length, 22);
+    assert.equal(trimmed.messages[0].content, before.messages[0].content);
+    const sameWindow = compose(40, JSON.parse(JSON.stringify(trimmed.historyWindow)));
+    assert.equal(JSON.stringify(sameWindow.messages.slice(0, trimmed.messages.length)), JSON.stringify(trimmed.messages));
+    assert.deepEqual(sameWindow.historyWindow, trimmed.historyWindow);
+    assert.deepEqual(compose(41, sameWindow.historyWindow).historyWindow.start, { id: 'm21', floor: 21 });
+
+    const deleted = buildRpRequest({ preset, chatMessages: chatMessages.slice(1, 31), historyWindow: trimmed.historyWindow });
+    assert.deepEqual(deleted.messages, trimmed.messages);
+    assert.deepEqual(deleted.historyWindow.start, { id: 'm11', floor: 10 });
+});
+
+test('缓存优先媒体仅随批量裁剪重新分配正数预算，零预算逐条生效', () => {
+    const preset = { params: {
+        max_history_messages: 14, max_history_image_prompts: 1, max_history_video_prompts: 0, cache_friendly: true,
+    } };
+    const chatMessages = Array.from({ length: 15 }, (_, index) => {
+        const floor = index + 1;
+        return { id: `m${floor}`, role: 'assistant', content: `正文 ${floor}\n${bundle(`画面 ${floor}`, `动作 ${floor}`)}` };
+    });
+    const original = structuredClone(chatMessages);
+    const compose = (count, historyWindow) => buildRpRequest({ preset, chatMessages: chatMessages.slice(0, count), historyWindow });
+    const initial = compose(13);
+    assert.equal(initial.messages.filter(row => row.content.includes('<image>')).length, 1);
+    const appended = compose(14, initial.historyWindow);
+    assert.equal(JSON.stringify(appended.messages.slice(0, -1)), JSON.stringify(initial.messages));
+    assert.equal(appended.messages.filter(row => row.content.includes('<image>')).length, 2);
+    assert.doesNotMatch(appended.messages.at(-1).content, /\[video\]/);
+
+    const trimmed = compose(15, appended.historyWindow);
+    assert.deepEqual(trimmed.historyWindow.start, { id: 'm11', floor: 11 });
+    assert.equal(trimmed.messages.filter(row => row.content.includes('<image>')).length, 1);
+    assert.match(trimmed.messages.at(-1).content, /画面 15/);
+    assert.doesNotMatch(trimmed.messages.at(-2).content, /画面 14/);
+    assert.deepEqual(chatMessages, original);
+});
+
+test('旧自定义预设在已有聊天中默认稳定历史并保留世界书位置，显式关闭仍使用兼容窗口', () => {
+    const preset = { params: { max_history_messages: 12, max_history_image_prompts: 1 } };
+    const sessionKey = 'existing-chat';
+    const chatMessages = Array.from({ length: 14 }, (_, index) => {
+        const floor = index + 1;
+        return {
+            id: `m${floor}`, role: index % 2 ? 'assistant' : 'user',
+            content: index % 2 ? `正文 ${floor} ${image(`画面 ${floor}`)}` : `天空 ${floor}`,
+        };
+    });
+    const worldBooks = [{ id: 'weather', entries: [{ id: 'sky', keys: ['天空'], content: '天空设定', position: 'before_char', order: 1 }] }];
+    const options = { preset, sessionKey, worldBooks, character: { name: '小猫' } };
+    const compose = (count, historyWindow) => buildRpRequest({ ...options, chatMessages: chatMessages.slice(0, count), historyWindow });
+    const atLimit = compose(12);
+    const trimmed = compose(13, atLimit.historyWindow);
+    const appended = compose(14, trimmed.historyWindow);
+    assert.deepEqual(getRpCachePolicy(preset, sessionKey), { cacheFriendly: false, stableHistory: true });
+    assert.deepEqual(trimmed.historyWindow.start, { id: 'm11', floor: 11 });
+    assert.deepEqual(appended.historyWindow, trimmed.historyWindow);
+    assert.equal(JSON.stringify(appended.messages.slice(0, -1)), JSON.stringify(trimmed.messages));
+    assert.equal(appended.messages[0].content, '天空设定');
+    assert.doesNotMatch(appended.messages.at(-1).content, /\[系统注释\]/);
+
+    const explicitlyDisabled = { ...preset, params: { ...preset.params, cache_friendly: false } };
+    const off = buildRpRequest({ ...options, preset: explicitlyDisabled, chatMessages, historyWindow: appended.historyWindow });
+    assert.deepEqual(getRpCachePolicy(explicitlyDisabled, sessionKey), { cacheFriendly: false, stableHistory: false });
+    assert.equal(off.historyWindow, null);
+    assert.match(off.messages[2].content, /天空 3/);
+    assert.doesNotMatch(off.messages.at(-3).content, /<image>/);
+});
+
+test('旧账号的内置分镜预设启用缓存优先，显式关闭和用户自定义预设保留原设置', async t => {
+    const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'qin-rp-preset-cache-'));
+    t.after(() => fs.rm(dataDir, { recursive: true, force: true }));
+    const storage = createStorageManager(dataDir);
+    const userId = 'local_owner';
+    const original = await storage.listPresets(userId);
+    const presetDir = path.join(dataDir, 'users', userId, 'presets');
+    for (const { id, ...preset } of original) {
+        delete preset.params.cache_friendly;
+        await fs.writeFile(path.join(presetDir, `${id}.json`), JSON.stringify({ id, ...preset }));
+    }
+    const migrated = await storage.listPresets(userId);
+    assert.ok(migrated.length >= 2 && migrated.every(preset => preset.params.cache_friendly === true));
+    const edited = await storage.savePreset(userId, { ...migrated[0], params: { ...migrated[0].params, cache_friendly: false } });
+    assert.equal(edited.params.cache_friendly, false);
+    const custom = await storage.savePreset(userId, { name: '用户预设' });
+    const reloaded = new Map((await storage.listPresets(userId)).map(preset => [preset.id, preset]));
+    assert.equal(reloaded.get(edited.id).params.cache_friendly, false);
+    assert.equal(reloaded.get(custom.id).params.cache_friendly, undefined);
+});
 
 test('分镜预览的条例、角色卡、历史楼层、深度和草稿与发送顺序一致', () => {
     const preset = {
@@ -274,6 +377,28 @@ test('图片和视频历史预算各自按最近的提示词回填，保留聊�
     assert.deepEqual(chatMessages, original);
 });
 
+test('分镜链预算只计一次共享帧，裁掉首帧时视频不会借错图', () => {
+    const chain = `前文<media>${image('首帧')}${video('第一段')}动作备注${image('共享帧')}${video('第二段')}${image('尾帧')}</media>后文`;
+    const chatMessages = [message('assistant', chain)];
+    const run = (images, videos) => ({
+        chatMessages, preset: { params: { max_history_image_prompts: images, max_history_video_prompts: videos } },
+    });
+    assert.equal(buildRpMessages(run(null, null))[0].content, chain);
+    assert.deepEqual(buildStoryboardContextPreview(run(null, null)).history, {
+        messages: 1, imagePrompts: 3, videoPrompts: 2, availableImagePrompts: 3, availableVideoPrompts: 2,
+    });
+    const retained = buildRpMessages(run(2, 2))[0].content;
+    const pairs = parseMediaAndPromptTags(retained).map(card => [card.prompt, card.videoPrompt, card.lastFrameSlot]);
+    assert.deepEqual(pairs, [['', '第一段', undefined], ['共享帧', '第二段', 2], ['尾帧', '', undefined]]);
+    assert.match(retained, /前文[\s\S]*动作备注[\s\S]*后文/);
+    const detached = parseMediaAndPromptTags(buildRpMessages(run(1, 2))[0].content);
+    assert.deepEqual(detached.map(card => [card.prompt, card.videoPrompt, card.lastFrameSlot]), [
+        ['', '第一段', undefined], ['', '第二段', undefined], ['尾帧', '', undefined],
+    ]);
+    assert.equal(buildRpMessages(run(0, 0))[0].content, '前文动作备注后文');
+    assert.equal(chatMessages[0].content, chain);
+});
+
 test('切换候选时按各自旧标签快照裁剪，旧消息回退至旧捕捉配置', () => {
     const previous = { startTag: '<still>', endTag: '</still>', videoStartTag: '<motion>', videoEndTag: '</motion>' };
     const alternate = { startTag: '〈画〉', endTag: '〈/画〉', videoStartTag: '〈动〉', videoEndTag: '〈/动〉' };
@@ -341,7 +466,10 @@ test('原生预设导入与保存保留 0、无限预算和自定义捕捉，Gem
         for await (const chunk of req) rawBody += chunk;
         requests.push(JSON.parse(rawBody));
         res.writeHead(200, { 'content-type': 'application/json' });
-        res.end(JSON.stringify({ candidates: [{ content: { parts: [{ text: '模拟分镜' }] }, finishReason: 'STOP' }] }));
+        const result = req.url.endsWith('/chat/completions')
+            ? { choices: [{ message: { content: '模拟分镜' }, finish_reason: 'stop' }] }
+            : { candidates: [{ content: { parts: [{ text: '模拟分镜' }] }, finishReason: 'STOP' }] };
+        res.end(JSON.stringify(result));
     });
     servers.push(gemini);
     const baseUrl = await listen(gemini);
@@ -405,4 +533,70 @@ test('原生预设导入与保存保留 0、无限预算和自定义捕捉，Gem
     await fallbackResponse.text();
     assert.deepEqual(requests[1].contents, [{ role: 'user', parts: [{ text: '请继续。' }] }]);
     assert.deepEqual(requests[1].generationConfig, { temperature: 0.85, topP: 0.92, maxOutputTokens: 2048 });
+
+    const cacheFriendlyPreset = normalizeImportedPresetJson({
+        ...raw, params: { ...raw.params, cache_friendly: true },
+    });
+    const savedCachePreset = (await (await post('/api/studio/rp/presets', cacheFriendlyPreset)).json()).preset;
+    assert.equal(savedCachePreset.params.cache_friendly, true);
+    const cachedOptions = {
+        ...options, preset: savedCachePreset,
+        sessionKey: 'chat-test',
+        worldBooks: [{ id: 'test', entries: [{ id: 'second', keys: ['第二楼'], content: '世界书尾注', order: 0, position: 'before_char' }] }],
+    };
+    const cachedMessages = buildRpMessages(cachedOptions);
+    const cachedResponse = await post('/api/studio/llm/chat', {
+        provider: 'gemini', baseUrl, apiKey: 'local-test-key', model: 'test', stream: false,
+        cacheFriendly: true, messages: cachedMessages,
+    });
+    assert.equal(cachedResponse.status, 200);
+    await cachedResponse.text();
+    const { systemInstruction, contents } = requests[2];
+    assert.equal(systemInstruction.parts[0].text, `开场系统\n\n${messages[1].content}`);
+    assert.deepEqual(contents, [{ role: 'user', parts: [
+        { text: '第一楼对白' },
+        { text: '[系统注释]\n深度系统\n[/系统注释]' },
+        { text: '第二楼对白' },
+        { text: '[系统注释]\n世界书尾注\n[/系统注释]' },
+    ] }]);
+    assert.deepEqual(buildStoryboardContextPreview(cachedOptions).sections
+        .filter(row => row.included && row.section === 'conversation').map(row => row.content),
+    contents[0].parts.map(part => part.text));
+
+    for (const chatMessages of [options.chatMessages.slice(0, 1), options.chatMessages]) {
+        const legacyPayload = { ...options, chatMessages, sessionKey: 'legacy-chat' };
+        const response = await post('/api/studio/llm/chat', {
+            provider: 'gemini', baseUrl, apiKey: 'local-test-key', model: 'test', stream: false,
+            ...getRpCachePolicy(legacyPayload.preset, legacyPayload.sessionKey),
+            messages: buildRpMessages(legacyPayload),
+        });
+        assert.equal(response.status, 200);
+        await response.text();
+    }
+    assert.deepEqual(requests[4].systemInstruction, requests[3].systemInstruction);
+    assert.deepEqual(requests[4].systemInstruction, requests[0].systemInstruction);
+    assert.equal(JSON.stringify(requests[4].contents[0].parts.slice(0, 1)), JSON.stringify(requests[3].contents[0].parts));
+    assert.deepEqual(requests[4].contents[0].parts, [{ text: '第一楼对白' }, { text: '第二楼对白' }]);
+
+    const relayOptions = { ...cachedOptions, provider: 'openai_compat' };
+    const relayMessages = buildRpMessages(relayOptions);
+    const relayRequest = {
+        provider: relayOptions.provider, baseUrl, apiKey: 'local-test-key',
+        model: 'gemini-via-relay', stream: false, messages: relayMessages,
+    };
+    for (const cacheFriendly of [true, false]) {
+        const response = await post('/api/studio/llm/chat', { ...relayRequest, cacheFriendly });
+        assert.equal(response.status, 200);
+        await response.text();
+    }
+    assert.deepEqual(requests[5].messages.slice(0, 2), messages.slice(0, 2));
+    assert.deepEqual(requests[5].messages.slice(2), [
+        message('user', '第一楼对白'),
+        message('user', '[系统注释]\n深度系统\n[/系统注释]'),
+        message('user', '第二楼对白'),
+        message('user', '[系统注释]\n世界书尾注\n[/系统注释]'),
+    ]);
+    assert.deepEqual(buildStoryboardContextPreview(relayOptions).sections
+        .filter(row => row.included).map(({ role, content }) => ({ role, content })), requests[5].messages);
+    assert.deepEqual(requests[6].messages, relayMessages.map(({ role, content }) => ({ role, content })));
 });

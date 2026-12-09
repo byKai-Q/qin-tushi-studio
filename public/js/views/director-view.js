@@ -5,7 +5,7 @@
  * - 双轨防污染离屏渲染：带 #1/#2 编号线框的标注合成图（给视觉导演看）+ 纯黑白 Alpha Mask（给 ComfyUI 锁区）+ 100% 干净底图 (<Picture 1>)
  * - 多参考图栈 (<Picture 2..N>) 与 @图2/@图3 快捷插入胶囊
  * - 三大动态工作流管线：H3 6步极速 / H3→MOSS V3 低重绘精修 / MOSS 局部直修 + 4 种 MOSS LoRA 预设 + 锁死圈外像素
- * - 本地零 Key 空间几何直编译 + 多模态 AI 视觉导演（Gemini / OpenAI 兼容）双模编译
+ * - 本地零 Key 空间几何直编译 + 多模态 AI 视觉导演（Gemini / OpenAI 兼容 / Anthropic）
  * - 版本时间线 (v0 -> v1 -> v2) + 画布原地 Before/After 卷帘对比 + 一键送去图生视频
  */
 
@@ -15,8 +15,9 @@ import {
     compileLocalDirectorPrompt,
 } from '../core/director-workflows.js';
 import { t } from '../i18n.js';
-import { store } from '../state.js';
+import { resolveDirectorVisionProfile, store } from '../state.js';
 import { studioApi } from '../api.js';
+import { formatPromptCacheUsage } from '../core/llm-usage.js';
 import { queueEngine, syncClientUrls, formatQueueStageText } from '../queue-engine.js';
 import { escapeHtml, readFileAsDataUrl, inspectAndResizeImage } from '../canvas-utils.js';
 import { icon } from '../icons.js';
@@ -67,6 +68,7 @@ export async function loadImageIntoDirectorBase(sourceUrl, label = '画布底图
     if (workspaceId !== store.auth.user?.userId) throw new Error(t("工作区已切换，请重新载入底图", "Workspace changed. Reload the base image."));
     activeCanvas = {
         workspaceId,
+        visionSessionId: Array.from(globalThis.crypto.getRandomValues(new Uint32Array(4)), value => value.toString(16).padStart(8, '0')).join(''),
         storyboardSource: meta.storyboardSource?.workspaceId === workspaceId ? { ...meta.storyboardSource } : null,
     };
     directorState.baseDataUrl = dataUrl;
@@ -741,7 +743,8 @@ ${dirMode === 'agent' ? renderAgentRightColumn(anchors) : `                <!-- 
                                     ${directorState.messages
                                         .slice(-8)
                                         .map(
-                                            m => `<div class="qin-chat-bubble ${m.role === 'user' ? 'is-user' : 'is-ai'}">${escapeHtml(m.text)}</div>`,
+                                            m => `<div class="qin-chat-bubble ${m.role === 'user' ? 'is-user' : 'is-ai'}">${escapeHtml(m.text)}
+                                                ${Object.hasOwn(m, 'usage') ? `<div class="qin-meta-dim">${escapeHtml(formatPromptCacheUsage(m.usage))}</div>` : ''}</div>`,
                                         )
                                         .join('')}
                                 </div>`
@@ -1011,6 +1014,7 @@ ${dirMode === 'agent' ? renderAgentRightColumn(anchors) : `                <!-- 
             directorState.messages.push({ role: 'user', text: userSummary });
             const historyLines = directorState.messages.map(m => `${m.role}: ${m.text}`);
             const vision = { ...store.config.director };
+            const visionProfile = resolveDirectorVisionProfile(store.config);
 
             // 云端改图：不依赖本地 ComfyUI / 视觉审片，用已保存的云端档案直接带图改
             if (isCloudRefine(vision)) {
@@ -1083,10 +1087,16 @@ ${dirMode === 'agent' ? renderAgentRightColumn(anchors) : `                <!-- 
                 store.emit('director');
                 try {
                     const visRes = await studioApi.visionCompileDirector({
-                        provider: vision.visionProvider,
-                        baseUrl: vision.visionBaseUrl,
-                        apiKey: vision.visionApiKey,
-                        model: vision.visionModel,
+                        provider: visionProfile.provider,
+                        baseUrl: visionProfile.baseUrl,
+                        apiKey: visionProfile.apiKey,
+                        model: visionProfile.model,
+                        promptCacheKey: visionProfile.promptCacheKey,
+                        openAiApiMode: visionProfile.openAiApiMode,
+                        streamUsage: visionProfile.streamUsage,
+                        anthropicCacheTtl: visionProfile.anthropicCacheTtl,
+                        anthropicSessionHeader: visionProfile.anthropicSessionHeader,
+                        sessionId: run.canvas.visionSessionId,
                         overlayDataUrl,
                         baseDataUrl: run.baseDataUrl,
                         refDataUrls: run.references.map(r => r.dataUrl),
@@ -1097,7 +1107,11 @@ ${dirMode === 'agent' ? renderAgentRightColumn(anchors) : `                <!-- 
                     });
                     if (run.canvas.workspaceId !== store.auth.user?.userId) return;
                     const r = visRes.result;
-                    if (activeCanvas === run.canvas) directorState.messages.push({ role: 'ai', text: r.directorReply || t("已审片编译完成！", "Image review and compilation complete!") });
+                    if (activeCanvas === run.canvas) directorState.messages.push({
+                        role: 'ai',
+                        text: r.directorReply || t("已审片编译完成！", "Image review and compilation complete!"),
+                        usage: visRes.usage,
+                    });
                     if (!r.shouldRunEdit) {
                         directorState.compilingVision = false;
                         store.emit('director');
@@ -1148,17 +1162,8 @@ ${dirMode === 'agent' ? renderAgentRightColumn(anchors) : `                <!-- 
 // AI 伙伴模式：右栏 = 圈选批注卡片 + AI 对话（技能驱动，会话持久化在本地）
 // ============================================================================
 let dirAgentChat = null;
-let lastUploadedSig = ''; // 底图/参考/蒙版内容签名，未变化时复用会话附件，避免重复上传
-
-function hashString(str) {
-    let h = 2166136261;
-    const step = Math.max(1, Math.floor(str.length / 4096));
-    for (let i = 0; i < str.length; i += step) {
-        h ^= str.charCodeAt(i);
-        h = Math.imul(h, 16777619);
-    }
-    return `${(h >>> 0).toString(36)}_${str.length}`;
-}
+let directorAttachmentSession = '';
+const directorAttachments = new Map();
 
 async function downscaleDataUrl(dataUrl, maxSide = 1280, quality = 0.85) {
     const img = await new Promise((resolve, reject) => {
@@ -1184,7 +1189,7 @@ function getDirectorAgentChat(ctx) {
         get emptyText() { return t("载入底图，圈出要改的地方并写批注，然后在这里说「开始改」。我会按启用的技能挑工作流、上传素材到 ComfyUI、出图并自查结果。", "Load a base image, select regions and write notes. Tell me to start editing here. I will choose a workflow using the enabled skills, upload assets to ComfyUI, generate and review the result."); },
         get quickPrompts() { return [t("按圈选批注开始精修", "Retouch based on the region notes"), t("先帮我分析这张图适合怎么改", "Suggest improvements to this image first"), t("上一张效果不够好，再自然一点", "Make the previous result more natural")]; },
         capture: captureDirectorRun,
-        prepare: async (session, _text, run) => {
+        prepare: async (session, _text, run, { signal }) => {
             const { overlayDataUrl, maskDataUrl } = await renderDirectorOverlayAndMask(
                 run.baseDataUrl,
                 run.baseWidth,
@@ -1192,42 +1197,33 @@ function getDirectorAgentChat(ctx) {
                 run.annotations,
             );
             const refs = run.references;
-            const sig = hashString([session.id, run.baseDataUrl, maskDataUrl, ...refs.map(r => r.dataUrl)].join('|'));
-            const atts = session.attachments || [];
-            const findLast = kind => [...atts].reverse().find(a => a.kind === kind);
-            const upload = async payload => {
+            if (directorAttachmentSession !== session.id) {
+                directorAttachments.clear();
+                directorAttachmentSession = session.id;
+            }
+            const attachment = async (dataUrl, kind, label, { forVision = false, previewSize, width, height } = {}) => {
+                const cached = directorAttachments.get(kind);
+                if (cached?.dataUrl === dataUrl && session.attachments?.some(a => a.id === cached.attachment.id)) return cached.attachment;
+                signal.throwIfAborted();
+                dirAgentChat.status = t("上传画布素材到本地会话...", "Uploading canvas assets to the local session...");
+                dirAgentChat.render();
+                const visionDataUrl = previewSize ? await downscaleDataUrl(dataUrl, previewSize) : undefined;
+                signal.throwIfAborted();
                 if (run.canvas.workspaceId !== store.auth.user?.userId) throw new Error(t("工作区已切换，请重新提交", "Workspace changed. Submit again."));
-                const result = await studioApi.agentUploadAttachment(session.id, payload);
+                const result = await studioApi.agentUploadAttachment(session.id, { dataUrl, kind, label, forVision, visionDataUrl, width, height });
+                session.attachments = [...(session.attachments || []), result.attachment];
+                directorAttachments.set(kind, { dataUrl, attachment: result.attachment });
                 return result.attachment;
             };
-            let baseAtt = findLast('base');
-            let maskAtt = maskDataUrl ? findLast('mask') : null;
-            let refAtts = refs.map((_, i) => [...atts].reverse().find(a => a.kind === `ref${i + 2}`));
-            if (sig !== lastUploadedSig || !baseAtt || refAtts.some(x => !x) || (maskDataUrl && !maskAtt)) {
-                dirAgentChat.status = t("上传底图与素材到本地会话...", "Uploading base image and assets to the local session...");
-                dirAgentChat.render();
-                const up = (dataUrl, kind, label, forVision, visionDataUrl) => upload({
-                    dataUrl,
-                    kind,
-                    label,
-                    forVision,
-                    visionDataUrl,
-                    width: run.baseWidth,
-                    height: run.baseHeight,
-                });
-                baseAtt = await up(run.baseDataUrl, 'base', run.baseLabel || '底图', false);
-                maskAtt = maskDataUrl ? await up(maskDataUrl, 'mask', '蒙版（白色=修改区）', false) : null;
-                refAtts = [];
-                for (let i = 0; i < refs.length; i++) {
-                    const vision = await downscaleDataUrl(refs[i].dataUrl, 1024);
-                    refAtts.push(await up(refs[i].dataUrl, `ref${i + 2}`, refs[i].note || refs[i].name || `参考图${i + 2}`, true, vision));
-                }
-                session.attachments = [...atts, baseAtt, ...(maskAtt ? [maskAtt] : []), ...refAtts];
-                lastUploadedSig = sig;
+            const size = { width: run.baseWidth, height: run.baseHeight };
+            // 供 ComfyUI 使用原图；模型调用 view_image 时读取单独的审图预览。
+            const baseAtt = await attachment(run.baseDataUrl, 'base', run.baseLabel || '底图', { ...size, previewSize: 1536 });
+            const maskAtt = maskDataUrl ? await attachment(maskDataUrl, 'mask', '蒙版（白色=修改区）', size) : null;
+            const refAtts = [];
+            for (const [i, ref] of refs.entries()) {
+                refAtts.push(await attachment(ref.dataUrl, `ref${i + 2}`, ref.note || ref.name || `参考图${i + 2}`, { forVision: true, previewSize: 1024 }));
             }
-            // 标注预览图每轮都发给视觉模型（体积小，反映最新圈选）
-            const overlayAtt = await upload({ dataUrl: overlayDataUrl, kind: 'overlay', label: '带编号标注的预览图', forVision: true });
-            session.attachments = [...(session.attachments || []), overlayAtt];
+            const overlayAtt = await attachment(overlayDataUrl, 'overlay', '带编号标注的预览图', { forVision: true });
 
             const anchors = buildSpatialAnchors(run.annotations);
             const annLines = anchors.map(a => {

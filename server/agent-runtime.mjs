@@ -1,13 +1,16 @@
 /**
  * Qin图视工作室 —— AI 伙伴 Agent 运行时
- * - LLM 原生函数调用（OpenAI 兼容 tools / Gemini functionDeclarations，含 thoughtSignature 原样回传）
+ * - OpenAI、Anthropic 和 Gemini 原生工具调用
  * - 一组 ComfyUI 操作工具（同一份定义同时供应用内 AI 伙伴与 /api/mcp MCP 服务使用）
  * - 会话持久化：每一步消息、工具调用、工作流变更都实时落盘，可随时查询历史与继续调试
  */
 
 import fs from 'node:fs/promises';
 import crypto from 'node:crypto';
-import { fetchUpstream as fetch } from './outbound-policy.mjs';
+import { setTimeout as sleep } from 'node:timers/promises';
+import {
+    createLlmSessionKey, decodeAnthropicMessage, fetchAnthropicMessages, fetchGeminiContent, fetchOpenAiChat, getOpenAiRequestInfo, normalizeLlmUsage, readLlmRequestInfo, readOpenAiChat,
+} from './llm-protocol.mjs';
 import {
     getObjectInfo,
     getSystemStatus,
@@ -21,8 +24,12 @@ import {
     ComfyRunError,
 } from './comfy-bridge.mjs';
 import { applyGraphOps, summarizeGraphForLlm, getNodeSpec, isLinkValue } from '../public/js/core/graph-ops.js';
+import { redactDiagnostic } from '../public/js/core/error-diagnostics.js';
+import { withLlmProtocol } from '../public/js/core/llm-profile.js';
 import { validateGraph } from '../public/js/core/workflow-validate.js';
 import { probeImageDimensions } from './cloud-media-proxy.mjs';
+import { createWebResearch, WEB_RESEARCH_TOOLS } from './agent-web-research.mjs';
+import { isRetryablePollError, parseRetryAfter } from './poll-retry.mjs';
 
 const DEFAULT_SKILLS = {
     edit: ['builtin_comfy_core', 'builtin_h3_edit', 'builtin_moss_refine'],
@@ -30,7 +37,17 @@ const DEFAULT_SKILLS = {
     mcp: ['builtin_comfy_core'],
 };
 const MAX_TOOL_RESULT_CHARS = 14000;
+const HISTORY_HIGH_WATER = 80;
+const HISTORY_TRIM_BATCH = 20;
+const HISTORY_HARD_WATER = 160;
+const HISTORY_HARD_BYTES = 24 * 1024 * 1024;
+const IMAGE_MESSAGE_HIGH_WATER = 6;
+const IMAGE_MESSAGE_LOW_WATER = 4;
+const IMAGE_BYTES_HIGH_WATER = 12 * 1024 * 1024;
+const IMAGE_BYTES_LOW_WATER = 8 * 1024 * 1024;
 const MIME_BY_EXT = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', gif: 'image/gif' };
+const LLM_LIMITS = { timeoutMs: 300_000, maxBytes: 32 * 1024 * 1024 };
+const LLM_RETRIES = 2;
 
 // ============================================================================
 // 工具定义（JSON Schema，OpenAI / Gemini / MCP 共用）
@@ -39,7 +56,7 @@ export const TOOL_DEFS = [
     { name: 'comfy_status', description: '查看当前 ComfyUI 的连接状态、版本、显卡显存与队列长度。', parameters: { type: 'object', properties: {} } },
     {
         name: 'comfy_search_nodes',
-        description: '按关键词搜索 ComfyUI 已安装的节点类型（返回 class_type、连线输入、控件、输出槽位）。加节点前必须先搜索确认真实名称。',
+        description: '搜索已安装节点以确认 class_type。首选项含接口，其他候选的端口可用 comfy_node_info 查。已知多个独立关键词、节点或模型目录时，在同一次回复中发出各个查询工具调用。',
         parameters: { type: 'object', properties: { query: { type: 'string', description: '关键词，如 "ksampler"、"load image"、"upscale"、"wan video"' }, limit: { type: 'integer', description: '最多返回条数，默认 20' } }, required: ['query'] },
     },
     {
@@ -269,7 +286,19 @@ const TOOL_IMPL = {
     async comfy_search_nodes(ctx, { query, limit }) {
         const info = await getInfo(ctx);
         if (!Object.keys(info).length) throw new Error(`无法读取 ComfyUI 节点定义：${ctx.objectInfoError || '未连接'}`);
-        return { results: searchNodes(info, query, Math.min(40, Number(limit) || 20)) };
+        const results = searchNodes(info, query, Math.min(40, Math.max(1, Number(limit) || 20)));
+        // MCP 调用方沿用完整接口。伙伴会话只在新检索时生成摘要，旧工具消息逐字回放。
+        if (ctx.session?.kind === 'mcp') return { results };
+        const exact = String(query || '').trim().toLowerCase();
+        return { results: results.map((node, index) => {
+            if (index === 0 || node.class_type.toLowerCase() === exact || String(node.display_name).toLowerCase() === exact) return node;
+            return {
+                class_type: node.class_type,
+                ...(node.display_name !== node.class_type ? { display_name: node.display_name } : {}),
+                ...(node.category ? { category: node.category } : {}),
+                ...(node.output_node ? { output_node: true } : {}),
+            };
+        }) };
     },
     async comfy_node_info(ctx, { class_type }) {
         const info = await getInfo(ctx);
@@ -402,6 +431,7 @@ const TOOL_IMPL = {
         return { workflows: (await ctx.ws.listWorkflows(ctx.uid)).slice(0, 60) };
     },
     async view_image(ctx, { source }) {
+        if (ctx.sendImages === false) return { ok: false, error: '此会话已关闭向模型发送图片' };
         const img = await readSourceImage(ctx, source);
         const buf = img.visionBuffer || img.buffer;
         if (buf.length > 12 * 1024 * 1024) throw new Error('图片过大（>12MB），无法发送给视觉模型');
@@ -426,6 +456,31 @@ const TOOL_IMPL = {
         return { runs: await ctx.ws.listRuns(ctx.uid, { limit: Number(limit) || 10 }) };
     },
 };
+
+const READ_ONLY_TOOLS = new Set([
+    ...WEB_RESEARCH_TOOLS.map(tool => tool.name),
+    'comfy_status', 'comfy_search_nodes', 'comfy_node_info', 'comfy_list_models', 'comfy_history',
+    'workflow_get', 'workflow_validate', 'skill_list', 'skill_get', 'runs_list',
+]);
+
+function missingRequiredArgument(args, schema, prefix = '') {
+    for (const key of schema.required || []) {
+        const path = prefix + key;
+        const value = Object.hasOwn(args, key) ? args[key] : null;
+        if (value == null || (typeof value === 'string' && !value.trim())) return path;
+        const property = schema.properties?.[key];
+        if (property?.type === 'array') {
+            if (!Array.isArray(value)) return path;
+            if (property.items?.required?.length) {
+                for (const [index, item] of value.entries()) {
+                    const missing = missingRequiredArgument(item ?? {}, property.items, `${path}[${index}].`);
+                    if (missing) return missing;
+                }
+            }
+        }
+    }
+    return '';
+}
 
 /** 执行工作流并把产出落盘到本地素材库 + 记录运行快照（AI 工具与节点工坊手动运行共用） */
 export async function runGraphAndSave(ctx, graph, { note = '', source = 'AI 伙伴' } = {}) {
@@ -500,10 +555,21 @@ export async function runGraphAndSave(ctx, graph, { note = '', source = 'AI 伙�
 }
 
 export async function executeTool(ctx, name, args) {
-    const impl = TOOL_IMPL[name];
-    if (!impl) return { ok: false, text: JSON.stringify({ error: `未知工具 ${name}` }) };
+    const researchTool = WEB_RESEARCH_TOOLS.find(tool => tool.name === name);
+    if (researchTool && !ctx.webResearch) return { ok: false, text: JSON.stringify({ error: '当前会话未启用联网。' }) };
+    const definition = researchTool || TOOL_DEFS.find(tool => tool.name === name);
+    if (!definition) return { ok: false, invalidArguments: true, text: JSON.stringify({ error: `未知工具 ${name}` }) };
+    const input = args && typeof args === 'object' && !Array.isArray(args) ? args : {};
+    const missing = missingRequiredArgument(input, definition.parameters);
+    if (missing || (name === 'comfy_search_nodes' && (typeof input.query !== 'string' || !/[^\s,，]/.test(input.query)))) {
+        return {
+            ok: false,
+            invalidArguments: true,
+            text: JSON.stringify({ error: `${name} 的必填参数 ${missing || 'query'} 缺失或无效，请补全后再调用。` }),
+        };
+    }
     try {
-        const result = await impl(ctx, args && typeof args === 'object' ? args : {});
+        const result = researchTool ? await ctx.webResearch[name](input) : await TOOL_IMPL[name](ctx, input);
         const ok = !(result && result.ok === false);
         return { ok, text: clip(JSON.stringify(result ?? { ok: true })) };
     } catch (err) {
@@ -513,7 +579,7 @@ export async function executeTool(ctx, name, args) {
 }
 
 // ============================================================================
-// LLM 调用（非流式，便于可靠解析工具调用）
+// LLM 调用（收到完整工具参数后才进入下一步）
 // ============================================================================
 function toGeminiSchema(schema) {
     if (!schema || typeof schema !== 'object') return schema;
@@ -527,9 +593,65 @@ function toGeminiSchema(schema) {
     return out;
 }
 
-async function callOpenAiCompat(profile, { system, history, signal, showReasoning }) {
-    const root = String(profile.baseUrl || 'https://api.openai.com/v1').trim().replace(/\/+$/, '');
-    const endpoint = root.endsWith('/chat/completions') ? root : `${root}/chat/completions`;
+// DeepSeek 思考模型配合工具使用时要求回传 reasoning_content。只在进程内短期保留。
+const deepSeekThinking = new Map();
+const DEEPSEEK_THINKING_TTL = 30 * 60_000;
+const DEEPSEEK_THINKING_LIMIT = 16;
+const DEEPSEEK_THINKING_CHARS = 256_000;
+
+function deepSeekThoughtsFor(profile, sessionKey) {
+    if (!profile || profile.provider === 'anthropic' || profile.provider === 'gemini') return null;
+    const baseUrl = String(profile.baseUrl || '').trim();
+    const official = URL.canParse(baseUrl) && new URL(baseUrl).hostname === 'api.deepseek.com';
+    if (!official && !/\bdeepseek(?:[-_.]|$)/i.test(profile.model)) return null;
+    const fresh = () => ({ history: new Map(), chars: 0, touchedAt: Date.now() });
+    if (!sessionKey) return fresh();
+    const key = crypto.createHash('sha256').update(JSON.stringify([sessionKey, baseUrl, profile.id, profile.model])).digest('hex');
+    const now = Date.now();
+    for (const [id, entry] of deepSeekThinking) {
+        if (now - entry.touchedAt > DEEPSEEK_THINKING_TTL) deepSeekThinking.delete(id);
+    }
+    const entry = deepSeekThinking.get(key) || fresh();
+    entry.touchedAt = now;
+    deepSeekThinking.delete(key);
+    deepSeekThinking.set(key, entry);
+    if (deepSeekThinking.size > DEEPSEEK_THINKING_LIMIT) deepSeekThinking.delete(deepSeekThinking.keys().next().value);
+    return entry;
+}
+
+function rememberDeepSeekThought(entry, messageId, text) {
+    if (!entry || !text || text.length > DEEPSEEK_THINKING_CHARS) return;
+    while (entry.chars + text.length > DEEPSEEK_THINKING_CHARS) {
+        const [oldId, oldText] = entry.history.entries().next().value;
+        entry.chars -= oldText.length;
+        entry.history.delete(oldId);
+    }
+    entry.history.set(messageId, text);
+    entry.chars += text.length;
+}
+
+function openAiToolArgs(value) {
+    let args;
+    try {
+        args = typeof value === 'string' ? JSON.parse(value.trim() || '{}') : value ?? {};
+    } catch {
+        throw new Error('LLM 工具参数不是完整的 JSON 对象');
+    }
+    if (!args || typeof args !== 'object' || Array.isArray(args)) throw new Error('LLM 工具参数不是完整的 JSON 对象');
+    return args;
+}
+
+function llmHttpError(label, response, text, apiKey) {
+    return Object.assign(new Error(`${label} 接口错误 (${response.status})：${redactDiagnostic(text, [apiKey]).slice(0, 600)}`), {
+        httpStatus: response.status,
+        retryAfterMs: parseRetryAfter(response.headers.get('retry-after')),
+    });
+}
+
+async function callOpenAiCompat(profile, { system, history, signal, showReasoning, sessionKey, deepSeekThoughts, tools = TOOL_DEFS }) {
+    // 加密回放绑定原会话、端点、凭据及模型，以便服务重启后还能回传给同一上游。
+    const replayScope = crypto.createHmac('sha256', String(profile.apiKey || ''))
+        .update(JSON.stringify([sessionKey, profile.id, profile.baseUrl, profile.model])).digest('hex');
     const messages = [{ role: 'system', content: system }];
     for (const m of history) {
         if (m.role === 'user') {
@@ -537,55 +659,126 @@ async function callOpenAiCompat(profile, { system, history, signal, showReasonin
                 messages.push({ role: 'user', content: [{ type: 'text', text: m.content || '（见图）' }, ...m.images.map(img => ({ type: 'image_url', image_url: { url: `data:${img.mime};base64,${img.base64}` } }))] });
             } else messages.push({ role: 'user', content: m.content || '' });
         } else if (m.role === 'assistant') {
-            const msg = { role: 'assistant', content: m.content || '' };
-            if (m.toolCalls?.length) msg.tool_calls = m.toolCalls.map(tc => ({ id: tc.id, type: 'function', function: { name: tc.name, arguments: JSON.stringify(tc.args || {}) } }));
+            const msg = { role: 'assistant', content: Object.hasOwn(m.raw || {}, 'chatContent') ? m.raw.chatContent : m.content || '' };
+            if (m.raw?.responsesReplayScope === replayScope && Array.isArray(m.raw.responsesReplay)) {
+                msg.responsesReplay = m.raw.responsesReplay;
+            }
+            if (deepSeekThoughts) msg.reasoning_content = deepSeekThoughts.history.get(m.id) || '';
+            if (m.toolCalls?.length) msg.tool_calls = m.toolCalls.map((tc, index) => ({
+                id: tc.id, type: 'function',
+                function: { name: tc.name, arguments: m.raw?.chatToolArguments?.[index] ?? JSON.stringify(tc.args || {}) },
+            }));
             messages.push(msg);
         } else if (m.role === 'tool') {
-            messages.push({ role: 'tool', tool_call_id: m.toolCallId, content: m.content || '' });
+            messages.push({ role: 'tool', tool_call_id: m.toolCallId, content: [m.content, m.context].filter(Boolean).join('\n\n') });
         }
     }
-    const headers = { 'Content-Type': 'application/json' };
-    if (profile.apiKey) headers.Authorization = `Bearer ${String(profile.apiKey).trim()}`;
-    const resp = await fetch(
-        endpoint,
-        {
-            method: 'POST',
-            headers,
-            signal,
-            body: JSON.stringify({
-                model: profile.model,
-                messages,
-                tools: TOOL_DEFS.map(t => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.parameters } })),
-                tool_choice: 'auto',
-                temperature: 0.4,
-                max_tokens: 8192,
-                stream: false,
-            }),
-        },
-        { timeoutMs: 300_000, maxBytes: 32 * 1024 * 1024 },
-    );
+    const resp = await fetchOpenAiChat(profile, {
+        model: profile.model,
+        messages,
+        tools: tools.map(t => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.parameters } })),
+        tool_choice: 'auto',
+        temperature: 0.4,
+        max_tokens: 8192,
+        stream: true,
+    }, { sessionKey, signal, limits: LLM_LIMITS, allowNonStreamingFallback: true });
+    const redact = value => redactDiagnostic(value, [profile.apiKey]);
+    if (!resp.ok) throw llmHttpError(`LLM${getOpenAiRequestInfo(resp)?.api ? ` ${getOpenAiRequestInfo(resp).api}` : ''}`, resp, await resp.text(), profile.apiKey);
+    let data;
+    try {
+        data = await readOpenAiChat(resp);
+    } catch (error) {
+        if (signal?.aborted) throw error;
+        if (error instanceof SyntaxError) throw new Error('LLM 返回的 JSON 或工具参数不完整');
+        throw new Error(redact(error.message || 'LLM 输出中断'), { cause: error });
+    }
+    const choice = data?.choices?.[0];
+    const msg = choice?.message;
+    if (!msg) throw new Error(redact(data?.error?.message || 'LLM 返回格式异常，缺少模型消息'));
+    if (['length', 'content_filter'].includes(choice.finish_reason)) throw new Error(`模型提前结束了回复（${choice.finish_reason}）`);
+    const text = Array.isArray(msg.content) ? msg.content.map(p => p.text || '').join('') : String(msg.content || '');
+    const safeText = text.replace(/<think>[\s\S]*?(?:<\/think>|$)/g, '');
+    const content = safeText.trim();
+    const toolCalls = (msg.tool_calls || []).map((tc, i) => {
+        const name = tc.function?.name || tc.name;
+        if (typeof name !== 'string' || !name.trim()) throw new Error('LLM 工具调用缺少名称');
+        return {
+            id: tc.id || `call_${Date.now().toString(36)}_${i}`,
+            name,
+            args: openAiToolArgs(tc.function?.arguments),
+        };
+    });
+    if (!toolCalls.length && (!content || choice.finish_reason === 'tool_calls')) throw new Error('LLM 未返回完整的正文或工具调用');
+    const providerReasoning = typeof msg.reasoning_content === 'string' ? msg.reasoning_content : '';
+    const reasoning = showReasoning ? providerReasoning : '';
+    const raw = {};
+    if (Array.isArray(msg.responsesReplay) && msg.responsesReplay.length) {
+        raw.responsesReplayScope = replayScope;
+        raw.responsesReplay = msg.responsesReplay;
+    } else {
+        // 工具执行读解析后的对象；下一步回放上游原始参数，保留空白、转义和数值字面量。
+        const originalArgs = toolCalls.map((tc, index) => {
+            const value = msg.tool_calls[index].function?.arguments;
+            return typeof value === 'string' && value.trim() && value !== JSON.stringify(tc.args) ? value : null;
+        });
+        if (originalArgs.some(value => value !== null)) raw.chatToolArguments = originalArgs;
+        if (safeText !== content || msg.content === null) raw.chatContent = msg.content === null ? null : safeText;
+    }
+    return {
+        content, toolCalls, raw: Object.keys(raw).length ? raw : null,
+        reasoning, deepSeekReasoning: deepSeekThoughts ? providerReasoning : '',
+        usage: normalizeLlmUsage('openai_compat', data.usage), requestInfo: getOpenAiRequestInfo(resp),
+    };
+}
+
+async function callAnthropic(profile, { system, history, signal, showReasoning, sessionKey, tools = TOOL_DEFS }) {
+    const messages = [];
+    const append = (role, content) => {
+        const last = messages.at(-1);
+        if (last?.role === role) last.content.push(...content);
+        else messages.push({ role, content: [...content] });
+    };
+    for (const m of history) {
+        if (m.role === 'user') {
+            append('user', [{ type: 'text', text: m.content || '（见图）' }, ...(m.images || []).map(img => ({
+                type: 'image', source: { type: 'base64', media_type: img.mime, data: img.base64 },
+            }))]);
+        } else if (m.role === 'assistant') {
+            const blocks = m.raw?.anthropicBlocks?.length ? m.raw.anthropicBlocks : [
+                ...(m.content ? [{ type: 'text', text: m.content }] : []),
+                ...(m.toolCalls || []).map(tc => ({ type: 'tool_use', id: tc.id, name: tc.name, input: tc.args || {} })),
+            ];
+            if (blocks.length) append('assistant', blocks);
+        } else if (m.role === 'tool') {
+            append('user', [{
+                type: 'tool_result',
+                tool_use_id: m.toolCallId,
+                content: [m.content, m.context].filter(Boolean).join('\n\n'),
+                ...(m.ok === false ? { is_error: true } : {}),
+            }]);
+        }
+    }
+    // 伙伴发送时已保存完整用户消息和工具结果，下一步原样回放，可在本次写入最新前缀。
+    const resp = await fetchAnthropicMessages(profile, {
+        model: profile.model,
+        system,
+        messages,
+        tools: tools.map(t => ({ name: t.name, description: t.description, input_schema: t.parameters })),
+        tool_choice: { type: 'auto' },
+        max_tokens: 8192,
+        stream: false,
+    }, { sessionKey, signal, limits: LLM_LIMITS, stableHistoryLength: messages.length, historyAnchorRole: 'user' });
     const text = await resp.text();
-    if (!resp.ok) throw new Error(`LLM 接口错误 (${resp.status})：${text.slice(0, 600)}`);
+    if (!resp.ok) throw llmHttpError('Anthropic', resp, text, profile.apiKey);
     const data = parseJsonLoose(text, null);
-    const msg = data?.choices?.[0]?.message;
-    if (!msg) throw new Error(`LLM 返回格式异常：${text.slice(0, 300)}`);
-    const content = Array.isArray(msg.content) ? msg.content.map(p => p.text || '').join('') : String(msg.content || '');
-    const toolCalls = (msg.tool_calls || []).map((tc, i) => ({
-        id: tc.id || `call_${Date.now().toString(36)}_${i}`,
-        name: tc.function?.name || tc.name,
-        args: typeof tc.function?.arguments === 'string' ? parseJsonLoose(tc.function.arguments, {}) || {} : tc.function?.arguments || {},
-    }));
-    const reasoning = showReasoning && typeof msg.reasoning_content === 'string' ? msg.reasoning_content : '';
-    return { content: content.replace(/<think>[\s\S]*?<\/think>/g, '').trim(), toolCalls, raw: null, reasoning, usage: data.usage || null };
+    if (!Array.isArray(data?.content)) throw new Error(`Anthropic 返回格式异常：${text.slice(0, 300)}`);
+    return { ...decodeAnthropicMessage(data, { showReasoning }), requestInfo: readLlmRequestInfo(resp, 'messages') };
 }
 
 // 当前工具循环原样回传所有 Part；会话 JSON 仅留正文、工具调用和不透明签名。
 const liveGeminiParts = new WeakMap();
 
-async function callGemini(profile, { system, history, signal, showReasoning }) {
-    const key = String(profile.apiKey || '').trim();
-    if (!key) throw new Error('Gemini 档案缺少 API Key');
-    const root = String(profile.baseUrl || 'https://generativelanguage.googleapis.com').trim().replace(/\/+$/, '');
+async function callGemini(profile, { system, history, signal, showReasoning, tools = TOOL_DEFS }) {
     const contents = [];
     const push = (role, parts) => {
         const last = contents[contents.length - 1];
@@ -600,10 +793,13 @@ async function callGemini(profile, { system, history, signal, showReasoning }) {
             if (parts?.length) push('model', parts);
             else push('model', [...(m.content ? [{ text: m.content }] : []), ...(m.toolCalls || []).map(tc => ({ functionCall: { name: tc.name, args: tc.args || {} } }))]);
         } else if (m.role === 'tool') {
-            push('user', [{ functionResponse: { name: m.name, response: { result: parseJsonLoose(m.content, { text: m.content }) } } }]);
+            push('user', [{ functionResponse: { name: m.name, response: {
+                result: parseJsonLoose(m.content, { text: m.content }),
+                ...(m.context ? { context: m.context } : {}),
+            } } }]);
         }
     }
-    const decls = TOOL_DEFS.map(t => {
+    const decls = tools.map(t => {
         const d = { name: t.name, description: t.description };
         if (t.parameters && Object.keys(t.parameters.properties || {}).length) d.parameters = toGeminiSchema(t.parameters);
         return d;
@@ -611,23 +807,14 @@ async function callGemini(profile, { system, history, signal, showReasoning }) {
     const generationConfig = { temperature: 0.4, maxOutputTokens: 8192 };
     const thinkingModel = /^gemini-(?:2\.5|[34](?:\.\d+)?)-(?:flash|pro|carbon|argon|hydrogen)(?:-|$)/i.test(profile.model) && !/(?:image|tts|live|audio|transcribe|computer-use)/i.test(profile.model);
     if (showReasoning && thinkingModel) generationConfig.thinkingConfig = { includeThoughts: true };
-    const resp = await fetch(
-        `${root}/v1beta/models/${encodeURIComponent(profile.model)}:generateContent?key=${encodeURIComponent(key)}`,
-        {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            signal,
-            body: JSON.stringify({
-                systemInstruction: { parts: [{ text: system }] },
-                contents,
-                tools: [{ functionDeclarations: decls }],
-                generationConfig,
-            }),
-        },
-        { timeoutMs: 300_000, maxBytes: 32 * 1024 * 1024 },
-    );
+    const resp = await fetchGeminiContent(profile, {
+        systemInstruction: { parts: [{ text: system }] },
+        contents,
+        tools: [{ functionDeclarations: decls }],
+        generationConfig,
+    }, { signal, limits: LLM_LIMITS });
     const text = await resp.text();
-    if (!resp.ok) throw new Error(`Gemini 接口错误 (${resp.status})：${text.slice(0, 600)}`);
+    if (!resp.ok) throw llmHttpError('Gemini', resp, text, profile.apiKey);
     const data = parseJsonLoose(text, null);
     const parts = data?.candidates?.[0]?.content?.parts || [];
     if (!parts.length) {
@@ -643,12 +830,51 @@ async function callGemini(profile, { system, history, signal, showReasoning }) {
         return [];
     }) };
     liveGeminiParts.set(raw, parts);
-    return { content, toolCalls, raw, reasoning, usage: data.usageMetadata || null };
+    return {
+        content, toolCalls, raw, reasoning, usage: normalizeLlmUsage('gemini', data.usageMetadata),
+        requestInfo: readLlmRequestInfo(resp, 'generateContent'),
+    };
 }
 
 export function callLlm(profile, payload) {
     if (!profile?.model) throw new Error('AI 伙伴未选择模型：请在「连接 → AI 大语言模型 API」中配置模型');
-    return profile.provider === 'gemini' ? callGemini(profile, payload) : callOpenAiCompat(profile, payload);
+    if (profile.provider === 'gemini') return callGemini(profile, payload);
+    if (profile.provider === 'anthropic') return callAnthropic(profile, payload);
+    return callOpenAiCompat(profile, payload);
+}
+
+function retryableLlmError(error) {
+    if (error.httpStatus) return isRetryablePollError(error);
+    // 仅在转发层尚未取得 HTTP 响应时重连。收到的半截流、配置和证书问题直接交给用户处理。
+    if (error.code !== 'UPSTREAM_CONNECT_FAILED' || !error.cause || error.cause.statusCode) return false;
+    const cause = error.cause;
+    if (cause instanceof TypeError && /fetch failed/i.test(cause.message) && cause.cause) {
+        const failure = cause.cause.errors?.[0] || cause.cause;
+        return isRetryablePollError(failure);
+    }
+    return isRetryablePollError(cause);
+}
+
+async function callAgentLlm(profile, { signal, ...payload }, onRetry) {
+    const timeout = AbortSignal.timeout(LLM_LIMITS.timeoutMs);
+    const requestSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
+    for (let retries = 0; ; retries++) {
+        requestSignal.throwIfAborted();
+        try {
+            return await callLlm(profile, { ...payload, signal: requestSignal });
+        } catch (error) {
+            if (signal?.aborted) throw signal.reason;
+            if (timeout.aborted) throw new Error('等待模型回复超过 5 分钟。可以继续发送消息。', { cause: error });
+            if (!retryableLlmError(error)) throw error;
+            if (retries === LLM_RETRIES) {
+                throw new Error(`模型请求在重试 ${retries} 次后仍未完成。已保存完成的步骤，可继续发送消息。\n${redactDiagnostic(error.message, [profile.apiKey])}`, { cause: error });
+            }
+            // 只重试尚未接收完整结果的模型步骤，已执行的工具和会话前缀继续复用。
+            const delayMs = Math.max(500 * 2 ** retries, Math.min(error.retryAfterMs ?? 0, 8_000));
+            onRetry({ attempt: retries + 1, maxRetries: LLM_RETRIES, delayMs });
+            await sleep(delayMs, undefined, { signal: requestSignal });
+        }
+    }
 }
 
 // ============================================================================
@@ -668,44 +894,94 @@ async function loadImagesForMessage(ctx, msg) {
     return out;
 }
 
-/** 截取最近的消息，保证不以孤立的 tool 消息开头；仅最近 2 条带图消息真正附图 */
-async function buildHistory(ctx, sendImages) {
-    let msgs = (ctx.session.messages || []).filter(m => !m.uiOnly);
-    if (msgs.length > 70) msgs = msgs.slice(-70);
-    while (msgs.length && msgs[0].role !== 'user') msgs.shift();
-    const withImgIdx = [];
-    msgs.forEach((m, i) => {
-        if (m.role === 'user' && ((m.attachmentIds || []).length || m.inlineImages?.length)) withImgIdx.push(i);
-    });
-    const keep = new Set(withImgIdx.slice(-2));
-    const out = [];
-    for (let i = 0; i < msgs.length; i++) {
-        const m = msgs[i];
-        if (m.role === 'user') {
-            let images = [];
-            if (sendImages && keep.has(i)) {
-                images = m.inlineImages?.length ? m.inlineImages : await loadImagesForMessage(ctx, m);
-            }
-            const note = !keep.has(i) && (m.attachmentIds || []).length ? '\n（此消息的图片附件已在更早轮次提供）' : '';
-            out.push({ role: 'user', content: `${m.llmContent || m.content || ''}${note}`, images });
-        } else if (m.role === 'assistant') out.push({ role: 'assistant', content: m.content || '', toolCalls: m.toolCalls || [], raw: m.raw || null });
-        else if (m.role === 'tool') out.push({ role: 'tool', toolCallId: m.toolCallId, name: m.name, content: m.content || '' });
+function visibleToModel(session) {
+    return (session.messages || []).filter(m => !m.uiOnly);
+}
+
+function isTurnStart(message) {
+    return message.role === 'user' && !message.synthetic;
+}
+
+/** 用消息 ID 在落盘截尾及重启后找回同一窗口。只在完整用户轮次边界推进。 */
+function advanceHistoryAnchor(session, state) {
+    const messages = visibleToModel(session);
+    const previous = state.historyAnchorId;
+    let offset = previous ? messages.findIndex(m => m.id === previous) : -1;
+    if (offset < 0) offset = messages.findIndex(isTurnStart);
+    if (offset < 0) return false;
+    if (messages.length - offset > HISTORY_HIGH_WATER) {
+        const target = Math.max(offset + HISTORY_TRIM_BATCH, messages.length - HISTORY_HIGH_WATER + HISTORY_TRIM_BATCH);
+        const next = messages.findIndex((m, index) => index >= target && isTurnStart(m));
+        const latest = next < 0 ? messages.findLastIndex(isTurnStart) : next;
+        if (latest > offset) offset = latest;
     }
+    state.historyAnchorId = messages[offset].id;
+    return previous !== state.historyAnchorId;
+}
+
+async function historyImages(ctx, messages, state) {
+    if (!ctx.sendImages) return new Map();
+    const offset = Math.max(0, messages.findIndex(m => m.id === state.mediaAnchorId));
+    const groups = [];
+    let bytes = 0;
+    for (const m of messages.slice(offset)) {
+        if (m.role !== 'user') continue;
+        const images = m.inlineImages?.length ? m.inlineImages : await loadImagesForMessage(ctx, m);
+        if (!images.length) continue;
+        const size = images.reduce((sum, img) => sum + Buffer.byteLength(img.base64, 'base64'), 0);
+        bytes += size;
+        groups.push({ id: m.id, images, size });
+    }
+    if (groups.length > IMAGE_MESSAGE_HIGH_WATER || bytes > IMAGE_BYTES_HIGH_WATER) {
+        while (groups.length > 1 && (groups.length > IMAGE_MESSAGE_LOW_WATER || bytes > IMAGE_BYTES_LOW_WATER)) {
+            bytes -= groups.shift().size;
+        }
+        state.mediaAnchorId = groups[0].id;
+    }
+    return new Map(groups.map(({ id, images }) => [id, images]));
+}
+
+async function buildHistory(ctx, state, memory) {
+    const all = visibleToModel(ctx.session);
+    const offset = Math.max(0, all.findIndex(m => m.id === state.historyAnchorId));
+    const msgs = all.slice(offset);
+    const attachments = await historyImages(ctx, msgs, state);
+    const out = [];
+    const pendingTools = new Map();
+    const closeInterruptedTools = () => {
+        for (const tc of pendingTools.values()) {
+            out.push({ role: 'tool', toolCallId: tc.id, name: tc.name, ok: false, content: '{"error":"该工具步骤已中断，未得到执行结果"}' });
+        }
+        pendingTools.clear();
+    };
+    for (const m of msgs) {
+        if (m.role !== 'tool') closeInterruptedTools();
+        const context = renderPromptContext(m.promptContext, memory);
+        if (m.role === 'user') {
+            const images = attachments.get(m.id) || [];
+            out.push({ role: 'user', content: [m.llmContent || m.content, context].filter(Boolean).join('\n\n'), images });
+        } else if (m.role === 'assistant') {
+            const toolCalls = m.toolCalls || [];
+            out.push({ id: m.id, role: 'assistant', content: m.content || '', toolCalls, raw: m.raw || null });
+            for (const tc of toolCalls) pendingTools.set(tc.id, tc);
+        } else if (m.role === 'tool' && pendingTools.delete(m.toolCallId)) {
+            out.push({ role: 'tool', toolCallId: m.toolCallId, name: m.name, content: m.content || '', ok: m.ok, context });
+        }
+    }
+    closeInterruptedTools();
     return out;
 }
 
-async function buildSystemPrompt(ctx, userName = '导演') {
-    const skillIds = ctx.session.skillIds?.length ? ctx.session.skillIds : DEFAULT_SKILLS[ctx.session.kind] || DEFAULT_SKILLS.workshop;
-    const skills = [];
-    for (const id of skillIds) {
-        const s = await ctx.ws.getSkill(ctx.uid, id);
-        if (s) skills.push(s);
-    }
-    const memory = (await ctx.ws.listMemory(ctx.uid)).slice(0, 40);
-    const g = ctx.session.graph || {};
-    const graphText = JSON.stringify(summarizeGraphForLlm(g, 160));
+async function readEnabledSkills(ctx) {
+    const { skillIds, skillSelectionExplicit, kind } = ctx.session;
+    const ids = skillSelectionExplicit || skillIds?.length ? skillIds || [] : DEFAULT_SKILLS[kind] || DEFAULT_SKILLS.workshop;
+    const skills = (await Promise.all(ids.map(id => ctx.ws.getSkill(ctx.uid, id)))).filter(Boolean);
+    return skills.map(s => `### ${s.name}（skill_id=${s.id}）\n${s.instructions}${(s.templates || []).length ? `\n可用模板：${s.templates.map(t => `${t.id}（${t.name}：${t.description}）`).join('；')}` : ''}`).join('\n\n');
+}
+
+function buildSystemPrompt(kind, skills) {
     const modeText =
-        ctx.session.kind === 'edit'
+        kind === 'edit'
             ? [
                   '【当前模式：局部精修】用户在画布上载入了底图并可能圈选了区域、写了批注。每条用户消息会附带「画布上下文」：附件 ID（base=底图 <Picture 1>；ref=参考图 <Picture 2..N>；mask=白色为需要修改的区域；overlay=带彩色编号标注的预览图，仅供你理解意图，不要上传给 ComfyUI）以及九宫格位置与批注。',
                   '工作方式：理解意图 → 选合适的技能模板 → comfy_upload_image 上传底图/参考图/蒙版 → 加载模板并填变量 → 按需 workflow_edit 补参考图连线 → workflow_run → 用 view_image 检查成品，不满意就调整再跑。',
@@ -717,87 +993,224 @@ async function buildSystemPrompt(ctx, userName = '导演') {
                   '新建工作流时：先搜索节点、确认模型文件名，再一次性用 workflow_edit 批量搭建。',
               ].join('\n');
     return [
-        `你是「Qin」，Qin图视工作室内置的 ComfyUI 工作流 AI 伙伴，直接调用工具操作用户的 ComfyUI（${ctx.comfyBase}）。用户称呼：${userName}。`,
+        '你是「Qin」，Qin图视工作室内置的 ComfyUI 工作流 AI 伙伴，直接调用工具操作用户的 ComfyUI。',
         '始终用简体中文回复，语气轻松专业、简洁直接；涉及修改时说明改了什么、为什么。工具调用失败时阅读错误并自行修正，不要编造节点名、模型名或端口名。',
         '所有生成结果都会自动保存在用户本地素材库，工作流快照保存在本地运行记录中。',
         modeText,
-        skills.length
-            ? `\n【已启用技能】\n${skills
-                  .map(s => `### ${s.name}（skill_id=${s.id}）\n${s.instructions}\n${(s.templates || []).length ? `可用模板：${s.templates.map(t => `${t.id}（${t.name}：${t.description}）`).join('；')}` : ''}`)
-                  .join('\n\n')}`
-            : '',
-        memory.length ? `\n【长期记忆】\n${memory.map(m => `- ${m.text}`).join('\n')}` : '',
-        `\n【当前工作流】${Object.keys(g).length} 个节点${graphText.length < 9000 ? `：\n${graphText}` : '（较大，需要时调用 workflow_get）'}`,
+        '已启用技能以应用提供的最新「技能更新」为准，初始列表见下。工作流以最近的快照及后续增量为准；长期记忆用于参考，已移出的记录停止应用。',
+        skills ? `\n【已启用技能】\n${skills}` : '',
     ]
         .filter(Boolean)
         .join('\n');
+}
+
+function promptFingerprint(value) {
+    const json = JSON.stringify(value, (_key, item) => item && typeof item === 'object' && !Array.isArray(item)
+        ? Object.fromEntries(Object.keys(item).sort().map(key => [key, item[key]]))
+        : item);
+    return crypto.createHash('sha256').update(json).digest('hex');
+}
+
+function collectPromptContext(ctx, state, { userName, skills, memory }, full) {
+    const context = {};
+    const skillSignature = promptFingerprint(skills);
+    if ((full && skillSignature !== state.initialSkillSignature) || (state.skillSignature && skillSignature !== state.skillSignature)) {
+        context.skills = skills;
+    }
+    state.skillSignature = skillSignature;
+    if (full || state.comfyBase !== ctx.comfyBase || state.userName !== userName) {
+        context.connection = `用户称呼：${userName}。当前 ComfyUI：${ctx.comfyBase}。`;
+        state.comfyBase = ctx.comfyBase;
+        state.userName = userName;
+    }
+
+    const graph = ctx.session.graph || {};
+    const hashes = Object.fromEntries(Object.entries(graph).map(([id, node]) => [id, promptFingerprint(node)]));
+    const prior = state.graphNodeHashes || {};
+    const nodeIds = Object.keys(hashes);
+    const changedIds = nodeIds.filter(id => full || hashes[id] !== prior[id]);
+    const removedIds = full ? [] : Object.keys(prior).filter(id => !Object.hasOwn(hashes, id));
+    if (full || changedIds.length || removedIds.length) {
+        const updated = summarizeGraphForLlm(Object.fromEntries(changedIds.map(id => [id, graph[id]])), 160);
+        const json = JSON.stringify(full ? updated : { updated, removed: removedIds });
+        const detail = json.length < 9000 ? `：\n${json}` : '（变动内容较大，需要时调用 workflow_get）';
+        context.graph = `【${full ? '当前工作流' : '工作流增量'}】${nodeIds.length} 个节点${detail}`;
+        state.graphNodeHashes = hashes;
+    }
+
+    const memoryIds = [...memory.keys()].slice(0, 40);
+    const priorMemoryIds = state.memoryIds || [];
+    const added = full ? memoryIds : memoryIds.filter(id => !priorMemoryIds.includes(id));
+    const removed = full ? [] : priorMemoryIds.filter(id => !memoryIds.includes(id));
+    if (added.length || removed.length) context.memory = { added, removed, full };
+    state.memoryIds = memoryIds;
+    return Object.keys(context).length ? context : undefined;
+}
+
+function renderPromptContext(context, memory) {
+    if (!context) return '';
+    const sections = [];
+    if (context.connection) sections.push(`【会话设置】${context.connection}`);
+    if (context.skills !== undefined) sections.push(`【技能更新】\n${context.skills || '当前没有启用技能。'}`);
+    if (context.graph) sections.push(context.graph);
+    if (context.memory) {
+        const items = context.memory.added.map(id => memory.get(id)).filter(Boolean);
+        const lines = items.map(m => `- [${m.id}] ${m.text}`);
+        if (context.memory.removed.length) lines.push(`移出当前记忆范围：${context.memory.removed.join('、')}`);
+        if (lines.length) sections.push(`【${context.memory.full ? '长期记忆' : '长期记忆更新'}】\n${lines.join('\n')}`);
+    }
+    return sections.join('\n\n');
+}
+
+function summarizeTurnUsage(steps) {
+    if (!steps.some(Boolean)) return null;
+    const totals = {};
+    for (const field of ['inputTokens', 'cacheReadTokens', 'cacheWriteTokens']) {
+        const values = steps.map(usage => usage?.[field]).filter(Number.isFinite);
+        totals[field] = values.length ? values.reduce((sum, value) => sum + value, 0) : null;
+    }
+    const paired = steps.filter(usage => Number.isFinite(usage?.inputTokens) && Number.isFinite(usage?.cacheReadTokens));
+    if (paired.length !== steps.length && steps.length > 1) {
+        totals.partial = true;
+        totals.inputSteps = steps.filter(usage => Number.isFinite(usage?.inputTokens)).length;
+        totals.readSteps = steps.filter(usage => Number.isFinite(usage?.cacheReadTokens)).length;
+        totals.totalSteps = steps.length;
+        totals.cacheRateReadTokens = paired.reduce((sum, usage) => sum + usage.cacheReadTokens, 0);
+        if (!paired.length) totals.cacheRateReadTokens = null;
+    }
+    return totals;
 }
 
 /**
  * 运行一轮对话（用户消息 → 多步工具调用 → 最终回复），所有事件通过 emit 推送，消息实时落盘
  */
 export async function runAgentTurn(ctx, {
-    profile, userMessage, maxSteps = 16, sendImages = true, showReasoning = false, userName,
+    profile, userMessage, maxSteps = 16, sendImages = true, showReasoning = false, userName = '导演',
     persistSession = () => ctx.ws.saveSession(ctx.uid, ctx.session),
 }) {
     const now = () => Date.now();
-    const pushMsg = async (msg, reasoning) => {
+    const skills = await readEnabledSkills(ctx);
+    const state = ctx.session.promptCacheState ||= {
+        system: buildSystemPrompt(ctx.session.kind, skills),
+        initialSkillSignature: promptFingerprint(skills),
+    };
+    const sessionKey = createLlmSessionKey(`agent-${ctx.session.kind}`, ctx.uid, ctx.session.id);
+    const deepSeekThoughts = deepSeekThoughtsFor(profile, sessionKey);
+    ctx.webResearch = ctx.session.webResearchEnabled === true && ctx.session.kind !== 'mcp' ? createWebResearch(ctx.signal) : null;
+    const tools = ctx.webResearch ? [...TOOL_DEFS, ...WEB_RESEARCH_TOOLS] : TOOL_DEFS;
+    const stepUsage = [];
+    const priorToolResults = new Map();
+    let stalledSteps = 0;
+    let memory = new Map();
+    ctx.sendImages = sendImages;
+    const readPromptContext = async full => {
+        memory = new Map((await ctx.ws.listMemory(ctx.uid)).map(item => [item.id, item]));
+        return collectPromptContext(ctx, state, { userName, skills, memory }, full);
+    };
+    const pushMsg = async (msg, { reasoning, includeContext = false } = {}) => {
         ctx.signal?.throwIfAborted();
         const m = { id: `m_${now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`, at: now(), ...msg };
         ctx.session.messages.push(m);
+        if (includeContext) {
+            const newWindow = isTurnStart(m) && advanceHistoryAnchor(ctx.session, state);
+            m.promptContext = await readPromptContext(newWindow);
+        }
         ctx.emit({ type: 'message', message: publicMessage(m), ...(reasoning ? { reasoning } : {}) });
         await persistSession();
         return m;
     };
+    const pauseTurn = async content => {
+        const usage = summarizeTurnUsage(stepUsage);
+        await pushMsg({ role: 'assistant', content, toolCalls: [], uiOnly: true, usage });
+        return { finished: false, steps: stepUsage.length, usage };
+    };
 
-    await pushMsg({ role: 'user', ...userMessage });
-    if (ctx.session.messages.filter(m => m.role === 'user').length === 1 && (!ctx.session.title || ctx.session.title === '新会话')) {
+    await pushMsg({ role: 'user', ...userMessage }, { includeContext: true });
+    if (ctx.session.messages.filter(isTurnStart).length === 1 && (!ctx.session.title || ctx.session.title === '新会话')) {
         ctx.session.title = String(userMessage.content || '新会话').replace(/\s+/g, ' ').slice(0, 40) || '新会话';
     }
 
     for (let step = 0; step < maxSteps; step++) {
         ctx.signal?.throwIfAborted();
         ctx.emit({ type: 'thinking', step: step + 1 });
-        const system = await buildSystemPrompt(ctx, userName);
-        const history = await buildHistory(ctx, sendImages);
         if (ctx.pendingImages.length) {
-            history.push({ role: 'user', content: `[工具附加图片] ${ctx.pendingImages.map(p => p.label).join('、')}`, images: ctx.pendingImages.map(p => ({ mime: p.mime, base64: p.base64 })) });
-        }
-        const reply = await callLlm(profile, { system, history, signal: ctx.signal, showReasoning });
-        if (ctx.pendingImages.length) {
-            // 将查看过的图片作为一条会话消息保存（下次构建历史时自然带上）
             const imgs = ctx.pendingImages.splice(0);
-            ctx.session.messages.splice(ctx.session.messages.length, 0, {
-                id: `m_${now().toString(36)}_img`,
-                at: now(),
+            await pushMsg({
                 role: 'user',
                 content: `[工具附加图片] ${imgs.map(p => p.label).join('、')}`,
                 inlineImages: imgs.map(p => ({ mime: p.mime, base64: p.base64 })),
                 synthetic: true,
-            });
+            }, { includeContext: true });
+        } else {
+            // 画布或账号记忆也可能在工具执行、保存会话期间由其它客户端更新。
+            const promptContext = await readPromptContext(false);
+            if (promptContext) {
+                priorToolResults.clear();
+                stalledSteps = 0;
+                await pushMsg({ role: 'user', content: '', promptContext, synthetic: true });
+            }
         }
-        await pushMsg({ role: 'assistant', content: reply.content, toolCalls: reply.toolCalls, raw: reply.raw }, reply.reasoning);
-        if (!reply.toolCalls.length) return { finished: true, steps: step + 1 };
+        const mediaAnchor = state.mediaAnchorId;
+        const history = await buildHistory(ctx, state, memory);
+        if (state.mediaAnchorId !== mediaAnchor) await persistSession();
+        // 正常超出历史软上限先完成本轮，极端请求在送往上游之前暂停。
+        let contextBytes = Buffer.byteLength(state.system);
+        if (history.length > HISTORY_HARD_WATER || history.some(({ images, ...message }) => {
+            contextBytes += Buffer.byteLength(JSON.stringify(message));
+            for (const image of images || []) contextBytes += image.base64.length + image.mime.length + 48;
+            return contextBytes > HISTORY_HARD_BYTES;
+        })) {
+            return pauseTurn('本轮工作流上下文已达到发送上限。请分步提问、减少传给模型的图片，或开启新会话后继续。');
+        }
+        const reply = await callAgentLlm(profile, { system: state.system, history, signal: ctx.signal, showReasoning, sessionKey, deepSeekThoughts, tools },
+            retry => ctx.emit({ type: 'retry', step: step + 1, ...retry }));
+        stepUsage.push(reply.usage);
+        const finished = !reply.toolCalls.length;
+        const usage = finished ? summarizeTurnUsage(stepUsage) : null;
+        const assistant = await pushMsg({
+            role: 'assistant', content: reply.content, toolCalls: reply.toolCalls, raw: reply.raw,
+            requestUsage: reply.usage ?? null, ...(reply.requestInfo ? { requestInfo: reply.requestInfo } : {}),
+            ...(finished ? { usage } : {}),
+        }, { reasoning: reply.reasoning });
+        rememberDeepSeekThought(deepSeekThoughts, assistant.id, reply.deepSeekReasoning);
+        if (finished) return { finished, steps: step + 1, usage };
 
+        let allRepeated = true;
         for (const tc of reply.toolCalls) {
             ctx.signal?.throwIfAborted();
             ctx.emit({ type: 'tool_start', toolCallId: tc.id, name: tc.name, args: tc.args });
             const r = await executeTool(ctx, tc.name, tc.args);
-            await pushMsg({ role: 'tool', toolCallId: tc.id, name: tc.name, content: r.text, ok: r.ok });
+            const comparable = r.invalidArguments || READ_ONLY_TOOLS.has(tc.name);
+            const key = comparable ? promptFingerprint([tc.name, tc.args]) : '';
+            const repeated = comparable && priorToolResults.get(key) === r.text;
+            if (comparable) priorToolResults.set(key, r.text);
+            else priorToolResults.clear();
+            const content = repeated && r.ok
+                ? JSON.stringify({ note: '本轮已用相同参数查询，结果与之前完全相同。请使用已有结果继续，或调整查询参数。' })
+                : r.text;
+            const toolMessage = await pushMsg({ role: 'tool', toolCallId: tc.id, name: tc.name, content, ok: r.ok }, { includeContext: true });
+            if (toolMessage.promptContext) priorToolResults.clear();
+            allRepeated &&= repeated && !toolMessage.promptContext;
+        }
+        stalledSteps = allRepeated ? stalledSteps + 1 : 0;
+        if (stalledSteps >= 2) {
+            return pauseTurn('模型连续重复相同的工具请求，结果没有变化，已暂停这一轮。可以补充节点名或模型目录后继续。');
         }
     }
-    await pushMsg({ role: 'assistant', content: `（已达到单轮最多 ${maxSteps} 步工具调用上限，先暂停。回复「继续」我会接着做。）`, toolCalls: [] });
-    return { finished: false, steps: maxSteps };
+    const usage = summarizeTurnUsage(stepUsage);
+    await pushMsg({ role: 'assistant', content: `（已达到单轮最多 ${maxSteps} 步工具调用上限，先暂停。回复「继续」我会接着做。）`, toolCalls: [], usage });
+    return { finished: false, steps: maxSteps, usage };
 }
 
 /** 去掉大体积字段后返回给前端展示 */
 export function publicMessage(m) {
-    const { raw, inlineImages, llmContent, ...rest } = m;
+    const { raw, inlineImages, llmContent, promptContext, ...rest } = m;
     return { ...rest, hasInlineImages: Boolean(inlineImages?.length) };
 }
 
 export function publicSession(s) {
-    return { ...s, messages: (s.messages || []).map(publicMessage), uploadCache: undefined };
+    const { promptCacheState, uploadCache, ...rest } = s;
+    return { ...rest, messages: (s.messages || []).map(publicMessage) };
 }
 
 export function resolveAgentComfyUrl(config, override = '') {
@@ -820,8 +1233,8 @@ export function resolveAgentLlmProfile(config, profileId = '', model = '', kind 
     if (profileId && !configuredProfile && requestedModel) return null;
     const profile = configuredProfile || profiles[0];
     if (!profile) return null;
-    const selectedModel = !profileId && savedProfile ? selection.model : '';
-    return { ...profile, model: requestedModel || selectedModel || profile.model };
+    const selected = savedProfile?.id === profile.id ? selection : null;
+    return withLlmProtocol({ ...profile, model: requestedModel || selected?.model || profile.model }, selected?.provider);
 }
 
 export function isLinkArg(v) {

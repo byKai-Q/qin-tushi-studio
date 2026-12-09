@@ -136,8 +136,8 @@ test('上传与视觉编译返回策略拒绝状态，视觉错误保留诊断�
     assert.equal(visual.status, 403);
     assert.match((await visual.json()).error, /未授权的上游来源/);
 
-    for (const provider of ['gemini', 'openai_compat']) {
-        const response = await post(visualRoute, { provider, baseUrl: upstream, apiKey: credential });
+    for (const provider of ['gemini', 'openai_compat', 'anthropic']) {
+        const response = await post(visualRoute, { provider, baseUrl: upstream, apiKey: credential, model: 'fixture' });
         assert.equal(response.status, 429);
         const { error } = await response.json();
         assert.match(error, /请求受限/);

@@ -12,12 +12,13 @@ import { assetTypes, assetIdPattern, parseTelaConfig, parseTelaRender, parseRefM
 import {
     createTelaRunner, deleteTelaVideo, downloadTelaVideo, renderTelaImage, submitTelaVideo, telaHealth, telaRequest, waitForTela, waitForTelaVideo,
 } from './tela-execution.mjs';
-import { createPrivateMediaCache, privateLimits, privateMediaMaxBytes, privateVideoMaxBytes, sendPrivateMedia } from './tela-private-media.mjs';
+import { createPrivateMediaCache, privateLimits, privateMediaMaxBytes, privateResultMaxBytes, sendPrivateMedia } from './tela-private-media.mjs';
 
 const api = '/api/studio/tela';
 const handoffs = new AsyncLocalStorage();
 const emptyModels = { checkpoints: [], loras: [], refmods: [] };
 const maxAsset = 256 * 1024 * 1024;
+const pngHeader = Buffer.from('89504e470d0a1a0a', 'hex');
 const inProgress = job => job.status === 'queued' || job.status === 'running';
 const readJson = file => fs.readFile(file, 'utf8').then(JSON.parse).catch(err => {
     if (err.code === 'ENOENT') return null;
@@ -152,7 +153,7 @@ export function createTelaWorkspace({ dataDir, storage, readJsonBody, sendJson, 
             health: session.health || null,
             assets: await getAssets(uid),
             jobs: session.jobs,
-            privacy: { ...privacy, supported: config.mode === 'ssh', retainedVideos: session.privateMedia.videos.size,
+            privacy: { ...privacy, supported: config.mode === 'ssh', outputStorage: 'library', retainedVideos: session.privateMedia.videos.size,
                 retainedAssets: session.privateMedia.assets.size, bytes: session.privateMedia.bytes, maxBytes: privateMediaMaxBytes },
         };
     }
@@ -434,7 +435,7 @@ export function createTelaWorkspace({ dataDir, storage, readJsonBody, sendJson, 
             durationMs: job.durationMs, durationSource: job.durationSource };
     }
 
-    async function executePrivateJob(session, job, form, assets, limit) {
+    async function executePrivateJob(uid, session, job, form, assets, limit) {
         const { runner, config } = session;
         const ids = assets.map(asset => asset.name);
         const reserve = session.privateMedia.reservation(true);
@@ -452,17 +453,27 @@ export function createTelaWorkspace({ dataDir, storage, readJsonBody, sendJson, 
                 const buffer = Buffer.from(negativePrompt, 'utf8');
                 files.push({ name: 'prompt-neg.txt', size: buffer.length, buffer });
             }
-            await exclusive(computeKey(config), true, () => exclusive(sharedTarget(config), true, async () => {
+            const result = await exclusive(computeKey(config), true, () => exclusive(sharedTarget(config), true, async () => {
                 await freeComfy(config, message => append(session, message));
                 if (session.resident || await telaHealth(runner)) await releaseTela(session);
-                append(session, '正在以隐私模式执行 Tela，素材与成片仅经内存传输…');
-                const result = await runner.privateRender({ dir, files, args: render.args, maxBytes: privateVideoMaxBytes, reserve });
-                job.durationMs = result.durationMs;
-                job.durationSource = 'tela-cli';
-                job.stats = { ok: true, frames: form.frames, width: form.width, height: form.height, wall_ms: result.durationMs };
-                job.result = session.privateMedia.saveVideo(mediaMeta(form, render, job), result.buffer, reserve, limit);
+                append(session, '正在以隐私模式执行 Tela，算力端在内存中处理素材和成品…');
+                return runner.privateRender({ dir, files, args: render.args, outputKind: render.output, maxBytes: privateResultMaxBytes, reserve });
             }));
-            append(session, '视频已保留在内存。');
+            const image = render.output === 'image';
+            const { buffer, durationMs } = result;
+            let { width, height } = form;
+            if (image) {
+                if (buffer.length < 24 || !buffer.subarray(0, pngHeader.length).equals(pngHeader) ||
+                    buffer.toString('ascii', 12, 16) !== 'IHDR') throw telaError('Tela 未返回有效的 PNG 图片');
+                width = buffer.readUInt32BE(16);
+                height = buffer.readUInt32BE(20);
+                if (!width || !height) throw telaError('Tela 输出图片的实际宽高无效');
+            }
+            job.durationMs = durationMs;
+            job.durationSource = 'tela-cli';
+            job.stats = { ok: true, frames: form.frames, width, height, wall_ms: durationMs };
+            job.result = await storage.saveMedia(uid, { buffer, ext: image ? 'png' : 'mp4', meta: mediaMeta(form, render, job) });
+            append(session, image ? '图片已保存到工作室素材库。' : '视频已保存到工作室素材库。');
         } catch (err) {
             const message = String(err.message || err).slice(-2000);
             append(session, message);
@@ -814,17 +825,17 @@ export function createTelaWorkspace({ dataDir, storage, readJsonBody, sendJson, 
             const initialPrivacy = await privacySettings(uid, session);
             const assets = await verifyAssets(uid, session, form);
             const privacy = session.privacy || initialPrivacy;
-            const ephemeral = initialPrivacy.enabled || privacy.enabled || body.ephemeral === true || assets.some(asset => asset.entry);
-            if (ephemeral && config.mode !== 'ssh') throw telaError('隐私运行仅支持 SSH 云算力及远端 tmpfs');
+            const privateExecution = initialPrivacy.enabled || privacy.enabled || body.privateExecution === true ||
+                body.ephemeral === true || assets.some(asset => asset.entry);
+            if (privateExecution && config.mode !== 'ssh') throw telaError('隐私运行仅支持 SSH 云算力及远端 tmpfs');
             const ids = assets.map(asset => asset.name);
             const join = session.runner?.join || (config.mode === 'ssh' ? path.posix.join : path.join);
             const runner = session.runner || { join };
             const id = randomUUID();
-            const previewDir = ephemeral ? '/dev/shm/qdc_tela_任务目录' : config.mode === 'ssh' ? '/tmp/qin_tela_任务目录' : path.join(userRoot(uid), 'jobs', id);
+            const previewDir = privateExecution ? '/dev/shm/qdc_tela_任务目录' : config.mode === 'ssh' ? '/tmp/qin_tela_任务目录' : path.join(userRoot(uid), 'jobs', id);
             const render = buildTelaRender(form, config, makePaths(config, runner, previewDir,
                 config.mode === 'ssh' ? previewDir : assetRoot(uid)), session.models);
-            if (ephemeral && render.output === 'image') throw telaError('隐私运行暂不支持图片输出（H3 图像、静帧重绘），请关闭隐私运行后再试');
-            if (route === '/preview') return sendJson(res, 200, { command: render.command, transport: ephemeral ? 'cli' : 'serve' });
+            if (route === '/preview') return sendJson(res, 200, { command: render.command, transport: privateExecution ? 'cli' : 'serve' });
             if (!session.runner) throw telaError('请先连接 Tela', 409);
             if (session.connecting || session.savingGpuSharing || session.savingPrivacy || session.jobs.some(inProgress)) {
                 throw telaError('当前连接、设置或生成任务仍在处理', 409);
@@ -833,12 +844,12 @@ export function createTelaWorkspace({ dataDir, storage, readJsonBody, sendJson, 
                 throw telaError('隐私素材已清理，请重新上传', 404);
             }
             const job = { id, status: 'queued', command: render.command, logs: [], result: null, error: '', createdAt: Date.now(),
-                ...(ephemeral ? { ephemeral: true } : {}) };
+                ...(privateExecution ? { privateExecution: true } : {}) };
             session.jobs.unshift(job);
             trimJobs(session);
-            if (ephemeral) {
+            if (privateExecution) {
                 session.privateMedia.pin(ids);
-                void executePrivateJob(session, job, form, assets, privacy.limit);
+                void executePrivateJob(uid, session, job, form, assets, privacy.limit);
             } else void executeJob(uid, session, job, form, ids);
             return sendJson(res, 202, { job });
         }

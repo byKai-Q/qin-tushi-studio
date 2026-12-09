@@ -36,6 +36,7 @@ import { MUPIXART_SD55_PROTOCOL } from './core/cloud-presets.js';
 import { CUSTOM_MEDIA_PROTOCOL, cloudReferenceSettings, mediaRatioDimensions } from './core/cloud-media-inputs.js';
 import { cloudEditProblem } from './core/director-cloud-edit.js';
 import { requestTela, telaPrivacyEnabled, telaWorkspaceMediaPath, uploadTelaAsset, waitForTelaPoll } from './core/tela-client.js';
+import { computeTelaFrameSize, normalizeTelaFrameScale, telaStoryboardSizeSettings } from './core/tela-frame-size.js';
 import { normalizeGenerationDurationMs } from './core/generation-timing.js';
 import { getLanguage, t } from './i18n.js';
 
@@ -43,6 +44,7 @@ import { getLanguage, t } from './i18n.js';
 const QUEUE_STAGE_LABELS_EN = new Map([
     ['队列已暂停（等待恢复）', 'Queue paused (waiting to resume)'],
     ['等待排队中...', 'Waiting in queue...'],
+    ['等待分镜首尾帧出图…', 'Waiting for storyboard frames…'],
     ['等待精修管线排队...', 'Waiting in the retouch queue...'],
     ['已取消排队', 'Removed from queue'],
     ['正在取消 Tela 任务准备…', 'Cancelling Tela task preparation…'],
@@ -56,6 +58,7 @@ const QUEUE_STAGE_LABELS_EN = new Map([
     ['已受理，成品待取回', 'Accepted, awaiting retrieval'],
     ['正在检查 Tela 连接…', 'Checking Tela connection…'],
     ['正在导入分镜首帧…', 'Importing storyboard first frame…'],
+    ['正在导入分镜尾帧…', 'Importing storyboard last frame…'],
     ['Tela 正在出片，本镜等待上一单完成…', 'Waiting for the previous Tela render…'],
     ['正在提交分镜到 Tela…', 'Submitting storyboard shot to Tela…'],
     ['Tela 已接单，正在等待成片…', 'Tela accepted the task. Waiting for the video…'],
@@ -259,6 +262,8 @@ export function buildVideoPrompt(rawPrompt = '', video = store.config.video || {
 }
 
 export class StudioQueueEngine {
+    #frameDependencies = new WeakMap();
+
     constructor() {
         this.tasks = []; // 保留最近 60 条任务历史（含运行中、排队中、已完成、失败、取消）
         this.paused = false;
@@ -380,6 +385,7 @@ export class StudioQueueEngine {
     enqueueVideo(params = {}) {
         const engine = params.engine || (store.config.videoEngine === 'cloud_api' ? 'cloud_api' : 'comfyui-video');
         const telaMode = engine === 'tela' ? (params.telaMode === 'ref2va' ? 'ref2va' : 'fl2va') : undefined;
+        const telaSizing = telaMode === 'fl2va' ? telaStoryboardSizeSettings(store.config) : null;
         const activeProfile = engine === 'cloud_api' ? (params.cloudVideoProfileId
             ? store.config.cloud?.videoProfiles?.find(item => item.id === params.cloudVideoProfileId) : store.getActiveCloudVideoProfile()) : null;
         const task = {
@@ -395,12 +401,16 @@ export class StudioQueueEngine {
             sourceWidth: Number(params.sourceWidth) || 0,
             sourceHeight: Number(params.sourceHeight) || 0,
             telaMode,
+            telaSizeMode: telaSizing ? (params.telaSizeMode ?? telaSizing.mode) : undefined,
+            telaResolutionScale: telaSizing ? normalizeTelaFrameScale(params.telaResolutionScale ?? telaSizing.scale) : undefined,
             telaRenderOptions: telaMode ? structuredClone(params.telaRenderOptions ?? store.config.telaRenderPresets?.[telaMode] ?? {}) : undefined,
             telaJobId: engine === 'tela' ? params.telaJobId : undefined,
             telaPrivacy: engine === 'tela' && (params.telaPrivacy === true || telaPrivacyEnabled(store.auth.user?.userId)),
             firstFrameUrl: params.firstFrameUrl || '',
             lastFrameUrl: params.lastFrameUrl || '',
             lastFrameBlob: params.lastFrameBlob || null,
+            lastFrameItemId: params.lastFrameItemId || '',
+            lastFrameCardKey: params.lastFrameCardKey || '',
             cloudRefDataUrls: Array.isArray(params.cloudRefDataUrls) ? [...params.cloudRefDataUrls] : [],
             cloudRefUrls: Array.isArray(params.cloudRefUrls) ? [...params.cloudRefUrls] : null,
             cloudVideoProfileId: params.cloudVideoProfileId || activeProfile?.id || '',
@@ -430,6 +440,10 @@ export class StudioQueueEngine {
             finishedAt: 0,
             abortController: null,
         };
+        if (!task.telaJobId && !task.remoteTaskId && (params.sourceFrameTask || params.lastFrameTask)) {
+            this.#frameDependencies.set(task, { first: params.sourceFrameTask, last: params.lastFrameTask });
+            if (!this.paused) task.stageText = '等待分镜首尾帧出图…';
+        }
         this.tasks.unshift(task);
         this._trimHistory();
         this.emit();
@@ -510,6 +524,7 @@ export class StudioQueueEngine {
             task.stageText = '已取消排队';
             task.finishedAt = Date.now();
             this.emit();
+            this._drain();
             return;
         }
         if (task.status === 'running' && task.abortController) {
@@ -594,6 +609,7 @@ export class StudioQueueEngine {
             });
         }
         if (old.kind === 'video') {
+            const frames = this.#frameDependencies.get(old);
             return this.enqueueVideo({
                 title: `${old.title} (重试)`,
                 engine: old.engine,
@@ -604,12 +620,18 @@ export class StudioQueueEngine {
                 sourceWidth: old.sourceWidth,
                 sourceHeight: old.sourceHeight,
                 telaMode: old.telaMode,
+                telaSizeMode: old.telaSizeMode,
+                telaResolutionScale: old.telaResolutionScale,
                 telaRenderOptions: old.telaRenderOptions,
                 telaJobId: old.status === 'done' ? undefined : old.telaJobId,
                 telaPrivacy: old.telaPrivacy,
                 firstFrameUrl: old.firstFrameUrl,
                 lastFrameUrl: old.lastFrameUrl,
                 lastFrameBlob: old.lastFrameBlob,
+                lastFrameItemId: old.lastFrameItemId,
+                lastFrameCardKey: old.lastFrameCardKey,
+                sourceFrameTask: this._retryFrameDependency(frames?.first),
+                lastFrameTask: this._retryFrameDependency(frames?.last),
                 cloudRefDataUrls: old.cloudRefDataUrls,
                 cloudRefUrls: old.cloudRefUrls,
                 cloudVideoProfileId: old.cloudVideoProfileId,
@@ -670,6 +692,39 @@ export class StudioQueueEngine {
         }
     }
 
+    _retryFrameDependency(frame) {
+        if (!frame?.cardId || !['error', 'cancelled'].includes(frame.status)) return frame;
+        return this.tasks.find(task => task.kind === 'image' && task.cardId === frame.cardId &&
+            task.workspaceId === frame.workspaceId && task.createdAt >= frame.finishedAt &&
+            ['queued', 'running', 'done'].includes(task.status)) || frame;
+    }
+
+    _waitingForFrames(task) {
+        const frames = this.#frameDependencies.get(task);
+        return frames && [frames.first, frames.last].some(frame => frame?.kind === 'image' &&
+            frame.workspaceId === task.workspaceId && ['queued', 'running'].includes(frame.status));
+    }
+
+    _bindStoryboardFrames(task) {
+        const frames = this.#frameDependencies.get(task);
+        if (!frames) return;
+        const output = (frame, label) => {
+            if (!frame) return null;
+            if (frame.kind !== 'image' || frame.workspaceId !== task.workspaceId || frame.status !== 'done' || !frame.resultItem?.id || !frame.resultItem.url) {
+                throw new Error(`分镜${label}未生成成功。请先重试该图片，再重新生成这段视频。`);
+            }
+            return frame.resultItem;
+        };
+        const first = output(frames.first, '首帧');
+        const last = output(frames.last, '尾帧');
+        if (first) Object.assign(task, {
+            sourceImageUrl: first.url, sourceImageBlob: null, sourceItemId: first.id,
+            sourceWidth: Number(first.width) || 0, sourceHeight: Number(first.height) || 0, storyboardWithoutFrame: false,
+        });
+        if (last) Object.assign(task, { lastFrameUrl: last.url, lastFrameBlob: null, lastFrameItemId: last.id });
+        this.#frameDependencies.delete(task);
+    }
+
     _drain() {
         if (this._dispatching || this.paused) return;
         this._dispatching = true;
@@ -678,7 +733,8 @@ export class StudioQueueEngine {
                 const parallel = store.config.cloud?.allowParallel === true;
                 const serialBusy = this.tasks.some(t => t.status === 'running' && (!parallel || t.engine !== 'cloud_api'));
                 // 从队尾取最早可运行的任务，云端任务可跳过正在占用串行通道的任务。
-                const next = this.tasks.findLast(t => t.status === 'queued' && (!serialBusy || (parallel && t.engine === 'cloud_api')));
+                const next = this.tasks.findLast(t => t.status === 'queued' && !this._waitingForFrames(t) &&
+                    (!serialBusy || (parallel && t.engine === 'cloud_api')));
                 if (!next) break;
                 this._runSingle(next)
                     .catch(err => console.error('[QueueEngine task]', err))
@@ -714,6 +770,7 @@ export class StudioQueueEngine {
 
         try {
             this._workspaceOptions(task);
+            if (task.kind === 'video') this._bindStoryboardFrames(task);
             if (!['cloud_api', 'tela'].includes(task.engine)) syncClientUrls();
             let savedItem;
             if (task.kind === 'director') {
@@ -738,6 +795,10 @@ export class StudioQueueEngine {
             task.status = 'done';
             task.progress = 100;
             task.stageText = `完成 (${savedItem.width || '?'}×${savedItem.height || '?'}) · ${formatGenerationDuration(savedItem.durationMs)}`;
+            if (task.kind === 'video' && task.lastFrameItemId) savedItem = {
+                ...savedItem, lastFrameItemId: task.lastFrameItemId,
+                ...(task.lastFrameCardKey ? { lastFrameCardKey: task.lastFrameCardKey } : {}),
+            };
             task.resultItem = savedItem;
             task.finishedAt = Date.now();
             if (savedItem.ephemeral === true && task.engine === 'tela') task.telaPrivacy = true;
@@ -795,7 +856,7 @@ export class StudioQueueEngine {
         return refs;
     }
 
-    async _uploadTelaImage(task, source, label) {
+    async _uploadTelaImage(task, source, label, onSize) {
         const options = this._workspaceOptions(task);
         let blob = source instanceof Blob ? source : null;
         let name = typeof blob?.name === 'string' ? blob.name : '';
@@ -809,7 +870,12 @@ export class StudioQueueEngine {
         }
         const ext = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/bmp': 'bmp' }[blob.type];
         if (ext) name = `storyboard.${ext}`;
-        else if (!/\.(png|jpe?g|webp|bmp)$/i.test(name)) {
+        if (/\.(png|jpe?g|webp|bmp)$/i.test(name)) {
+            if (onSize) {
+                const { naturalWidth, naturalHeight } = await inspectAndResizeImage(blob, { shouldResize: false });
+                onSize(naturalWidth, naturalHeight);
+            }
+        } else {
             if (!/^image\//i.test(blob.type) && !/\.(gif|avif|heic|heif)$/i.test(name)) throw new Error(`${label}需要是图片。`);
             let image;
             try {
@@ -820,6 +886,7 @@ export class StudioQueueEngine {
                 canvas.getContext('2d').drawImage(image, 0, 0);
                 blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
                 if (!blob) throw new Error('PNG 编码失败');
+                onSize?.(image.width, image.height);
                 name = 'storyboard.png';
             } catch (cause) {
                 throw new Error(`无法转换${label}，请换成 PNG、JPEG 或 WebP。`, { cause });
@@ -839,21 +906,35 @@ export class StudioQueueEngine {
             const prompt = buildVideoPrompt(task.prompt, store.config.video || {}).trim();
             if (!prompt) throw new Error('请先在这张分镜卡的「微调词」填写视频提示词。');
             const frame = task.sourceImageBlob || task.sourceImageUrl;
+            const tail = task.lastFrameBlob || task.lastFrameUrl;
             const refs = [...new Set([...(frame && refMode ? [frame] : []), ...(task.storyboardReferences || [])])];
+            if (refMode && tail) throw new Error('Tela 首尾帧视频请使用 FL2VA。');
             if (refMode && (!refs.length || refs.length > 5)) throw new Error('Tela Ref2VA 需要 1–5 张参考图，计入选中的分镜成图。');
             if (!refMode && refs.length) throw new Error('Tela FL2VA 只接收首尾帧。多张参考图请选 Ref2VA。');
             const config = task.telaRenderOptions || {};
             if (config.audio === 'forced') throw new Error('此分镜只提供图片。请在 Tela 画布把音频改为「生成音频」或「关闭」，再保存为分镜参数。');
             const payload = { width: 768, height: 448, frames: 73, ...config, mode: task.telaMode, prompt, firstFrame: '', lastFrame: '', refs: [] };
+            const applyFrameSize = task.telaSizeMode === 'scale' ? (width, height) => {
+                const dimensions = computeTelaFrameSize(width, height, task.telaResolutionScale);
+                Object.assign(payload, dimensions);
+                Object.assign(task, dimensions);
+            } : undefined;
 
             onProgress({ percent: 4, detail: '正在检查 Tela 连接…' });
             let state = await request('/state', { signal: timeout(15_000) });
             task.telaPrivacy ||= state.privacy?.enabled === true;
-            if (task.telaPrivacy) payload.ephemeral = true;
+            if (task.telaPrivacy) {
+                if (state.privacy?.outputStorage !== 'library') throw new Error('请重启工作室服务，以启用 Tela 隐私成品本地保存。');
+                payload.privateExecution = true;
+            }
             if (!state.connected) throw new Error('请先在「Tela 视频画布 → 连接与端口」点击「连接并扫描模型」。');
             if (!refMode && frame) {
                 onProgress({ percent: 9, detail: '正在导入分镜首帧…' });
-                payload.firstFrame = await this._uploadTelaImage(task, frame, '分镜首帧');
+                payload.firstFrame = await this._uploadTelaImage(task, frame, '分镜首帧', applyFrameSize);
+            }
+            if (!refMode && tail) {
+                onProgress({ percent: 11, detail: '正在导入分镜尾帧…' });
+                payload.lastFrame = tail === frame ? payload.firstFrame : await this._uploadTelaImage(task, tail, '分镜尾帧', !frame ? applyFrameSize : undefined);
             }
             for (const [index, source] of refs.entries()) {
                 onProgress({ percent: 8 + index * 2, detail: `正在导入参考图 ${index + 1}/${refs.length}…` });
@@ -1171,6 +1252,10 @@ export class StudioQueueEngine {
             throw new Error('尚未配置云端视频 API 档案！请前往「连接与引擎 → 云端图视中转」填写海螺 H3 / 即梦 / New-API 等视频端点。');
         }
         const inputs = cloudReferenceSettings(profile);
+        const localTail = task.lastFrameItemId && task.lastFrameUrl;
+        if (!task.remoteTaskId && localTail && (inputs?.firstFrame !== 'data_url' || inputs.lastFrame !== 'data_url')) {
+            throw new Error('当前云端视频档案不支持上传分镜首尾帧。');
+        }
         const storyboardReferences = !task.remoteTaskId && task.storyboardReferences?.length && (!inputs || inputs.images === 'data_url')
             ? await this._prepareStoryboardReferences(task, onProgress) : null;
 
@@ -1197,8 +1282,19 @@ export class StudioQueueEngine {
             }
             firstFrameDataUrl = await readFileAsDataUrl(blobToEncode);
         }
-        const lastFrameDataUrl = !task.remoteTaskId && inputs?.lastFrame === 'data_url' && task.lastFrameBlob
-            ? await readFileAsDataUrl(task.lastFrameBlob) : '';
+        let lastFrameDataUrl = '';
+        if (!task.remoteTaskId && inputs?.lastFrame === 'data_url') {
+            let tailBlob = task.lastFrameBlob;
+            if (!tailBlob && localTail) {
+                const path = telaWorkspaceMediaPath(localTail, task.workspaceId);
+                if (!path) throw new Error('无法使用分镜尾帧，请在当前工作室重新生成图片。');
+                onProgress({ stage: 'prepare_frame', percent: 8, detail: '正在导入分镜尾帧…' });
+                const response = await fetch(path, { credentials: 'same-origin', signal: this._workspaceOptions(task).signal });
+                if (!response.ok) throw new Error(`读取分镜尾帧失败（HTTP ${response.status}）。`);
+                tailBlob = await response.blob();
+            }
+            if (tailBlob) lastFrameDataUrl = await readFileAsDataUrl(tailBlob);
+        }
 
         const composedVideoPos = buildVideoPrompt(task.prompt, vcfg);
         const timeoutMs = Number(vcfg.timeoutSec) === 0 ? 0 : Math.max(60, Number(vcfg.timeoutSec) || 1800) * 1000;
@@ -1215,7 +1311,7 @@ export class StudioQueueEngine {
                 firstFrameDataUrl,
                 firstFrameUrl: task.firstFrameUrl || undefined,
                 lastFrameDataUrl: lastFrameDataUrl || undefined,
-                lastFrameUrl: task.lastFrameUrl || undefined,
+                lastFrameUrl: localTail && inputs?.lastFrame === 'data_url' ? undefined : task.lastFrameUrl || undefined,
                 referenceDataUrls: storyboardReferences ?? task.cloudRefDataUrls ?? [],
                 referenceUrls: task.cloudRefUrls ?? undefined,
                 sourceImageUrl: task.sourceImageUrl || '',
@@ -1245,6 +1341,7 @@ export class StudioQueueEngine {
     async _executeVideoTask(task, onProgress) {
         const cfg = store.config;
         const vcfg = cfg.video || {};
+        if (task.lastFrameItemId) throw new Error('当前 ComfyUI 视频工作流未配置尾帧输入。请使用 Tela FL2VA 或支持上传首尾帧的云端档案。');
         if (!vcfg.workflowApiPrompt) {
             throw new Error('尚未载入图生视频（I2V）工作流！请前往「图生视频」页一键捕获或拖入视频工作流 JSON。');
         }

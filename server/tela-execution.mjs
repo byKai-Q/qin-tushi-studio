@@ -125,8 +125,8 @@ function createLocalRunner(config, env, log) {
 
 const REMOTE_TOKEN = 'QIN_TELA_STUDIO_OWNER';
 
-async function createRemoteRunner(config, log, instanceId) {
-    const ssh = await openTelaSsh(config, { log });
+async function createRemoteRunner(config, log, instanceId, openSsh) {
+    const ssh = await openSsh(config, { log });
     let forward;
     try { forward = await ssh.forward(config.servePort); }
     catch (err) { ssh.close(); throw err; }
@@ -232,10 +232,12 @@ async function createRemoteRunner(config, log, instanceId) {
             await execute(`test -s ${shellQuote(source)} && cat -- ${shellQuote(source)}`,
                 { output: createWriteStream(destination), timeoutMs: TRANSFER_MS });
         },
-        async privateRender({ dir, files, args, maxBytes, reserve }) {
+        async privateRender({ dir, files, args, outputKind, maxBytes, reserve }) {
             if (!/^\/dev\/shm\/qdc_tela_[a-f0-9]{32}$/.test(dir)) throw telaError('隐私任务目录无效');
+            if (outputKind !== 'image' && outputKind !== 'video') throw telaError('隐私任务输出类型无效');
             const marker = path.posix.basename(dir);
-            const target = path.posix.join(dir, 'output.mp4');
+            const target = path.posix.join(dir, outputKind === 'image' ? 'output.png' : 'output.mp4');
+            const tooLarge = '生成的成品超过隐私传输单文件上限';
             const quotedDir = shellQuote(dir);
             const ownerFile = shellQuote(path.posix.join(dir, '.qin-tela-owner'));
             let inputBytes = 0;
@@ -262,14 +264,14 @@ async function createRemoteRunner(config, log, instanceId) {
                 'render_start=$(date +%s%3N)',
                 `"$binary" ${args.map(shellQuote).join(' ')} </dev/null >&2`,
                 'render_end=$(date +%s%3N); printf "\\nQDC_TELA_RENDER_MS=%s\\n" "$((render_end-render_start))" >&2',
-                `test -s ${shellQuote(target)}; test "$(stat -c %s ${shellQuote(target)})" -le ${maxBytes} || { echo '生成的视频超过隐私内存单文件上限' >&2; exit 1; }; cat -- ${shellQuote(target)}`,
+                `test -f ${shellQuote(target)}; test ! -L ${shellQuote(target)}; test -s ${shellQuote(target)}; test "$(stat -c %s ${shellQuote(target)})" -le ${maxBytes} || { echo ${shellQuote(tooLarge)} >&2; exit 1; }; cat -- ${shellQuote(target)}`,
             ].join('\n');
             const chunks = [];
             let size = 0;
             const output = new Writable({
                 write(chunk, _encoding, callback) {
                     try {
-                        if (size + chunk.length > maxBytes) throw telaError('生成的视频超过隐私内存单文件上限', 413);
+                        if (size + chunk.length > maxBytes) throw telaError(tooLarge, 413);
                         reserve.add(chunk.length);
                         size += chunk.length;
                         chunks.push(chunk);
@@ -309,9 +311,9 @@ async function createRemoteRunner(config, log, instanceId) {
     return runner;
 }
 
-export async function createTelaRunner(config, log, instanceId) {
+export async function createTelaRunner(config, log, instanceId, { openSsh = openTelaSsh } = {}) {
     return config.mode === 'ssh'
-        ? createRemoteRunner(config, log, instanceId)
+        ? createRemoteRunner(config, log, instanceId, openSsh)
         : createLocalRunner(config, await localEnvironment(config.environment), log);
 }
 

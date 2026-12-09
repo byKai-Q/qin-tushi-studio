@@ -66,11 +66,11 @@ function paint(host) {
     const disabled = locked ? 'disabled' : '';
     host.innerHTML = `
         <div class="qin-field-bar">
-            <span>${t("ComfyUI 隐私实例（SSH · 内存盘 · 不落盘）", "Private ComfyUI instance (SSH · RAM disk · no disk writes)")}</span>
+            <span>${t("ComfyUI 隐私实例（SSH · 算力端内存盘）", "Private ComfyUI instance (SSH · RAM disk on compute host)")}</span>
             <span class="qin-meta-dim" data-cp-status>${escapeHtml(busy || statusLabel)}</span>
         </div>
         <p class="qin-meta-dim" style="margin:6px 0 10px;">
-            ${t("与上面的「普通模式」二选一：普通模式直接填端口；这里通过 SSH 在云机的内存盘（/dev/shm）里启动一个专用 ComfyUI，\n            参考图、成品、临时文件和用户设置都只存在内存里，停止或云机重启后消失，并且不在 PNG 里写入提示词与工作流。\n            原有的 ComfyUI 不受影响（默认用 8199 端口，不与 8188 冲突）。", "Choose normal mode above or private mode here. Private mode starts dedicated ComfyUI over SSH on the cloud machine RAM disk (/dev/shm). References, outputs, temporary files and settings live in memory and disappear after stopping or rebooting. PNGs omit prompts and workflows. Original ComfyUI is unaffected (default port 8199 avoids 8188).")}
+            ${t("通过 SSH 在算力端的内存盘（/dev/shm）运行专用 ComfyUI。参考图、成品和临时文件只写入算力端内存盘，成品回传后保存到工作室素材库。默认使用 8199 端口，PNG 不内嵌提示词或工作流。", "Run a dedicated ComfyUI over SSH on the compute host RAM disk (/dev/shm). References, outputs and temporary files stay in RAM on the compute host. Finished media is saved to the studio library. The default port is 8199. PNGs omit embedded prompts and workflows.")}
         </p>
         ${orphan ? `<p class="qin-meta-dim" style="color:var(--warn,#d8a03a);">${t("上次的隐私实例没有确认清理干净（", "Cleanup of the previous private instance is unconfirmed (")}${escapeHtml(view.dir || '')}${t("）。\n            请在下方填好 SSH 信息后点「停止并清除」，工作室会重新连接并删除它。", "). Fill SSH details below and choose Stop & clear to reconnect and remove it.")}</p>` : ''}
         ${view?.lastError ? `<pre class="qin-meta-dim" style="white-space:pre-wrap;color:var(--danger,#e06c75);margin:6px 0;">${escapeHtml(view.lastError)}</pre>` : ''}

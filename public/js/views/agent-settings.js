@@ -110,11 +110,12 @@ function renderBody() {
 
         <div class="qin-two-col" style="gap:14px;">
             <div class="qin-field">
-                <span>${t("局部精修模型", "Refinement model")}</span>
+                <span>${t('局部精修 · 档案 / 协议 / 模型', 'Refinement · Profile / protocol / model')}</span>
                 ${renderModelPicker('director')}
-                <span>${t("节点工坊模型", "Node workshop model")}</span>
+                <span>${t('节点工坊 · 档案 / 协议 / 模型', 'Node Workshop · Profile / protocol / model')}</span>
                 ${renderModelPicker('workshop')}
                 <span class="qin-meta-dim" style="font-size:11.5px;">${t("AI 伙伴需要支持工具调用的模型。需要读图时，请选择支持图片输入的模型。", "AI assistant requires tool-calling support. Choose a model with image input support for visual review.")}</span>
+                <span class="qin-meta-dim" style="font-size:11.5px;">${t('可用同一个中转档案，分别为 Claude 选 Anthropic 原生、为 GPT 选 OpenAI 兼容。请按中转站支持的接口选择。', 'You can use one gateway profile and select Native Anthropic for Claude and OpenAI compatible for GPT. Choose protocols your gateway supports.')}</span>
             </div>
             <div class="qin-field">
                 <span>${t("AI 伙伴操作的 ComfyUI", "ComfyUI for the AI assistant")}</span>

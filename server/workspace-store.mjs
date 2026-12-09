@@ -231,13 +231,15 @@ export function createWorkspaceStore(storage) {
             const d = dirs(uid);
             return readJson(assertInside(d.sessions, path.join(d.sessions, `${safeId(id)}.json`)), null);
         },
-        async createSession(uid, { kind = 'workshop', title = '', skillIds = [] } = {}) {
+        async createSession(uid, { kind = 'workshop', title = '', skillIds, webResearchEnabled = false } = {}) {
             const now = Date.now();
             const s = {
                 id: newId('sess'),
                 kind: ['edit', 'workshop', 'mcp'].includes(kind) ? kind : 'workshop',
                 title: String(title || '新会话').slice(0, 120),
                 skillIds: Array.isArray(skillIds) ? skillIds.map(String) : [],
+                skillSelectionExplicit: Array.isArray(skillIds),
+                webResearchEnabled: kind !== 'mcp' && webResearchEnabled === true,
                 messages: [],
                 graph: {},
                 attachments: [],
@@ -263,7 +265,10 @@ export function createWorkspaceStore(storage) {
             const s = await this.getSession(uid, id);
             if (!s) return null;
             if (typeof patch.title === 'string') s.title = patch.title.slice(0, 120);
-            if (Array.isArray(patch.skillIds)) s.skillIds = patch.skillIds.map(String);
+            if (Array.isArray(patch.skillIds)) {
+                s.skillIds = patch.skillIds.map(String);
+                s.skillSelectionExplicit = true;
+            }
             if (patch.graph && typeof patch.graph === 'object') s.graph = patch.graph;
             return this.saveSession(uid, s);
         },

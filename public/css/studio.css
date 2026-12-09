@@ -3770,12 +3770,15 @@ html.qin-hide-avatars .qin-rp-msg-av {
    AI 伙伴对话面板（局部精修 & 节点工坊共用）
    ========================================================================== */
 .qin-agent-panel {
+    flex: 1;
     display: flex;
     flex-direction: column;
-    height: 100%;
     min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior-y: contain;
     background: var(--bg-surface);
 }
+.qin-agent-heading, .qin-agent-status { display: contents; }
 .qin-agent-head {
     display: flex;
     align-items: center;
@@ -3844,15 +3847,39 @@ html.qin-hide-avatars .qin-rp-msg-av {
     font-size: 10.5px;
     white-space: nowrap;
 }
+.qin-agent-transcript {
+    flex: 1;
+    min-height: 0;
+    position: relative;
+    display: flex;
+    flex-direction: column;
+}
 .qin-agent-log {
     flex: 1;
     min-height: 0;
     overflow-y: auto;
     padding: 10px;
+}
+.qin-agent-log-messages {
+    min-height: 100%;
     display: flex;
     flex-direction: column;
     gap: 10px;
 }
+.qin-agent-jump-latest {
+    position: absolute;
+    bottom: 8px;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 1;
+    min-height: 44px;
+    padding-inline: 14px;
+    border-color: var(--accent-border);
+    background: var(--bg-surface);
+    box-shadow: var(--shadow-sm);
+    white-space: nowrap;
+}
+.qin-agent-jump-latest[hidden] { display: none; }
 .qin-agent-msg { display: flex; flex-direction: column; gap: 5px; max-width: 100%; }
 .qin-agent-msg.is-user { align-items: flex-end; }
 .qin-agent-bubble {
@@ -4001,15 +4028,25 @@ html.qin-hide-avatars .qin-rp-msg-av {
     animation: qinOrb 1.6s var(--ease-breathe) infinite;
 }
 .qin-agent-input {
+    flex-shrink: 0;
     border-top: 1px solid var(--border-subtle);
     padding: 8px;
     display: flex;
     flex-direction: column;
     gap: 6px;
 }
-.qin-agent-input textarea { resize: vertical; min-height: 54px; font-size: 12.5px; }
+.qin-agent-input textarea {
+    resize: vertical;
+    min-height: 54px;
+    max-height: min(180px, 30dvh);
+    overflow-y: auto;
+    font-size: 12.5px;
+}
 .qin-agent-input-bar { display: flex; gap: 6px; align-items: center; }
 .qin-agent-input-bar select { flex: 1; min-width: 0; height: 30px; font-size: 11.5px; }
+.qin-agent-chat-options { display: flex; flex-wrap: wrap; gap: 4px 12px; }
+.qin-agent-research-links { margin: 4px 0; padding-inline-start: 24px; overflow-wrap: anywhere; }
+.qin-agent-research-links a { color: var(--accent); }
 .qin-agent-empty {
     margin: auto 0;
     display: flex;
@@ -4098,53 +4135,6 @@ html.qin-hide-avatars .qin-rp-msg-av {
     box-shadow: var(--edge-highlight), var(--shadow-sm);
 }
 .qin-wk-name { width: 190px; height: 30px; font-weight: 600; }
-.qin-wk-dd { position: relative; }
-/* 下拉菜单：@starting-style 浮入，display allow-discrete 让收起时先淡出再隐藏；
-   收起瞬间就关掉 pointer-events，淡出中的菜单不会挡住下面的点击 */
-.qin-wk-dd-menu {
-    display: none;
-    flex-direction: column;
-    position: absolute;
-    top: 100%;
-    left: 0;
-    z-index: 40;
-    min-width: 260px;
-    padding: 4px;
-    margin-top: 2px;
-    background: var(--bg-surface);
-    border: 1px solid var(--hairline-strong);
-    /* 嵌套圆角：菜单外圆角 = 菜单项圆角 + 4px 内边距 + 1px 描边 */
-    border-radius: calc(var(--radius-sm) + 5px);
-    box-shadow: var(--edge-highlight), var(--shadow-lg);
-    opacity: 0;
-    translate: 0 -4px;
-    scale: 0.98;
-    transform-origin: top left;
-    pointer-events: none;
-    transition: opacity var(--dur-fast) var(--ease-out), translate var(--dur-base) var(--ease-out), scale var(--dur-base) var(--ease-out), display var(--dur-fast) allow-discrete;
-}
-.qin-wk-dd:hover .qin-wk-dd-menu, .qin-wk-dd:focus-within .qin-wk-dd-menu {
-    display: flex;
-    opacity: 1;
-    translate: 0 0;
-    scale: 1;
-    pointer-events: auto;
-}
-@starting-style {
-    .qin-wk-dd:hover .qin-wk-dd-menu, .qin-wk-dd:focus-within .qin-wk-dd-menu { opacity: 0; translate: 0 -4px; scale: 0.98; }
-}
-.qin-wk-dd-menu button {
-    text-align: left;
-    padding: 7px 10px;
-    border: 0;
-    border-radius: var(--radius-sm);
-    background: transparent;
-    color: var(--text-primary);
-    font-size: 12px;
-    cursor: pointer;
-}
-.qin-wk-dd-menu button:hover:not(:disabled) { background: var(--bg-hover); }
-.qin-wk-dd-menu button:disabled { color: var(--text-muted); cursor: not-allowed; }
 .qin-wk-body {
     flex: 1;
     min-height: 0;
@@ -4689,7 +4679,7 @@ select.qin-wk-in { padding: 0 2px; }
 :is(.qin-btn, .qin-btn-xs, .qin-icon-btn, .qin-pill-btn, .qin-chip, .qin-status-pill, .qin-queue-main, .qin-queue-mini-btn,
     .qin-seg-ctrl button, .qin-tool-btn, .qin-nav-item, .qin-subtab, .qin-rp-dock-btn, .qin-rp-ghost-link, .qin-rp-char-item,
     .qin-rp-chat-item, .qin-agent-sess, .qin-wb-row, .qin-theme-swatch, .qin-color-pick, .qin-ver-card, .qin-film-item,
-    .qin-check-mini, .qin-gal-check, .qin-gal-fav, .qin-play-overlay-btn, .qin-mobile-tools, .qin-wk-dd-menu button,
+    .qin-check-mini, .qin-gal-check, .qin-gal-fav, .qin-play-overlay-btn, .qin-mobile-tools, .qin-wk-menu-pop button,
     .qin-wk-tabs button, .qin-wk-revs button, .qin-wk-nodeitem, .qin-wk-node-btn, .qin-wk-dice, .qin-wk-palette-list button,
     .qin-wk-issue, .qin-tela-drop, .qin-tela-gallery-item, .qin-tela-private-item) {
     --press-dur: var(--dur-base);

@@ -137,6 +137,27 @@ test('概率：按 random 掷骰，常驻条目同样受概率控制，useProbab
     assert.deepEqual(names(run(entries, [''], { random: () => 0 })).sort(), ['100%', '40%', '60%', '忽略概率']);
 });
 
+test('缓存优先世界书稳定抽样，关键词变化不挤出常驻条目', () => {
+    const entries = [
+        entry({ name: '常驻', constant: true, content: '常驻规则', order: 1 }),
+        entry({ name: '关键词优先级更高', keys: ['星光'], content: '星光游乐园', order: 10 }),
+    ];
+    const options = { cacheFriendly: true, sessionKey: 'chat-123', budgetChars: 6 };
+    assert.deepEqual(names(run(entries, ['星光'], options)), ['常驻']);
+    assert.deepEqual(names(run(entries, ['黄昏'], options)), ['常驻']);
+
+    const books = [normalized([
+        entry({ name: '概率常驻', constant: true, probability: 50 }),
+        entry({ name: '概率条目', keys: ['星光'], probability: 50 }),
+    ])];
+    const activeOptions = { books, cacheFriendly: true, sessionKey: options.sessionKey, messages: ['星光'] };
+    const first = activateWorldInfo({ ...activeOptions, random: () => 0 });
+    const repeated = activateWorldInfo({ ...activeOptions, random: () => 1 });
+    assert.deepEqual(repeated, first);
+    assert.deepEqual(activateWorldInfo({ ...activeOptions, messages: ['黄昏'] }).activated,
+        first.activated.filter(item => item.reason === 'constant'));
+});
+
 test('预算：按 order 从高到低占用，遇到放不下的条目即停止；0 表示不限；输出按 order 升序', () => {
     const entries = [
         entry({ name: '低', constant: true, order: 10, content: 'a'.repeat(40) }),
@@ -218,6 +239,30 @@ test('RP 组装：没有世界书、没触发或预览模式时输出与原来�
     const always = normalized([entry({ constant: true, content: '常驻设定' })]);
     const preview = buildStoryboardContextPreview({ character, chatMessages: chat, worldBooks: [always] });
     assert.ok(!preview.sections.some(row => row.kind === 'worldinfo'), '上下文预览不含世界书（依赖当次聊天内容）');
+});
+
+test('缓存优先 RP 把常驻设定保留在前缀，按确定顺序把关键词设定追加到对话尾部', () => {
+    const world = normalized([
+        entry({ name: '前置常驻', constant: true, position: 'before_char', content: '城市设定', order: 1 }),
+        entry({ name: '深度常驻', constant: true, position: 'depth', depth: 2, content: '时代设定', order: 2 }),
+        entry({ name: '后置关键词', keys: ['夜市'], position: 'after_char', content: '夜市老板的秘密', order: 3 }),
+        entry({ name: '前置关键词', keys: ['夜市'], position: 'before_char', content: '夜市售卖纪念品', order: 4 }),
+    ], { scanDepth: 1 });
+    const options = {
+        preset: { params: { cache_friendly: true } },
+        character: { name: '导演' },
+        chatMessages: [{ id: 'm1', role: 'user', content: '寻找夜市' }],
+        worldBooks: [world],
+        sessionKey: 'chat-123',
+    };
+    const active = buildRpMessages(options);
+    const inactive = buildRpMessages({ ...options, chatMessages: [...options.chatMessages, { id: 'm2', role: 'assistant', content: '已经到了车站' }] });
+    assert.deepEqual(active.map(row => row.content), [
+        '城市设定', '# 角色名称：导演', '时代设定', '寻找夜市', '夜市老板的秘密', '夜市售卖纪念品',
+    ]);
+    assert.equal(JSON.stringify(inactive.slice(0, 4)), JSON.stringify(active.slice(0, 4)));
+    assert.deepEqual(active.slice(-2).map(row => row.promptPlacement), ['conversation', 'conversation']);
+    assert.deepEqual(inactive.map(row => row.content).slice(-2), ['寻找夜市', '已经到了车站']);
 });
 
 test('RP 组装：只扫描 user / assistant 消息', () => {

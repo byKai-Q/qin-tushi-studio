@@ -63,7 +63,7 @@ const ROUTES = [
     },
     {
         id: 'llm', tab: 'llm', get title() { return t('我想用对话 / 剧本分镜 / AI 伙伴', 'I want chat, storyboards or an AI partner'); },
-        get steps() { return t('打开「连接 → AI 大语言模型 API」，填入 OpenAI 兼容或 Gemini 的 Key，点拉取模型。之后在「分镜对话」里新建角色开始。', 'Open Connections → LLM API, enter an OpenAI-compatible or Gemini key and fetch models. Then create a character in Storyboard.'); },
+        get steps() { return t('打开「连接 → AI 大语言模型 API」，配置档案的地址和 Key，再为所用入口选择 OpenAI 兼容、Anthropic 原生或 Gemini 原生协议。然后拉取或手填模型。', 'Open Connections → LLM API, configure a profile URL and key, and choose OpenAI compatible, Native Anthropic, or Native Gemini for your feature. Then fetch or enter a model.'); },
         ready: status => status.llm, get action() { return t('去配置对话模型', 'Configure chat models'); },
     },
 ];
