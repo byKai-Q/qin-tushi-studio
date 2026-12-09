@@ -27,7 +27,7 @@ import {
     MUPIXART_SD55_RESOLUTIONS,
     parseMupixartReferenceUrls,
 } from '../core/cloud-presets.js';
-import { CUSTOM_MEDIA_PROTOCOL as CUSTOM_CLOUD_PROTOCOL } from '../core/cloud-media-inputs.js';
+import { CUSTOM_MEDIA_PROTOCOL as CUSTOM_CLOUD_PROTOCOL, cloudVideoReferenceSettings } from '../core/cloud-media-inputs.js';
 import { CLOUD_MEDIA_PROTOCOL_CONVERSION_PROMPT } from '../core/cloud-channel-format.js';
 import { formatDurationHint } from '../core/comfy-client.js';
 import { resolveDirectorVisionProfile, store } from '../state.js';
@@ -562,6 +562,8 @@ export function renderEnginesView(root, ctx) {
         ? savedResolution : mupixartTemplate?.resolution;
     const activeCloudVid = store.getActiveCloudVideoProfile();
     const declaredVideo = activeCloudVid?.protocol === CUSTOM_CLOUD_PROTOCOL;
+    const relayVideoFields = ['openai_videos', 'custom_async_video'].includes(activeCloudVid?.protocol);
+    const nativeVideoInputs = cloudVideoReferenceSettings(activeCloudVid);
     const imgStat = store.comfyStats.image || {};
     const vidStat = store.comfyStats.video || {};
     const isV3 = isNovelAiV3Model(nai.customModel || nai.model);
@@ -935,7 +937,7 @@ export function renderEnginesView(root, ctx) {
                                         </label>
                                         <label class="qin-field">
                                             <span>${t("视频模型 ID", "Video model ID")}</span>
-                                            <input type="text" class="qin-input mono" id="cvid_model" value="${escapeHtml(activeCloudVid.model || '')}" list="cvid_models_datalist" placeholder="MiniMax-Hailuo-2.3 / doubao-seedance-1-0-lite-i2v / veo3 / sora-2 / kling-v2-1" />
+                                            <input type="text" class="qin-input mono" id="cvid_model" value="${escapeHtml(activeCloudVid.model || '')}" list="cvid_models_datalist" placeholder="MiniMax-H3 / doubao-seedance-2-5-260628 / veo3-fast" />
                                             <datalist id="cvid_models_datalist">
                                                 ${renderDatalistOptions(loadModels('cvid', activeCloudVid?.id))}
                                             </datalist>
@@ -943,12 +945,12 @@ export function renderEnginesView(root, ctx) {
                                         <div class="qin-three-col" style="gap:6px;">
                                             <label class="qin-field">
                                                 <span>${t("默认时长(秒)", "Default duration (seconds)")}</span>
-                                                <input type="number" class="qin-input mono" id="cvid_dur" value="${activeCloudVid.duration ?? 5}" min="2" max="30" />
+                                                <input type="number" class="qin-input mono" id="cvid_dur" value="${Number(activeCloudVid.duration) || 5}" min="${nativeVideoInputs.minDuration || 2}" max="${nativeVideoInputs.maxDuration || 30}" />
                                             </label>
                                             <label class="qin-field">
                                                 <span>${t("清晰度", "Resolution")}</span>
                                                 <select class="qin-select" id="cvid_res">
-                                                    ${['480p', '720p', '768P', '1080p', '1080P']
+                                                    ${(nativeVideoInputs.resolutions || ['480p', '720p', '768P', '1080p', '1080P'])
                                                         .map(r => `<option value="${r}" ${String(activeCloudVid.resolution || '720p') === r ? 'selected' : ''}>${r}</option>`)
                                                         .join('')}
                                                 </select>
@@ -975,7 +977,7 @@ export function renderEnginesView(root, ctx) {
                                     </div>
                                     ${declaredVideo ? renderCloudProtocolEditor(activeCloudVid, 'video') : `<details class="qin-box" style="margin-top:10px;">
                                         <summary class="qin-param-group-head" style="font-size:12.5px;">
-                                            <span>${icon('sliders', 13)} ${t("高级自定义提交/轮询路径、首帧字段与额外 JSON 参数", "Advanced submit/poll paths, first-frame fields and additional JSON parameters")}</span>
+                                            <span>${icon('sliders', 13)} ${t("高级设置：提交路径、媒体字段与额外参数", "Advanced settings: submit paths, media fields and parameters")}</span>
                                         </summary>
                                         <div class="qin-three-col" style="margin-top:10px;gap:8px;">
                                             <label class="qin-field">
@@ -997,6 +999,45 @@ export function renderEnginesView(root, ctx) {
                                                 </div>
                                             </label>
                                         </div>
+                                        ${relayVideoFields ? `<div class="qin-three-col" style="margin-top:8px;gap:8px;">
+                                            <label class="qin-field">
+                                                <span>${t("尾帧字段名", "Last-frame field")}</span>
+                                                <input class="qin-input mono" id="cvid_last_frame_field" value="${escapeHtml(activeCloudVid.lastFrameField || '')}" />
+                                            </label>
+                                            <label class="qin-field">
+                                                <span>${t("参考图数组字段名", "Reference image array field")}</span>
+                                                <input class="qin-input mono" id="cvid_reference_image_field" value="${escapeHtml(activeCloudVid.referenceImageField || '')}" />
+                                            </label>
+                                            <label class="qin-field">
+                                                <span>${t("参考视频数组字段名", "Reference video array field")}</span>
+                                                <input class="qin-input mono" id="cvid_reference_video_field" value="${escapeHtml(activeCloudVid.referenceVideoField || '')}" />
+                                            </label>
+                                            <label class="qin-field">
+                                                <span>${t("参考图上限", "Reference image limit")}</span>
+                                                <input class="qin-input mono" type="number" min="1" max="50" id="cvid_max_reference_images" value="${Number(activeCloudVid.maxReferenceImages) || 3}" />
+                                            </label>
+                                            <label class="qin-field">
+                                                <span>${t("参考视频上限", "Reference video limit")}</span>
+                                                <input class="qin-input mono" type="number" min="1" max="16" id="cvid_max_reference_videos" value="${Number(activeCloudVid.maxReferenceVideos) || 1}" />
+                                            </label>
+                                            <label class="qin-field">
+                                                <span>${t("参考视频传输格式", "Reference video transport")}</span>
+                                                <select class="qin-select" id="cvid_reference_video_mode">
+                                                    <option value="url" ${activeCloudVid.referenceVideoMode !== 'data_url' ? 'selected' : ''}>${t("公网链接", "Public URLs")}</option>
+                                                    <option value="data_url" ${activeCloudVid.referenceVideoMode === 'data_url' ? 'selected' : ''}>${t("本地文件（JSON Data URL / Multipart 文件）", "Local file (JSON Data URL / multipart file)")}</option>
+                                                </select>
+                                            </label>
+                                        </div>
+                                        <div class="qin-meta-dim" style="margin-top:6px;">${t("按中转站文档填写字段，留空关闭对应能力。参考素材使用 JSON 数组或 Multipart 同名字段。要求嵌套对象的渠道可导入自定义协议。", "Set fields documented by the relay. Blank fields disable those inputs. References use JSON arrays or repeated multipart fields. Import a custom protocol for nested structures.")}</div>` : ''}
+                                        ${activeCloudVid.protocol === 'volcengine_seedance' ? `<label class="qin-field" style="margin-top:8px;">
+                                            <span>${t("模型能力（使用 ep-* 端点时按实际模型选择）", "Model capabilities (select the backing model for an ep-* endpoint)")}</span>
+                                            <select class="qin-select" id="cvid_seedance_media_model">
+                                                ${[['', t("从模型 ID 识别", "Detect from model ID")], ['2.5', 'Seedance 2.5'], ['2.5-flash', 'Seedance 2.5 Flash'],
+                                                    ['2.0', 'Seedance 2.0'], ['2.0-fast', 'Seedance 2.0 Fast'], ['2.0-mini', 'Seedance 2.0 Mini'],
+                                                    ['first_last', t("仅首尾帧", "First and last frames only")]]
+                                                    .map(([value, label]) => `<option value="${value}" ${(activeCloudVid.seedanceMediaModel || '') === value ? 'selected' : ''}>${escapeHtml(label)}</option>`).join('')}
+                                            </select>
+                                        </label>` : ''}
                                         ${
                                             activeCloudVid.protocol === 'minimax_hailuo'
                                                 ? `<label class="qin-field" style="margin-top:8px;">
@@ -1568,12 +1609,19 @@ export function renderEnginesView(root, ctx) {
     if (!declaredVideo) bindCloudVid('#cvid_url', 'baseUrl');
     bindCloudVid('#cvid_key', 'apiKey');
     bindCloudVid('#cvid_model', 'model');
-    bindCloudVid('#cvid_dur', 'duration', v => Math.max(2, Math.min(30, Number(v) || 5)));
+    bindCloudVid('#cvid_dur', 'duration', v => Math.max(nativeVideoInputs.minDuration || 2, Math.min(nativeVideoInputs.maxDuration || 30, Number(v) || 5)));
     bindCloudVid('#cvid_res', 'resolution');
     bindCloudVid('#cvid_ratio', 'aspectRatio');
     bindCloudVid('#cvid_submit_path', 'submitPath');
     bindCloudVid('#cvid_poll_path', 'pollPath');
     bindCloudVid('#cvid_frame_field', 'firstFrameField');
+    bindCloudVid('#cvid_last_frame_field', 'lastFrameField');
+    bindCloudVid('#cvid_reference_image_field', 'referenceImageField');
+    bindCloudVid('#cvid_reference_video_field', 'referenceVideoField');
+    bindCloudVid('#cvid_reference_video_mode', 'referenceVideoMode');
+    bindCloudVid('#cvid_max_reference_images', 'maxReferenceImages', v => Math.max(1, Math.min(50, Math.trunc(Number(v) || 3))));
+    bindCloudVid('#cvid_max_reference_videos', 'maxReferenceVideos', v => Math.max(1, Math.min(16, Math.trunc(Number(v) || 1))));
+    bindCloudVid('#cvid_seedance_media_model', 'seedanceMediaModel');
     bindCloudVid('#cvid_submit_mode', 'submitMode');
     bindCloudVid('#cvid_retrieve_path', 'retrievePath');
     bindCloudVid('#cvid_extra_json', 'extraBodyText', v => v);

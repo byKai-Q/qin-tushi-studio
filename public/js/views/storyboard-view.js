@@ -11,8 +11,9 @@ import { getLanguage, t as tr } from '../i18n.js';
 
 import { TAG_PRESETS, buildTagRegExp, normalizeMediaCapture, streamingProsePrefix } from '../core/tag-parser.js';
 import { getStoryboardCards, resolveStoryboardFrames } from '../core/storyboard-frames.js';
+import { resolveComfyVideoMediaBindings } from '../core/comfy-video-media.js';
 import { MUPIXART_SD55_PROTOCOL } from '../core/cloud-presets.js';
-import { cloudReferenceSettings, mediaDimensionsLabel, mediaFileExtension, parseCloudMediaUrls } from '../core/cloud-media-inputs.js';
+import { cloudReferenceSettings, cloudVideoReferenceSettings, mediaDimensionsLabel, mediaFileExtension, parseCloudMediaUrls } from '../core/cloud-media-inputs.js';
 import { requestTela, telaPrivacyEnabled } from '../core/tela-client.js';
 import { normalizeTelaFrameScale, telaStoryboardSizeSettings } from '../core/tela-frame-size.js';
 import { redactDiagnostic } from '../core/error-diagnostics.js';
@@ -544,20 +545,28 @@ function getPendingMediaTask(history, tasks, kind) {
 }
 
 function usesLocalStoryboardFrame() {
-    if (getRpVideoEngine() === 'tela') return false;
-    const capabilities = cloudReferenceSettings(getRpCloudProfile('video'));
-    return (!capabilities || capabilities.firstFrame === 'data_url') && store.config.rp.videoUseStoryboardFrame !== false;
+    const engine = getRpVideoEngine();
+    if (engine === 'tela' || store.config.rp.videoUseStoryboardFrame === false) return false;
+    if (engine === 'comfyui') return Boolean(resolveComfyVideoMediaBindings(store.config.video).firstFrame);
+    const capabilities = getRpMediaReferenceSettings('video');
+    return !capabilities || capabilities.firstFrame === 'data_url';
 }
 
 function supportsStoryboardFramePair() {
     const rp = store.config.rp;
-    if (getRpVideoEngine() === 'tela') return getRpTelaMode(rp) === 'fl2va' && rp.telaUseStoryboardFrame !== false;
-    const inputs = cloudReferenceSettings(getRpCloudProfile('video'));
-    return rp.videoUseStoryboardFrame !== false && inputs?.firstFrame === 'data_url' && inputs.lastFrame === 'data_url';
+    const engine = getRpVideoEngine();
+    if (engine === 'tela') return getRpTelaMode(rp) === 'fl2va' && rp.telaUseStoryboardFrame !== false;
+    if (rp.videoUseStoryboardFrame === false) return false;
+    if (engine === 'comfyui') {
+        const inputs = resolveComfyVideoMediaBindings(store.config.video);
+        return Boolean(inputs.firstFrame && inputs.lastFrame);
+    }
+    const inputs = getRpMediaReferenceSettings('video');
+    return inputs?.firstFrame === 'data_url' && inputs.lastFrame === 'data_url';
 }
 
 function storyboardFramePairHint() {
-    return tr('该段需要首尾帧。请选择 Tela 的 FL2VA 并启用分镜首帧，或选择支持上传首尾帧的云端档案。', 'This shot needs both frames. Use Tela FL2VA with storyboard frames enabled, or a cloud profile that accepts both frame uploads.');
+    return tr('该段需要首尾帧。可绑定 ComfyUI 的首尾帧加载节点、选择支持上传首尾帧的云端档案，或使用 Tela FL2VA。', 'This shot needs both frames. Bind ComfyUI frame loaders, choose a cloud profile that accepts both frame uploads, or use Tela FL2VA.');
 }
 
 function renderInlineMediaCard(msg, match, slotIdx, character, snap) {
@@ -1256,6 +1265,12 @@ function getRpCloudProfile(kind) {
     return getRpVideoEngine() === 'cloud_api' ? store.getActiveCloudVideoProfile() : null;
 }
 
+function getRpMediaReferenceSettings(kind) {
+    const profile = getRpCloudProfile(kind);
+    if (!profile) return null;
+    return kind === 'video' ? cloudVideoReferenceSettings(profile) : cloudReferenceSettings(profile);
+}
+
 function getRpVideoEngine(cfg = store.config) {
     return cfg.rp.videoEngine === 'tela' ? 'tela' : cfg.videoEngine || 'comfyui';
 }
@@ -1274,7 +1289,7 @@ function getRpImageQueueOptions() {
 }
 
 function getRpQueueReferenceOptions(kind) {
-    const references = cloudReferenceSettings(getRpCloudProfile(kind));
+    const references = getRpMediaReferenceSettings(kind);
     const rp = store.config.rp;
     const mode = rp[`${kind}ReferenceMode`];
     if (references?.images === 'none') return {};
@@ -1302,7 +1317,7 @@ function countReferenceUrlLines(text = '') {
 }
 
 function renderRpReferencePicker(rp, kind, label, defaultLabel) {
-    const capabilities = cloudReferenceSettings(getRpCloudProfile(kind));
+    const capabilities = getRpMediaReferenceSettings(kind);
     if (capabilities?.images === 'none' || capabilities?.maxImages === 0) return '';
     const publicUrls = capabilities?.images === 'url';
     const tela = kind === 'video' && getRpVideoEngine() === 'tela';
@@ -1471,7 +1486,7 @@ function renderSettingsPopoverHtml(rp, activePreset) {
     const cfg = store.config;
     const activeCloudImg = store.getActiveCloudImageProfile();
     const isTela = getRpVideoEngine() === 'tela';
-    const videoMaterials = cloudReferenceSettings(getRpCloudProfile('video'));
+    const videoMaterials = getRpMediaReferenceSettings('video');
     return `
         <div class="qin-rp-popover" id="rp_settings_popover">
             <div class="qin-field-bar" style="margin-bottom:8px;">
@@ -2759,7 +2774,7 @@ function triggerRpCardVideo(msgId, slotIdx, cardKey, { bySlot, quiet = false } =
         options = getRpQueueReferenceOptions('video');
         if (!options) return;
         try {
-            const capabilities = cloudReferenceSettings(getRpCloudProfile('video'));
+            const capabilities = getRpMediaReferenceSettings('video');
             const rp = store.config.rp;
             if (capabilities?.firstFrame === 'url') options.firstFrameUrl = parseCloudMediaUrls(rp.firstFrameUrl, 1)[0];
             if (capabilities?.lastFrame === 'url') options.lastFrameUrl = parseCloudMediaUrls(rp.lastFrameUrl, 1)[0];

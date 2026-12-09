@@ -165,17 +165,19 @@ export async function listModels(baseUrl, folder = '') {
     return { folder, models: inp?.options || [] };
 }
 
-export async function uploadImageBuffer(baseUrl, buffer, filename, { mimeType = 'image/png', subfolder = '', overwrite = true } = {}) {
+export async function uploadImageBuffer(baseUrl, buffer, filename, { mimeType = 'image/png', subfolder = '', overwrite = true, signal } = {}) {
     const base = normalizeComfyBase(baseUrl);
     const form = new FormData();
     form.append('image', new Blob([buffer], { type: mimeType }), filename);
     form.append('type', 'input');
     if (subfolder) form.append('subfolder', subfolder);
     form.append('overwrite', overwrite ? 'true' : 'false');
-    const resp = await fetch(`${base}/upload/image`, { method: 'POST', body: form }, { timeoutMs: 120_000 });
+    const resp = await fetch(`${base}/upload/image`, { method: 'POST', body: form, signal }, { timeoutMs: 120_000 });
     const text = await resp.text();
     if (!resp.ok) throw new Error(`上传图片到 ComfyUI 失败 (${resp.status})：${text.slice(0, 300)}`);
     const data = JSON.parse(text);
+    if (typeof data?.name !== 'string' || !data.name.trim()) throw new Error('ComfyUI 未返回上传后的文件名');
+    objectInfoCache.delete(base);
     return data.subfolder ? `${data.subfolder}/${data.name}` : data.name;
 }
 

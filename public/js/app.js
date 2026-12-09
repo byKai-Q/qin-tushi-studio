@@ -359,7 +359,8 @@ const ctx = {
     },
 
     async sendItemToVideo(item, opts = {}) {
-        if (!item?.url) return;
+        if (!item?.url || item.mediaType === 'video') return;
+        const workspaceId = store.auth.user?.userId;
         let w = Number(item.width) || 0;
         let h = Number(item.height) || 0;
         if (!w || !h) {
@@ -372,6 +373,7 @@ const ctx = {
                 h = 1216;
             }
         }
+        if (workspaceId !== store.auth.user?.userId) return;
         store.videoStageSource = {
             url: item.url,
             blob: null,
@@ -1111,7 +1113,7 @@ async function bootstrap() {
         if (e.dataTransfer?.types?.includes('Files')) e.preventDefault();
     });
     document.addEventListener('drop', async e => {
-        if (e.target.closest('.qin-dropzone, .qin-i2v-frame-box, .qin-dir-canvas-wrap, .qin-wk-viewport, .qin-agent-panel')) return;
+        if (e.target.closest('.qin-dropzone, .qin-video-inputs, .qin-dir-canvas-wrap, .qin-wk-viewport, .qin-agent-panel')) return;
         const file = e.dataTransfer?.files?.[0];
         if (!file) return;
         if (/\.(json|png)$/i.test(file.name)) {

@@ -55,6 +55,7 @@ function parseInputSpec(name, spec, required) {
         max: typeof o.max === 'number' ? o.max : undefined,
         step: typeof o.step === 'number' ? o.step : undefined,
         multiline: Boolean(o.multiline),
+        imageUpload: o.image_upload === true,
         tooltip: o.tooltip ? String(o.tooltip) : '',
     };
 }

@@ -47,13 +47,18 @@ export const CLOUD_VIDEO_PROTOCOLS = [
     },
     {
         id: 'minimax_hailuo',
-        label: 'MiniMax 海螺 / H3 原生三段式 (/v1/video_generation · 含取件)',
-        hint: '完整实现提交 → 轮询 task_id → file_id 取下载链接（亦兼容直接返回 video_url 的第三方 H3 中转）',
+        label: 'MiniMax 海螺旧版 (/v1/video_generation · 含取件)',
+        hint: '海螺 2.3 支持首帧，海螺 02 支持首尾帧。使用 H3 官方多模态接口时选择 H3 V2。',
+    },
+    {
+        id: 'minimax_h3_v2',
+        label: 'MiniMax 海螺 H3 V2 原生 (/v2/video_generation)',
+        hint: '支持首帧、尾帧，以及参考图和参考视频。关键帧与参考模式分别提交。',
     },
     {
         id: 'volcengine_seedance',
         label: '火山方舟 · 即梦 Seedance (/contents/generations/tasks)',
-        hint: '字节火山方舟及兼容中转标准格式，支持首帧图生视频与 --ratio --duration --resolution 参数',
+        hint: 'Seedance 2.5 / 2.0 支持首尾帧及参考图、参考视频。关键帧与参考模式分别提交。',
     },
     {
         id: 'openai_chat_video',
@@ -62,8 +67,8 @@ export const CLOUD_VIDEO_PROTOCOLS = [
     },
     {
         id: 'custom_async_video',
-        label: '万能自定义异步视频中转 (自定义提交/查询路径与首帧字段名)',
-        hint: '适配任意小众中转站、可灵原生、Vidu 或第三方 H3 魔改端点，无需改代码直接填路径即用',
+        label: '通用异步视频中转 (自定义提交、查询与媒体字段)',
+        hint: '路径与首帧、尾帧、参考素材字段由供应商决定，按照中转站文档填写。',
     },
 ];
 
@@ -94,20 +99,24 @@ export const CLOUD_PROTOCOLS_EN = {
         hint: 'Compatible with New-API aggregated video and OpenAI Sora /v1/videos, including binary /content retrieval. Polls until completion.',
     },
     minimax_hailuo: {
-        label: 'Native MiniMax Hailuo / H3 (/v1/video_generation · includes retrieval)',
-        hint: 'Submit, poll task_id and retrieve a download URL by file_id. Also supports H3 relays that return video_url directly.',
+        label: 'MiniMax Hailuo legacy API (/v1/video_generation · includes retrieval)',
+        hint: 'Hailuo 2.3 accepts a first frame. Hailuo 02 accepts both keyframes. Choose H3 V2 for the current H3 API.',
+    },
+    minimax_h3_v2: {
+        label: 'Native MiniMax Hailuo H3 V2 (/v2/video_generation)',
+        hint: 'Create from keyframes or use image and video references in a separate reference-to-video request.',
     },
     volcengine_seedance: {
         label: 'Volcengine Ark · Jimeng Seedance (/contents/generations/tasks)',
-        hint: 'Standard Volcengine Ark and compatible relay format, supporting image-to-video from a first frame and --ratio --duration --resolution parameters.',
+        hint: 'Seedance 2.5 / 2.0 supports keyframes and separate image/video reference generation.',
     },
     openai_chat_video: {
         label: 'Chat-stream video relay (/chat/completions · sora_video / veo / Jimeng)',
         hint: 'Passes first frames and camera prompts through a multimodal chat API, tracks streamed progress and extracts MP4 download links.',
     },
     custom_async_video: {
-        label: 'Custom asynchronous video relay (custom submit/poll paths and first-frame fields)',
-        hint: 'For niche relays, native Kling, Vidu or third-party H3 endpoints. Configure their paths directly.',
+        label: 'Custom asynchronous video relay (submit/poll paths and media fields)',
+        hint: 'Use the submit/poll paths and keyframe or reference fields documented by your gateway.',
     },
 };
 
@@ -213,7 +222,7 @@ export const CLOUD_VIDEO_TEMPLATES = [
     },
     {
         key: 'minimax_h3',
-        name: 'MiniMax 海螺 / 第三方 H3 视频',
+        name: 'MiniMax 海螺 2.3 / 02 旧版视频',
         protocol: 'minimax_hailuo',
         baseUrl: 'https://api.minimaxi.com',
         model: 'MiniMax-Hailuo-2.3',
@@ -229,10 +238,10 @@ export const CLOUD_VIDEO_TEMPLATES = [
     },
     {
         key: 'ark_seedance',
-        name: '火山方舟 · 即梦 Seedance 视频',
+        name: '火山方舟 · 即梦 Seedance 2.5 视频',
         protocol: 'volcengine_seedance',
         baseUrl: 'https://ark.cn-beijing.volces.com/api/v3',
-        model: 'doubao-seedance-1-0-lite-i2v-250428',
+        model: 'doubao-seedance-2-5-260628',
         submitPath: '/contents/generations/tasks',
         pollPath: '/contents/generations/tasks/{task_id}',
         submitMode: 'json',
@@ -287,6 +296,20 @@ export const CLOUD_VIDEO_TEMPLATES = [
         aspectRatio: 'auto',
         extraBodyText: '{}',
     },
+    {
+        key: 'minimax_h3_v2',
+        name: 'MiniMax 海螺 H3 V2 · 关键帧 / 多模态参考',
+        protocol: 'minimax_h3_v2',
+        baseUrl: 'https://api.minimax.io',
+        model: 'MiniMax-H3',
+        submitPath: '/v2/video_generation',
+        pollPath: '/v2/query/video_generation/{task_id}',
+        submitMode: 'json',
+        duration: 6,
+        resolution: '768P',
+        aspectRatio: 'auto',
+        extraBodyText: '{}',
+    },
 ];
 
 export const CLOUD_TEMPLATE_NAMES_EN = {
@@ -297,8 +320,9 @@ export const CLOUD_TEMPLATE_NAMES_EN = {
     async_relay_img: 'Async image generation (H3 / Jimeng / APIMart task polling)',
     [MUPIXART_SD55_PROTOCOL]: 'Mupixart · Seedream 5.5',
     newapi_video: 'New-API / General video relay (Sora2 / Veo / Jimeng / Kling / H3)',
-    minimax_h3: 'MiniMax Hailuo / third-party H3 video',
-    ark_seedance: 'Volcengine Ark · Jimeng Seedance video',
+    minimax_h3: 'Legacy MiniMax Hailuo 2.3 / 02 video',
+    minimax_h3_v2: 'MiniMax Hailuo H3 V2 · keyframes or multimodal references',
+    ark_seedance: 'Volcengine Ark · Jimeng Seedance 2.5 video',
     openai_sora_v1: 'OpenAI /v1/videos standard protocol (Sora 2)',
     relay_chat_video: 'Chat video relay (/chat/completions · sora_video / veo / Jimeng)',
     custom_async_vid: 'Custom asynchronous video relay (Kling / Vidu / third-party H3)',

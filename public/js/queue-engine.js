@@ -14,7 +14,6 @@ import {
     buildExecutablePrompt,
     buildExecutableVideoPrompt,
     computeScaledVideoSize,
-    detectVideoWorkflowTargets,
     isVideoOnlyWorkflow,
     resolveMatchedReferenceImages,
     applyReferenceImagesToPrompt,
@@ -33,10 +32,11 @@ import { studioApi } from './api.js';
 import { store } from './state.js';
 import { redactDiagnostic } from './core/error-diagnostics.js';
 import { MUPIXART_SD55_PROTOCOL } from './core/cloud-presets.js';
-import { CUSTOM_MEDIA_PROTOCOL, cloudReferenceSettings, mediaRatioDimensions } from './core/cloud-media-inputs.js';
+import { CLOUD_VIDEO_INLINE_LIMIT, CUSTOM_MEDIA_PROTOCOL, cloudReferenceSettings, cloudVideoReferenceSettings, mediaRatioDimensions } from './core/cloud-media-inputs.js';
 import { cloudEditProblem } from './core/director-cloud-edit.js';
 import { requestTela, telaPrivacyEnabled, telaWorkspaceMediaPath, uploadTelaAsset, waitForTelaPoll } from './core/tela-client.js';
 import { computeTelaFrameSize, normalizeTelaFrameScale, telaStoryboardSizeSettings } from './core/tela-frame-size.js';
+import { comfyVideoMediaFormat, resolveComfyVideoMediaBindings } from './core/comfy-video-media.js';
 import { normalizeGenerationDurationMs } from './core/generation-timing.js';
 import { getLanguage, t } from './i18n.js';
 
@@ -411,9 +411,15 @@ export class StudioQueueEngine {
             lastFrameBlob: params.lastFrameBlob || null,
             lastFrameItemId: params.lastFrameItemId || '',
             lastFrameCardKey: params.lastFrameCardKey || '',
+            videoReferenceImages: Array.isArray(params.videoReferenceImages) ? params.videoReferenceImages.map(material => ({ ...material })) : [],
+            videoReferenceVideos: Array.isArray(params.videoReferenceVideos) ? params.videoReferenceVideos.map(material => ({ ...material })) : [],
             cloudRefDataUrls: Array.isArray(params.cloudRefDataUrls) ? [...params.cloudRefDataUrls] : [],
             cloudRefUrls: Array.isArray(params.cloudRefUrls) ? [...params.cloudRefUrls] : null,
             cloudVideoProfileId: params.cloudVideoProfileId || activeProfile?.id || '',
+            cloudRefImageInputs: Array.isArray(params.cloudRefImageInputs) ? [...params.cloudRefImageInputs] : [],
+            cloudRefVideoInputs: Array.isArray(params.cloudRefVideoInputs) ? [...params.cloudRefVideoInputs] : [],
+            cloudRefVideoUrls: Array.isArray(params.cloudRefVideoUrls) ? [...params.cloudRefVideoUrls] : [],
+            cloudRefVideoDataUrls: Array.isArray(params.cloudRefVideoDataUrls) ? [...params.cloudRefVideoDataUrls] : [],
             remoteTaskId: params.remoteTaskId || undefined,
             remoteTaskPhase: params.remoteTaskPhase,
             onRemoteTask: params.onRemoteTask || null,
@@ -630,11 +636,17 @@ export class StudioQueueEngine {
                 lastFrameBlob: old.lastFrameBlob,
                 lastFrameItemId: old.lastFrameItemId,
                 lastFrameCardKey: old.lastFrameCardKey,
+                videoReferenceImages: old.videoReferenceImages,
+                videoReferenceVideos: old.videoReferenceVideos,
                 sourceFrameTask: this._retryFrameDependency(frames?.first),
                 lastFrameTask: this._retryFrameDependency(frames?.last),
                 cloudRefDataUrls: old.cloudRefDataUrls,
                 cloudRefUrls: old.cloudRefUrls,
                 cloudVideoProfileId: old.cloudVideoProfileId,
+                cloudRefImageInputs: old.cloudRefImageInputs,
+                cloudRefVideoInputs: old.cloudRefVideoInputs,
+                cloudRefVideoUrls: old.cloudRefVideoUrls,
+                cloudRefVideoDataUrls: old.cloudRefVideoDataUrls,
                 remoteTaskId: old.status === 'done' ? undefined : old.remoteTaskId,
                 remoteTaskPhase: old.status === 'done' ? undefined : old.remoteTaskPhase,
                 onRemoteTask: old.onRemoteTask,
@@ -1240,6 +1252,29 @@ export class StudioQueueEngine {
         }
     }
 
+    async _readCloudVideoMaterial(task, input, kind, {
+        maxBytes = Infinity, totalLimit = CLOUD_VIDEO_INLINE_LIMIT, label = kind === 'video' ? '参考视频' : '图片素材',
+    } = {}) {
+        const { signal } = this._workspaceOptions(task);
+        const limitError = () => new Error(`本地参考视频合计超过 ${totalLimit / (1024 * 1024)} MiB。`);
+        let blob = input?.blob;
+        if (!blob && input?.url) {
+            const path = telaWorkspaceMediaPath(input.url, task.workspaceId);
+            if (!path) throw new Error(`无法使用${label}，请从当前工作区选择素材。`);
+            const response = await fetch(path, { credentials: 'same-origin', signal, headers: { 'X-Studio-Workspace': task.workspaceId } });
+            if (!response.ok) throw new Error(`读取${label}失败（HTTP ${response.status}）。`);
+            if (Number(response.headers?.get?.('content-length')) > maxBytes) {
+                await response.body?.cancel();
+                throw limitError();
+            }
+            blob = await response.blob();
+        }
+        if (!blob?.size || !blob.type.startsWith(`${kind}/`)) throw new Error(`无法读取${label}，请重新选择。`);
+        if (blob.size > maxBytes) throw limitError();
+        this._workspaceOptions(task);
+        return blob;
+    }
+
     async _executeCloudVideoTask(task, onProgress) {
         const cfg = store.config;
         const vcfg = cfg.video || {};
@@ -1251,19 +1286,28 @@ export class StudioQueueEngine {
         if (!profile || !String(profile.baseUrl || '').trim()) {
             throw new Error('尚未配置云端视频 API 档案！请前往「连接与引擎 → 云端图视中转」填写海螺 H3 / 即梦 / New-API 等视频端点。');
         }
-        const inputs = cloudReferenceSettings(profile);
+        const inputs = cloudVideoReferenceSettings(profile);
         const localTail = task.lastFrameItemId && task.lastFrameUrl;
-        if (!task.remoteTaskId && localTail && (inputs?.firstFrame !== 'data_url' || inputs.lastFrame !== 'data_url')) {
-            throw new Error('当前云端视频档案不支持上传分镜首尾帧。');
+        const refImageInputs = task.cloudRefImageInputs || [];
+        const refVideoInputs = task.cloudRefVideoInputs || [];
+        if (!task.remoteTaskId) {
+            if ((localTail || task.lastFrameBlob) && inputs.lastFrame !== 'data_url') {
+                throw new Error('当前云端视频档案不支持上传尾帧。');
+            }
+            if (refImageInputs.length && inputs.images !== 'data_url') throw new Error('当前云端视频档案不支持上传本地参考图。');
+            if (refVideoInputs.length && inputs.videos !== 'data_url') throw new Error('当前云端视频档案不支持上传本地参考视频。');
+            if (refImageInputs.length > inputs.maxImages || refVideoInputs.length > inputs.maxVideos) {
+                throw new Error('参考素材数量超过当前云端视频档案限制。');
+            }
         }
-        const storyboardReferences = !task.remoteTaskId && task.storyboardReferences?.length && (!inputs || inputs.images === 'data_url')
+        const storyboardReferences = !task.remoteTaskId && task.storyboardReferences?.length && inputs.images === 'data_url'
             ? await this._prepareStoryboardReferences(task, onProgress) : null;
 
         let firstFrameDataUrl = '';
         let sourceWidth = task.sourceWidth;
         let sourceHeight = task.sourceHeight;
         const imgSource = task.sourceImageBlob || task.sourceImageUrl;
-        if (!task.remoteTaskId && imgSource && (!inputs || inputs.firstFrame === 'data_url')) {
+        if (!task.remoteTaskId && imgSource && inputs.firstFrame === 'data_url') {
             onProgress({ stage: 'prepare_frame', percent: 6, detail: '正在准备视频首帧图片...' });
             const info = await inspectAndResizeImage(imgSource, { shouldResize: false });
             sourceWidth = info.naturalWidth || 0;
@@ -1283,17 +1327,28 @@ export class StudioQueueEngine {
             firstFrameDataUrl = await readFileAsDataUrl(blobToEncode);
         }
         let lastFrameDataUrl = '';
-        if (!task.remoteTaskId && inputs?.lastFrame === 'data_url') {
+        if (!task.remoteTaskId && inputs.lastFrame === 'data_url') {
             let tailBlob = task.lastFrameBlob;
             if (!tailBlob && localTail) {
-                const path = telaWorkspaceMediaPath(localTail, task.workspaceId);
-                if (!path) throw new Error('无法使用分镜尾帧，请在当前工作室重新生成图片。');
-                onProgress({ stage: 'prepare_frame', percent: 8, detail: '正在导入分镜尾帧…' });
-                const response = await fetch(path, { credentials: 'same-origin', signal: this._workspaceOptions(task).signal });
-                if (!response.ok) throw new Error(`读取分镜尾帧失败（HTTP ${response.status}）。`);
-                tailBlob = await response.blob();
+                onProgress({ stage: 'prepare_frame', percent: 8, detail: '正在导入素材库尾帧…' });
+                tailBlob = await this._readCloudVideoMaterial(task, { url: localTail }, 'image', { label: '分镜尾帧' });
             }
             if (tailBlob) lastFrameDataUrl = await readFileAsDataUrl(tailBlob);
+        }
+        const referenceDataUrls = task.remoteTaskId ? [] : [...(storyboardReferences ?? task.cloudRefDataUrls ?? [])];
+        const referenceVideoDataUrls = task.remoteTaskId ? [] : [...(task.cloudRefVideoDataUrls || [])];
+        if (!task.remoteTaskId && (refImageInputs.length || refVideoInputs.length)) {
+            onProgress({ stage: 'prepare_frame', percent: 9, detail: '正在读取参考素材…' });
+            for (const input of refImageInputs) {
+                referenceDataUrls.push(await readFileAsDataUrl(await this._readCloudVideoMaterial(task, input, 'image')));
+            }
+            const totalLimit = inputs.maxVideoBytes || CLOUD_VIDEO_INLINE_LIMIT;
+            let remaining = totalLimit;
+            for (const input of refVideoInputs) {
+                const blob = await this._readCloudVideoMaterial(task, input, 'video', { maxBytes: remaining, totalLimit });
+                remaining -= blob.size;
+                referenceVideoDataUrls.push(await readFileAsDataUrl(blob));
+            }
         }
 
         const composedVideoPos = buildVideoPrompt(task.prompt, vcfg);
@@ -1309,11 +1364,13 @@ export class StudioQueueEngine {
                 prompt: composedVideoPos,
                 rawPrompt: task.prompt,
                 firstFrameDataUrl,
-                firstFrameUrl: task.firstFrameUrl || undefined,
+                firstFrameUrl: !task.remoteTaskId && task.firstFrameUrl || undefined,
                 lastFrameDataUrl: lastFrameDataUrl || undefined,
-                lastFrameUrl: localTail && inputs?.lastFrame === 'data_url' ? undefined : task.lastFrameUrl || undefined,
-                referenceDataUrls: storyboardReferences ?? task.cloudRefDataUrls ?? [],
-                referenceUrls: task.cloudRefUrls ?? undefined,
+                lastFrameUrl: task.remoteTaskId || localTail && inputs.lastFrame === 'data_url' ? undefined : task.lastFrameUrl || undefined,
+                referenceDataUrls,
+                referenceUrls: task.remoteTaskId ? undefined : task.cloudRefUrls ?? undefined,
+                referenceVideoUrls: !task.remoteTaskId && task.cloudRefVideoUrls?.length ? task.cloudRefVideoUrls : undefined,
+                referenceVideoDataUrls: referenceVideoDataUrls.length ? referenceVideoDataUrls : undefined,
                 sourceImageUrl: task.sourceImageUrl || '',
                 sourceItemId: task.sourceItemId || '',
                 sourceWidth,
@@ -1338,34 +1395,74 @@ export class StudioQueueEngine {
         }
     }
 
+    async _readComfyVideoMaterial(task, { blob, url, name }, label) {
+        if (blob instanceof Blob) return { blob, name: name || blob.name || '' };
+        const path = telaWorkspaceMediaPath(url, task.workspaceId);
+        if (!path) throw new Error(`无法读取${label}，请从当前工作室素材库或本地文件重新选择。`);
+        const { signal } = this._workspaceOptions(task);
+        const response = await fetch(path, { credentials: 'same-origin', signal });
+        if (!response.ok) throw new Error(`读取${label}失败（HTTP ${response.status}）。`);
+        return { blob: await response.blob(), name: decodeURIComponent(path.split('/').at(-1)) };
+    }
+
+    async _uploadComfyVideoMaterial(task, client, material, kind, label) {
+        const { blob, name } = material;
+        const format = comfyVideoMediaFormat(blob, name, kind);
+        if (!format) throw new Error(`${label}的文件类型不支持。`);
+        const { signal } = this._workspaceOptions(task);
+        const filename = `qin_video_${Date.now()}_${Math.random().toString(36).slice(2, 8)}.${format.extension}`;
+        const payload = blob.type === format.mime ? blob : new Blob([blob], { type: format.mime });
+        // ComfyUI 的文件上传端点也接收视频，LoadVideo 和 VHS 的文件下拉从 input 根目录读取。
+        const subfolder = kind === 'images' ? 'st_video_frames' : '';
+        const form = new FormData();
+        form.append('image', payload, filename);
+        form.append('type', 'input');
+        if (subfolder) form.append('subfolder', subfolder);
+        form.append('overwrite', 'false');
+        const uploaded = await client.requestJson('/upload/image', { method: 'POST', body: form, signal });
+        const savedFolder = uploaded.subfolder ?? subfolder;
+        const savedName = uploaded.name || filename;
+        return savedFolder ? `${savedFolder}/${savedName}` : savedName;
+    }
+
     async _executeVideoTask(task, onProgress) {
-        const cfg = store.config;
-        const vcfg = cfg.video || {};
-        if (task.lastFrameItemId) throw new Error('当前 ComfyUI 视频工作流未配置尾帧输入。请使用 Tela FL2VA 或支持上传首尾帧的云端档案。');
+        const vcfg = { ...store.config.video };
         if (!vcfg.workflowApiPrompt) {
             throw new Error('尚未载入图生视频（I2V）工作流！请前往「图生视频」页一键捕获或拖入视频工作流 JSON。');
         }
-        const imgSource = task.sourceImageBlob || task.sourceImageUrl;
-        if (!imgSource && !task.storyboardWithoutFrame) {
+        const client = new ComfyClient({ baseUrl: videoComfyClient.baseUrl, getStHeaders: () => ({ 'x-studio-workspace': task.workspaceId }) });
+        const bindings = resolveComfyVideoMediaBindings(vcfg);
+        const imgSource = task.sourceImageBlob || task.sourceImageUrl || task.firstFrameUrl;
+        const tailSource = task.lastFrameBlob || task.lastFrameUrl;
+        const imageRefs = task.videoReferenceImages || [];
+        const videoRefs = task.videoReferenceVideos || [];
+        const storyboardRefs = task.storyboardReferences || [];
+        const mapImageRefs = imageRefs.length || bindings.referenceImages.length || Object.hasOwn(vcfg.mediaBindings || {}, 'referenceImages');
+        if (imgSource && !bindings.firstFrame) throw new Error('当前 ComfyUI 工作流没有绑定首帧图片输入。');
+        if (tailSource && !bindings.lastFrame) throw new Error('当前 ComfyUI 工作流没有绑定尾帧图片输入，请在视频页配置尾帧节点。');
+        if (!tailSource && task.lastFrameItemId) throw new Error('分镜尾帧已不可用，请重新选择尾帧图。');
+        if (mapImageRefs && imageRefs.length + storyboardRefs.length > bindings.referenceImages.length) {
+            throw new Error(`当前 ComfyUI 工作流绑定了 ${bindings.referenceImages.length} 个参考图输入，请减少参考图或添加绑定。`);
+        }
+        if (videoRefs.length > bindings.referenceVideos.length) {
+            throw new Error(`当前 ComfyUI 工作流绑定了 ${bindings.referenceVideos.length} 个参考视频输入，请减少参考视频或添加绑定。`);
+        }
+        const hasOtherMedia = tailSource || imageRefs.length || videoRefs.length || storyboardRefs.length;
+        if (!imgSource && bindings.firstFrame && (!hasOtherMedia || !bindings.firstFrame.defaultValue || /\{\{.*\}\}/.test(bindings.firstFrame.defaultValue))) {
             throw new Error('缺少视频首帧图片，请先选择或拖拽一张首帧图。');
-        }
-        if (!imgSource && vcfg.inputImageNodeId && vcfg.workflowApiPrompt[vcfg.inputImageNodeId]?.inputs) {
-            throw new Error('当前 ComfyUI 视频工作流已指定首帧节点。请启用分镜首帧，或换用文生视频工作流。');
-        }
-        const storyboardReferences = task.storyboardReferences?.length
-            ? await this._prepareStoryboardReferences(task, onProgress, videoComfyClient)
-            : task.storyboardReferences;
-        if (!imgSource && !storyboardReferences?.length && detectVideoWorkflowTargets(vcfg.workflowApiPrompt).imageInputNodes.length) {
-            throw new Error('当前 ComfyUI 视频工作流含有图片输入。请启用分镜首帧，或换用文生视频工作流。');
         }
         let targetW = Number(vcfg.width) || 480;
         let targetH = Number(vcfg.height) || 832;
-        let uploaded = null;
-        if (imgSource) {
-            onProgress({ stage: 'prepare_frame', percent: 8, detail: '正在读取首帧尺寸并按 32 倍数计算分辨率...' });
-            const rawInspect = await inspectAndResizeImage(imgSource, { shouldResize: false });
-            if (vcfg.sizeMode !== 'fixed') {
-                const scaled = computeScaledVideoSize(rawInspect.naturalWidth, rawInspect.naturalHeight, {
+        const mediaAssignments = [];
+        const assign = (target, path) => mediaAssignments.push({ nodeId: target.nodeId, inputKey: target.inputKey, path });
+        const uploadFrame = async (source, target, label, useDimensions) => {
+            if (!source) return;
+            const asset = await this._readComfyVideoMaterial(task, typeof source === 'string' ? { url: source } : { blob: source }, label);
+            if (!comfyVideoMediaFormat(asset.blob, asset.name, 'images')) throw new Error(`${label}需要是支持的图片格式。`);
+            onProgress({ stage: 'prepare_frame', percent: 8, detail: `正在处理${label}尺寸…` });
+            if (useDimensions && vcfg.sizeMode !== 'fixed') {
+                const inspect = await inspectAndResizeImage(asset.blob, { shouldResize: false });
+                const scaled = computeScaledVideoSize(inspect.naturalWidth, inspect.naturalHeight, {
                     scale: Number(vcfg.resolutionScale) || 0.5,
                     align32: vcfg.align32 !== false,
                     fallbackWidth: targetW,
@@ -1374,7 +1471,7 @@ export class StudioQueueEngine {
                 targetW = scaled.width;
                 targetH = scaled.height;
             }
-            const prepared = await inspectAndResizeImage(rawInspect.blob, {
+            const prepared = await inspectAndResizeImage(asset.blob, {
                 targetWidth: targetW,
                 targetHeight: targetH,
                 shouldResize: vcfg.resizeInputFrame !== false,
@@ -1382,14 +1479,32 @@ export class StudioQueueEngine {
             onProgress({
                 stage: 'upload_frame',
                 percent: 16,
-                detail: `上传首帧至视频 ComfyUI (${prepared.outputWidth}×${prepared.outputHeight})...`,
+                detail: `上传${label}至视频 ComfyUI (${prepared.outputWidth}×${prepared.outputHeight})...`,
             });
-            uploaded = await videoComfyClient.uploadImage(prepared.blob, {
-                filename: `qin_i2v_${Date.now()}.png`,
-                subfolder: 'st_video_frames',
-                overwrite: true,
-                signal: task.abortController.signal,
-            });
+            assign(target, await this._uploadComfyVideoMaterial(task, client, { ...asset, blob: prepared.blob }, 'images', label));
+        };
+        await uploadFrame(imgSource, bindings.firstFrame, '首帧', true);
+        await uploadFrame(tailSource, bindings.lastFrame, '尾帧', !imgSource);
+
+        const storyboardReferences = storyboardRefs.length
+            ? await this._prepareStoryboardReferences(task, onProgress, client)
+            : task.storyboardReferences;
+        const refGroups = [
+            { sources: imageRefs, targets: bindings.referenceImages, kind: 'images', label: '参考图' },
+            { sources: videoRefs, targets: bindings.referenceVideos, kind: 'videos', label: '参考视频' },
+        ];
+        for (const { sources, targets, kind, label } of refGroups) {
+            for (const [index, source] of sources.entries()) {
+                const name = `${label} ${index + 1}`;
+                onProgress({ stage: 'prepare_references', percent: 18, detail: `正在上传${name}至视频 ComfyUI…` });
+                const asset = await this._readComfyVideoMaterial(task, source, name);
+                assign(targets[index], await this._uploadComfyVideoMaterial(task, client, asset, kind, name));
+            }
+        }
+        if (mapImageRefs) {
+            for (const [index, path] of (storyboardReferences || []).entries()) {
+                assign(bindings.referenceImages[imageRefs.length + index], path);
+            }
         }
 
         const composedVideoPos = buildVideoPrompt(task.prompt, vcfg);
@@ -1401,9 +1516,9 @@ export class StudioQueueEngine {
             customTextValues: vcfg.customTextValues || {},
             paramOverrides: vcfg.paramOverrides || {},
             nodeSchemas: vcfg.workflowNodeSchemas || {},
-            inputImagePath: uploaded?.comfyPath || uploaded?.name || '',
-            inputImageNodeId: vcfg.inputImageNodeId || '',
-            referenceImages: storyboardReferences,
+            mediaAssignments,
+            referenceImages: mapImageRefs ? null : storyboardReferences,
+            protectedFrameNodeIds: [bindings.firstFrame?.nodeId, bindings.lastFrame?.nodeId],
             randomizeSeed: vcfg.randomizeSeed !== false,
             fixedSeed: vcfg.randomizeSeed === false ? Number(vcfg.fixedSeed) || 42 : null,
             overrideSize: vcfg.overrideSize !== false,
@@ -1415,12 +1530,13 @@ export class StudioQueueEngine {
             overrideFps: Boolean(vcfg.overrideFps),
             fps: Number(vcfg.fps) || 16,
         });
-        if (storyboardReferences && built.appliedReferenceImages.length !== storyboardReferences.length) {
+        if (!mapImageRefs && storyboardReferences && built.appliedReferenceImages.length !== storyboardReferences.length) {
             throw new Error(`当前视频工作流只接入了 ${built.appliedReferenceImages.length} 张参考图。请减少参考图或换用支持多图的工作流。`);
         }
 
         const timeoutMs = Number(vcfg.timeoutSec) === 0 ? 0 : Math.max(60, Number(vcfg.timeoutSec) || 1800) * 1000;
-        const result = await videoComfyClient.executePrompt(built.prompt, {
+        this._workspaceOptions(task);
+        const result = await client.executePrompt(built.prompt, {
             mediaKind: 'video',
             timeoutMs,
             signal: task.abortController.signal,
@@ -1454,7 +1570,7 @@ export class StudioQueueEngine {
             fps: built.appliedFps || (vcfg.overrideFps ? Number(vcfg.fps) : null),
             sourceImageUrl: task.sourceImageUrl || '',
             sourceItemId: task.sourceItemId || '',
-            tags: [imgSource ? '图生视频' : '视频', ...(storyboardReferences?.length ? ['参考图'] : [])],
+            tags: [imgSource || tailSource ? '图生视频' : '视频', ...(imageRefs.length || storyboardRefs.length ? ['参考图'] : []), ...(videoRefs.length ? ['参考视频'] : [])],
         });
 
         return saved.item;

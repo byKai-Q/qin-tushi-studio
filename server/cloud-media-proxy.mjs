@@ -21,7 +21,8 @@ import {
 } from '../public/js/core/cloud-presets.js';
 import { assertOriginAllowed, createOutboundPolicy, fetchUpstream as fetch } from './outbound-policy.mjs';
 import { downloadPublicMedia } from './public-image-download.mjs';
-import { CUSTOM_CLOUD_MEDIA_PROTOCOL, runCustomCloudMedia } from './custom-cloud-media.mjs';
+import { CUSTOM_CLOUD_MEDIA_PROTOCOL, referenceUrl, runCustomCloudMedia, videoReferenceDataSize } from './custom-cloud-media.mjs';
+import { CLOUD_VIDEO_INLINE_LIMIT, cloudVideoReferenceSettings, isCloudVideoAssetId } from '../public/js/core/cloud-media-inputs.js';
 import { createPollRetry, describePollRetry, parseRetryAfter } from './poll-retry.mjs';
 
 const defaultUpstreamOrigins = createOutboundPolicy([]).defaultOrigins;
@@ -96,7 +97,8 @@ function dataUrlToBuffer(dataUrl) {
     if (!m) throw new Error('无效的参考图 DataURL');
     const mimeType = m[1].toLowerCase();
     const buffer = Buffer.from(m[2], 'base64');
-    const ext = mimeType.includes('jpeg') || mimeType.includes('jpg') ? 'jpg' : mimeType.includes('webp') ? 'webp' : 'png';
+    const ext = { 'video/mp4': 'mp4', 'video/webm': 'webm', 'video/quicktime': 'mov', 'image/webp': 'webp',
+        'image/jpeg': 'jpg', 'image/jpg': 'jpg', 'image/gif': 'gif' }[mimeType] || 'png';
     return { buffer, mimeType, ext };
 }
 
@@ -894,8 +896,85 @@ async function pollAsyncTaskForMedia({ baseUrl, pollTemplate, taskId, authHeader
 }
 
 /**
- * 统一云端视频 / 图生视频入口（Sora / Veo / 海螺 H3 / 即梦 Seedance / 可灵 / 对话流 / 自定义异步）
+ * 模型原生约束与用户在中转档案中明确声明的媒体字段共用同一份能力配置。
  */
+function readVideoMedia(params, profile) {
+    const caps = cloudVideoReferenceSettings(profile);
+    const first = String(params.firstFrameDataUrl || '').trim();
+    const last = String(params.lastFrameDataUrl || '').trim();
+    const list = value => {
+        if (value == null) return [];
+        if (!Array.isArray(value) || value.some(item => typeof item !== 'string')) throw new Error('视频参考素材须为数组。');
+        return value.filter(Boolean);
+    };
+    const images = list(params.referenceDataUrls);
+    const videoFiles = list(params.referenceVideoDataUrls);
+    const videoUrls = list(params.referenceVideoUrls);
+    if (params.firstFrameUrl || params.lastFrameUrl || list(params.referenceUrls).length) {
+        throw new Error('当前档案的图片素材需要上传图片，请使用文件或素材库选择。');
+    }
+    if (last && caps.lastFrame === 'none') throw new Error('当前云端视频档案不支持尾帧，请选择支持首尾帧的模型或配置中转站的尾帧字段。');
+    if (last && !first && caps.lastFrameNeedsFirst) throw new Error('当前模型需要同时提供首帧和尾帧。');
+    if (images.length && !caps.maxImages) throw new Error('当前云端视频档案不支持参考图。');
+    if (images.length > caps.maxImages) throw new Error(`当前云端视频档案最多接受 ${caps.maxImages} 张参考图。`);
+    if (videoFiles.length && caps.videos !== 'data_url') throw new Error('当前云端视频档案不支持上传参考视频文件。');
+    if (videoUrls.length && caps.videos !== 'url' && !caps.videoUrlAlso) throw new Error('当前云端视频档案不支持参考视频链接。');
+    const videos = [...videoFiles, ...videoUrls.map(url => caps.videoAssetIds && isCloudVideoAssetId(url) ? url : referenceUrl(url))];
+    if (videos.length > caps.maxVideos) throw new Error(`当前云端视频档案最多接受 ${caps.maxVideos} 个参考视频。`);
+    const maxBytes = caps.maxVideoBytes || CLOUD_VIDEO_INLINE_LIMIT;
+    if (videoFiles.reduce((size, value) => size + videoReferenceDataSize(value), 0) > maxBytes) {
+        throw new Error(`本地参考视频合计超过 ${maxBytes / (1024 * 1024)} MiB。`);
+    }
+    if ((first || last) && (images.length || videos.length) && caps.exclusiveFrameReferences) {
+        throw new Error('当前模型的首尾帧与参考素材为独立模式，请任选一种。');
+    }
+    return { first, last, images, videos };
+}
+
+function roleBasedVideoContent(text, { first, last, images, videos }, explicitFirst = false) {
+    const content = [{ type: 'text', text }];
+    if (first) content.push({ type: 'image_url', image_url: { url: first }, ...(last || explicitFirst ? { role: 'first_frame' } : {}) });
+    if (last) content.push({ type: 'image_url', image_url: { url: last }, role: 'last_frame' });
+    for (const url of images) content.push({ type: 'image_url', image_url: { url }, role: 'reference_image' });
+    for (const url of videos) content.push({ type: 'video_url', video_url: { url }, role: 'reference_video' });
+    return content;
+}
+
+function relayVideoFields(profile, { first, last, images, videos }, multipart) {
+    const fields = Object.create(null);
+    function assign(key, value) {
+        if (!(typeof key === 'string' && /^[a-z][\w.-]{0,89}(?:\[\])?$/i.test(key)) ||
+            ['constructor', 'prototype', 'model', 'prompt', 'seconds', 'duration', 'resolution', 'aspect_ratio'].includes(key)) {
+            throw new Error('云端视频档案的素材字段名无效，请核对中转站文档。');
+        }
+        if (Object.hasOwn(fields, key)) throw new Error('云端视频档案的素材字段名重复，请分别填写首帧、尾帧与参考素材字段。');
+        fields[key] = value;
+    }
+    const firstField = profile.firstFrameField || (multipart ? 'input_reference' : 'image');
+    const sharedImages = !multipart && firstField === 'images' && (!profile.referenceImageField || profile.referenceImageField === firstField);
+    if (sharedImages && (first || images.length)) assign(firstField, first ? [first, ...images] : images);
+    if (first && !sharedImages) assign(firstField, !multipart && firstField === 'images' ? [first] : first);
+    if (last) assign(profile.lastFrameField, last);
+    if (images.length && !sharedImages) assign(profile.referenceImageField, images);
+    if (videos.length) assign(profile.referenceVideoField, videos);
+    return fields;
+}
+
+function appendRelayVideoFields(form, fields) {
+    for (const [field, values] of Object.entries(fields)) {
+        for (const [index, value] of (Array.isArray(values) ? values : [values]).entries()) {
+            if (!value.startsWith('data:')) {
+                form.append(field, value);
+                continue;
+            }
+            const { buffer, mimeType, ext } = dataUrlToBuffer(value);
+            const fileExt = mimeType === 'video/quicktime' ? 'mov' :
+                mimeType.startsWith('video/') ? mimeType.slice(6).replace(/^x-/, '') : ext;
+            form.append(field, new Blob([buffer], { type: mimeType }), `material-${index + 1}.${fileExt}`);
+        }
+    }
+}
+
 export async function generateCloudVideo(params, { onProgress, onTaskReceipt, signal } = {}) {
     const startedAt = Date.now();
     const profile = params.profile || {};
@@ -907,10 +986,10 @@ export async function generateCloudVideo(params, { onProgress, onTaskReceipt, si
     const apiKey = String(profile.apiKey || '').trim();
     const model = String(profile.model || '').trim();
     const prompt = String(params.prompt || '').trim();
-    const firstFrameDataUrl = String(params.firstFrameDataUrl || '').trim();
-    const referenceDataUrls = Array.isArray(params.referenceDataUrls) ? params.referenceDataUrls.filter(Boolean) : [];
+    const media = readVideoMedia(params, profile);
+    const { first: firstFrameDataUrl, last: lastFrameDataUrl, images: referenceDataUrls, videos: referenceVideos } = media;
     const duration = Number(params.duration ?? profile.duration) || 5;
-    const resolution = String(params.resolution || profile.resolution || '720p');
+    const resolution = String(params.resolution || profile.resolution || (protocol === 'minimax_h3_v2' ? '768P' : '720p'));
     const aspectRatio =
         params.aspectRatio && params.aspectRatio !== 'auto'
             ? params.aspectRatio
@@ -922,14 +1001,8 @@ export async function generateCloudVideo(params, { onProgress, onTaskReceipt, si
 
     if (!baseUrl) throw new Error('云端视频档案缺少 Base URL，请在「连接与引擎 → 云端图视中转」中填写。');
     if (!model) throw new Error('云端视频档案缺少模型 ID（例如 MiniMax-Hailuo-2.3 / doubao-seedance / veo3 / sora-2）。');
-    if (!prompt && !firstFrameDataUrl && !referenceDataUrls.length) throw new Error('请至少提供视频动作提示词、首帧或参考图。');
-    const acceptsImageArray = ['custom_async_video', 'openai_videos'].includes(protocol) &&
-        profile.submitMode !== 'multipart' && profile.firstFrameField === 'images';
-    if (referenceDataUrls.length && !acceptsImageArray && !['openai_chat_video', 'volcengine_seedance'].includes(protocol)) {
-        throw new Error('当前云端视频档案只接收首帧。请在分镜设置选 0 张参考图，或更换为支持参考图的档案。');
-    }
-    if (referenceDataUrls.length && firstFrameDataUrl && protocol === 'volcengine_seedance') {
-        throw new Error('即梦多参考图需要单独使用。请在分镜设置关闭「使用分镜成图作首帧」，并选择支持多参考图的模型。');
+    if (!prompt && !firstFrameDataUrl && !lastFrameDataUrl && !referenceDataUrls.length && !referenceVideos.length) {
+        throw new Error('请至少提供视频动作提示词或一项参考素材。');
     }
 
     let mediaResult = null;
@@ -947,6 +1020,48 @@ export async function generateCloudVideo(params, { onProgress, onTaskReceipt, si
             onProgress,
             signal,
         });
+    } else if (protocol === 'minimax_h3_v2') {
+        const caps = cloudVideoReferenceSettings(profile);
+        if (!Number.isInteger(duration) || duration < caps.minDuration || duration > caps.maxDuration) {
+            throw new Error(`当前 H3 模型时长须为 ${caps.minDuration}–${caps.maxDuration} 秒的整数。`);
+        }
+        const quality = resolution.toUpperCase();
+        if (!caps.resolutions.includes(quality)) throw new Error(`当前 H3 模型可用清晰度：${caps.resolutions.join('、')}。`);
+        if (referenceVideos.some(value => value.startsWith('data:') && !/^data:video\/mp4;base64,/i.test(value))) {
+            throw new Error('H3 本地参考视频需为 MP4。MOV 可使用公网链接。');
+        }
+        const auto = !params.aspectRatio || params.aspectRatio === 'auto';
+        const hasReferences = referenceDataUrls.length || referenceVideos.length;
+        const ratio = firstFrameDataUrl || lastFrameDataUrl ||
+            (auto && hasReferences && !/minimax-h3-(lite|nc)$/i.test(model)) ? 'adaptive' : aspectRatio;
+        if (ratio !== 'adaptive' && !caps.ratios.includes(ratio)) throw new Error('当前 H3 模型不支持所选画幅比例。');
+        const payload = JSON.stringify({
+            ...extraBody, model, duration, resolution: quality, ratio,
+            content: roleBasedVideoContent(prompt || '镜头平滑推进，动作自然。', media, true),
+        });
+        if (Buffer.byteLength(payload) > 64_000_000) throw new Error('H3 提交体超过 64 MB。请减小素材或为大视频使用公网链接。');
+        const authHeaders = buildAuthHeaders(apiKey);
+        const submitUrl = joinEndpointUrl(baseUrl, profile.submitPath || '/v2/video_generation');
+        const readOutput = data => {
+            const url = (data?.data || data)?.content?.url;
+            return typeof url === 'string' && /^https?:\/\//i.test(url) ? { url } : null;
+        };
+        onProgress?.(12, `正在提交海螺 H3 V2 视频任务 (${model})...`);
+        const { json: submitted } = await fetchJsonChecked(submitUrl, {
+            method: 'POST', headers: { 'Content-Type': 'application/json', ...authHeaders }, body: payload, signal,
+        });
+        let direct = readOutput(submitted);
+        if (!direct) {
+            const taskId = deepFindTaskId(submitted);
+            if (!taskId) throw new Error('海螺 H3 V2 未返回任务 ID。');
+            const polled = await pollAsyncTaskForMedia({
+                baseUrl, pollTemplate: profile.pollPath || '/v2/query/video_generation/{task_id}', taskId,
+                authHeaders, kind: 'video', timeoutMs, startedAt, onProgress, signal, readMedia: readOutput,
+            });
+            direct = polled.media;
+        }
+        onProgress?.(94, '正在下载海螺 H3 V2 成片…');
+        mediaResult = await downloadMediaBuffer(direct, { authHeaders, baseUrl, kind: 'video', signal });
     } else if (protocol === 'minimax_hailuo') {
         const cleanBase = baseUrl.replace(/\/+$/, '');
         const authHeaders = buildAuthHeaders(apiKey);
@@ -961,6 +1076,7 @@ export async function generateCloudVideo(params, { onProgress, onTaskReceipt, si
         if (firstFrameDataUrl) {
             payload[profile.firstFrameField || 'first_frame_image'] = firstFrameDataUrl;
         }
+        if (lastFrameDataUrl) payload.last_frame_image = lastFrameDataUrl;
         onProgress?.(12, `正在提交海螺 / H3 视频任务 (${model})...`);
         const { json: subJson } = await fetchJsonChecked(submitUrl, {
             method: 'POST',
@@ -1003,17 +1119,33 @@ export async function generateCloudVideo(params, { onProgress, onTaskReceipt, si
         const cleanBase = baseUrl.replace(/\/+$/, '');
         const authHeaders = buildAuthHeaders(apiKey);
         const submitUrl = joinEndpointUrl(cleanBase, profile.submitPath || '/contents/generations/tasks');
-        const textWithFlags = `${prompt || '镜头平滑推进，画面自然生动'}${/--duration/i.test(prompt) ? '' : ` --duration ${duration}`}${/--resolution/i.test(prompt) ? '' : ` --resolution ${resolution.toLowerCase()}`}${!firstFrameDataUrl && !/--ratio/i.test(prompt) ? ` --ratio ${aspectRatio}` : ''}`;
-        const content = [{ type: 'text', text: textWithFlags }];
-        if (firstFrameDataUrl) {
-            content.push({ type: 'image_url', image_url: { url: firstFrameDataUrl } });
+        const caps = cloudVideoReferenceSettings(profile);
+        const newAPI = caps.maxVideos > 0;
+        const text = prompt || '镜头平滑推进，画面自然生动';
+        const textWithFlags = newAPI ? text : `${text}${/--duration/i.test(prompt) ? '' : ` --duration ${duration}`}${/--resolution/i.test(prompt) ? '' : ` --resolution ${resolution.toLowerCase()}`}${!firstFrameDataUrl && !/--ratio/i.test(prompt) ? ` --ratio ${aspectRatio}` : ''}`;
+        const content = roleBasedVideoContent(textWithFlags, media);
+        if (newAPI && !/--duration/i.test(prompt) && !Object.hasOwn(extraBody, 'duration') &&
+            duration !== -1 && (!Number.isInteger(duration) || duration < caps.minDuration || duration > caps.maxDuration)) {
+            throw new Error(`当前 Seedance 模型时长须为 ${caps.minDuration}–${caps.maxDuration} 秒的整数。`);
         }
-        for (const url of referenceDataUrls) content.push({ type: 'image_url', image_url: { url }, role: 'reference_image' });
+        if (newAPI && !/--resolution/i.test(prompt) && !Object.hasOwn(extraBody, 'resolution') && !caps.resolutions.includes(resolution.toLowerCase())) {
+            throw new Error(`当前 Seedance 模型可用清晰度：${caps.resolutions.join('、')}。`);
+        }
+        const ratio = firstFrameDataUrl && caps.keyframeRatioAdaptive ? 'adaptive' : aspectRatio;
+        const generation = newAPI ? {
+            ...(!/--duration/i.test(prompt) ? { duration } : {}),
+            ...(!/--resolution/i.test(prompt) ? { resolution: resolution.toLowerCase() } : {}),
+            ...(!/--ratio/i.test(prompt) && (!firstFrameDataUrl || params.aspectRatio && params.aspectRatio !== 'auto') ? { ratio } : {}),
+        } : {};
+        const payload = JSON.stringify({ model, ...generation, ...extraBody, content });
+        if (newAPI && Buffer.byteLength(payload) > 64_000_000) {
+            throw new Error('Seedance 提交体超过 64 MB。请减少或压缩本地图片。');
+        }
         onProgress?.(12, `正在提交火山方舟 / 即梦 Seedance 视频任务 (${model})...`);
         const { json: subJson } = await fetchJsonChecked(submitUrl, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', ...authHeaders },
-            body: JSON.stringify({ model, content, ...extraBody }),
+            body: payload,
             signal,
         });
         let direct = deepFindMediaResult(subJson, 'video');
@@ -1050,11 +1182,8 @@ export async function generateCloudVideo(params, { onProgress, onTaskReceipt, si
             for (const [k, v] of Object.entries(extraBody)) {
                 fd.append(k, typeof v === 'string' ? v : JSON.stringify(v));
             }
-            if (firstFrameDataUrl) {
-                const parsed = dataUrlToBuffer(firstFrameDataUrl);
-                fd.append(profile.firstFrameField || 'input_reference', new Blob([parsed.buffer], { type: parsed.mimeType }), `first_frame.${parsed.ext}`);
-            }
-            onProgress?.(12, `正在上传首帧并提交云端视频 (${model})...`);
+            appendRelayVideoFields(fd, relayVideoFields(profile, media, true));
+            onProgress?.(12, `正在提交云端视频素材 (${model})...`);
             const res = await fetchJsonChecked(submitUrl, { method: 'POST', headers: authHeaders, body: fd, signal });
             subJson = res.json;
         } else {
@@ -1065,13 +1194,8 @@ export async function generateCloudVideo(params, { onProgress, onTaskReceipt, si
                 resolution,
                 aspect_ratio: aspectRatio,
                 ...extraBody,
+                ...relayVideoFields(profile, media, false),
             };
-            if (referenceDataUrls.length && acceptsImageArray) {
-                payload.images = firstFrameDataUrl ? [firstFrameDataUrl, ...referenceDataUrls] : referenceDataUrls;
-            } else if (firstFrameDataUrl) {
-                const fField = profile.firstFrameField || 'image';
-                payload[fField] = fField === 'images' ? [firstFrameDataUrl] : firstFrameDataUrl;
-            }
             onProgress?.(12, `正在提交云端视频任务 (${model})...`);
             const res = await fetchJsonChecked(submitUrl, {
                 method: 'POST',

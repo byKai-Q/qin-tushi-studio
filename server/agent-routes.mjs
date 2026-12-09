@@ -15,11 +15,13 @@ import {
     resolveAgentComfyUrl,
     resolveAgentLlmProfile,
 } from './agent-runtime.mjs';
-import { getObjectInfo, getSystemStatus, listModels, normalizeComfyBase } from './comfy-bridge.mjs';
+import { getObjectInfo, getSystemStatus, listModels, normalizeComfyBase, uploadImageBuffer } from './comfy-bridge.mjs';
 import { normalizeOrigin } from './outbound-policy.mjs';
 import { agentSessionKey } from './workspace-store.mjs';
 
 const workspaceRuns = new WeakMap();
+const MAX_COMFY_UPLOAD_BYTES = 64 * 1024 * 1024;
+const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 function runningSessionsFor(ws) {
     let runs = workspaceRuns.get(ws);
     if (!runs) {
@@ -43,6 +45,14 @@ function decodeDataUrl(dataUrl) {
     const mime = (m[1] || 'image/png').toLowerCase();
     const ext = mime.includes('jpeg') || mime.includes('jpg') ? 'jpg' : mime.includes('webp') ? 'webp' : 'png';
     return { buffer: Buffer.from(m[3], m[2] ? 'base64' : 'utf8'), mime, ext };
+}
+
+function comfyUploadFormat(buffer) {
+    if (buffer.subarray(0, 8).equals(PNG_SIGNATURE)) return { ext: 'png', mimeType: 'image/png' };
+    if (buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) return { ext: 'jpg', mimeType: 'image/jpeg' };
+    if (buffer.toString('ascii', 0, 4) === 'RIFF' && buffer.toString('ascii', 8, 12) === 'WEBP') return { ext: 'webp', mimeType: 'image/webp' };
+    if (/^GIF8[79]a$/.test(buffer.toString('ascii', 0, 6))) return { ext: 'gif', mimeType: 'image/gif' };
+    return null;
 }
 
 /** 全局信任来源（出站白名单扩展）与 MCP 令牌，存于 data/ 根目录 */
@@ -161,7 +171,7 @@ export async function handleAgentRoutes(env) {
     const url = new URL(req.url, 'http://localhost');
     const getConfig = async () => (await storage.getConfig(uid)) || {};
 
-    // ---------------- ComfyUI 只读探测（节点工坊用） ----------------
+    // ---------------- ComfyUI 节点定义与工坊输入素材 ----------------
     if (pathname === `${C}/object-info` && method === 'GET') {
         const base = normalizeComfyBase(url.searchParams.get('url') || (await getConfig()).comfyUrl);
         const data = await getObjectInfo(base, { force: url.searchParams.get('force') === '1' });
@@ -180,6 +190,49 @@ export async function handleAgentRoutes(env) {
     if (pathname === `${C}/models` && method === 'GET') {
         const base = normalizeComfyBase(url.searchParams.get('url') || (await getConfig()).comfyUrl);
         sendJson(res, 200, { ok: true, ...(await listModels(base, url.searchParams.get('folder') || '')) });
+        return true;
+    }
+    if (pathname === `${C}/upload-image` && method === 'POST') {
+        const { comfyUrl, galleryId, dataUrl, filename } = await readJsonBody(req);
+        const base = normalizeComfyBase(comfyUrl || resolveAgentComfyUrl(await getConfig()));
+        let buffer;
+        let originalName = filename;
+        if (galleryId) {
+            const item = (await storage.getGallery(uid)).find(entry => entry.id === galleryId);
+            if (!item || item.mediaType === 'video') {
+                sendJson(res, 404, { error: '当前工作区的素材库里没有这张图片' });
+                return true;
+            }
+            originalName = item.filename;
+            const source = storage.resolveMediaFile(uid, item.filename);
+            const stat = await fs.stat(source).catch(() => null);
+            if (!stat?.isFile()) {
+                sendJson(res, 404, { error: '素材库图片文件已丢失' });
+                return true;
+            }
+            if (stat.size <= MAX_COMFY_UPLOAD_BYTES) buffer = await fs.readFile(source);
+        } else {
+            const input = typeof dataUrl === 'string' ? /^data:[^;,]*;base64,([A-Za-z0-9+/]+={0,2})$/i.exec(dataUrl) : null;
+            if (!input) {
+                sendJson(res, 400, { error: '请选择一张本地图片或素材库图片' });
+                return true;
+            }
+            if (input[1].length <= Math.ceil(MAX_COMFY_UPLOAD_BYTES / 3) * 4) buffer = Buffer.from(input[1], 'base64');
+        }
+        if (!buffer || buffer.length > MAX_COMFY_UPLOAD_BYTES) {
+            sendJson(res, 413, { error: '单张图片不能超过 64 MiB' });
+            return true;
+        }
+        const format = comfyUploadFormat(buffer);
+        if (!format) {
+            sendJson(res, 400, { error: '请选择 PNG、JPEG、WebP 或 GIF 图片' });
+            return true;
+        }
+        const name = path.win32.parse(String(originalName || '')).name.replace(/[^\p{L}\p{N}._-]+/gu, '_').replace(/^\.+/, '').slice(0, 72) || 'image';
+        const controller = new AbortController();
+        res.once('close', () => { if (!res.writableEnded) controller.abort(); });
+        const inputPath = await uploadImageBuffer(base, buffer, `${name}.${format.ext}`, { mimeType: format.mimeType, subfolder: 'qin_workshop', overwrite: false, signal: controller.signal });
+        sendJson(res, 200, { ok: true, inputPath });
         return true;
     }
 

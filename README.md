@@ -2,7 +2,7 @@
 
 **独立交互式 AI 图像与视频创作 Web 工作台**。以 ComfyUI 为核心，同时支持 NovelAI、云端图视中转站和 Tela 视频引擎，带剧本分镜 RP 剧场与多账号隔离。零外部构建依赖、开箱即跑、支持局域网手机/平板同屏协同。
 
-当前版本 **2.3.5**。
+当前版本 **3.5.6**。
 
 > **English summary** — Qin Vision Studio is a self-hosted web workbench for AI image and video creation. It drives ComfyUI (local or remote), NovelAI, cloud image/video relay APIs and the Tela video engine, and adds a storyboard roleplay theatre (SillyTavern preset / V2 character card compatible), an AI-assistant-driven inpainting workflow, a node workshop, and per-account isolated storage. OpenAI-compatible, Anthropic Messages, and native Gemini protocols can be selected independently for each feature. Pure Node.js (>= 20.3), one optional dependency (`ssh2`), no build step. Run `npm start`, then open http://127.0.0.1:3888. The interface offers eight languages. Licensed under MIT.
 
@@ -54,7 +54,7 @@
 7. **多 ComfyUI 算力节点书签 & 实时 GPU 显存监控**：一键切换本机/云端算力节点，顶栏实时显示 GPU 型号、显存占用条与云端排队数。
 8. **旧版配置一键迁入**：支持直接导入旧版 `st-comfy-auto` 配置包或设置 JSON，零成本迁移。
 9. **局部精修 · AI 伙伴（技能驱动）**。按圈选批注和启用的技能包选择工作流，提交 ComfyUI 后看图自查。ComfyUI 使用原图，模型使用审图预览。上游暂时断开时重试当前模型步骤并保留已执行的工具结果，可在原会话继续发送。技能包可导入导出，内置 H3 6 步、MOSS 直修，也可切回「经典管线」。
-10. **节点工坊**。读取本地或云端 ComfyUI 的节点定义，可视化搜索、加节点、拖线、改参数。提交前静态校验，运行时逐节点高亮，报错节点红框定位。AI 伙伴可查错、改连线并重跑。画布上方的「载入」和「导出」菜单可选现有生图或视频工作流，并导出 API 格式或 ComfyUI 画布 JSON。
+10. **节点工坊**。读取本地或云端 ComfyUI 的节点定义，可视化搜索、加节点、拖线、改参数。`Load Image` 可上传本地图片或从工作室素材库选图，将原图发送到当前 ComfyUI，并用返回的文件名替换节点值。提交前静态校验，运行时逐节点高亮，报错节点红框定位。AI 伙伴可查错、改连线并重跑。画布上方可载入现有生图或视频工作流，并导出 API 格式或 ComfyUI 画布 JSON。
 11. **一切产出本地自存**：工坊与 AI 伙伴生成的图片/视频落盘到本地素材库，工作流保存在本地工作流库（含历史版本），每次运行都有工作流快照可一键恢复；会话、附件、长期记忆同样只存在 `data/users/<uid>/`，与 ComfyUI 自身的 output 目录完全分开。
 12. **MCP 外部接入**：「连接 → AI 伙伴」签发令牌后，Claude Code 等客户端可通过 `/api/mcp` 使用同一套工具操作本工作室。
 13. **世界书（Lorebook）**：在「分镜对话」顶部点「世界书」，可新建或导入 SillyTavern World Info / 角色卡 V2 `character_book` JSON。条目支持关键词（含 `/正则/i`）、次关键词条件、触发概率、扫描深度和常驻。命中最近几条聊天后，按「角色设定前 / 后 / 按深度插入」注入提示词，并受字符预算限制。世界书可挂到单个角色，也可设为全局，数据按账号隔离存放。导出可选酒馆格式（未识别字段原样保留）或 Qin 格式。暂不支持递归触发、分组、粘性 / 冷却和向量匹配。
@@ -116,6 +116,17 @@
 4. 创作台、视频页与分镜复用同一份档案。渠道支持像素时按声明发送尺寸，只支持比例时会匹配接近的可用比例，清晰度也自动匹配渠道档位。队列记录实际发送的规格。已受理的异步任务可在连接页按原任务 ID 取回成品。
 
 协议支持 HTTP 表单及 JSON 提交、直接返回成品、异步查询、同源取件和公网 CDN 下载。厂商私有签名、SSE 等接口使用已有的内置适配器。协议示例和字段说明可在连接页复制。
+
+---
+
+## 视频素材与模型支持
+
+- **ComfyUI**。在「视频 → ComfyUI」载入工作流。页面会从节点和连线识别首帧、尾帧、参考图和参考视频的加载位置，可在「绑定加载节点」手动指定。已绑定的素材支持本地上传、拖放和从工作室素材库选取。分镜连段也可以使用这套首尾帧绑定。
+- **通用视频中转**。从「视频 → 云端中转 → 配置海螺 / 即梦 / 中转」打开视频档案。在「高级设置」按渠道文档填写尾帧、参考图和参考视频字段。参考视频可按档案设为文件或公网链接。已有档案继续发送其已配置的字段，`veo3-fast` 等模型别名的能力以实际中转接口为准。
+- **海螺 H3 V2**。内置模板支持首尾帧、参考图和参考视频。参考视频可选本地 MP4、工作室素材库内的 MP4 或公网链接。关键帧与参考素材分别提交，分辨率和时长随型号变化。 [海螺 H3 V2 接口文档](https://platform.minimax.io/docs/api-reference/video-generation-v2-create.md)
+- **火山方舟 Seedance 2.5 / 2.0**。支持首尾帧模式和参考素材模式。参考图片可上传，参考视频使用公网链接或方舟 `asset://` 素材 ID。 [Seedance 视频生成接口文档](https://docs.volcengine.com/docs/ark/create-video-generation-task-api?lang=zh)
+
+工坊选图以及视频素材的上传、字段绑定和成片入库已通过浏览器与模拟上游验收。海螺 H3 V2、Seedance 和通用中转的真实云端出片仍待验证。
 
 ---
 

@@ -7,7 +7,9 @@ export const CUSTOM_CLOUD_MEDIA_PROTOCOL = 'custom-protocol';
 const sharePrefix = 'qin-cloud-media://import#';
 const maxConfigBytes = 96 * 1024;
 const variables = new Set(CLOUD_MEDIA_TEMPLATE_VARIABLES);
-const mappingSources = new Set(['reference_urls', 'reference_data_urls', 'reference_base64s']);
+const imageMappingSources = ['reference_urls', 'reference_data_urls', 'reference_base64s'];
+const videoMappingSources = ['reference_video_urls', 'reference_video_data_urls', 'reference_video_base64s'];
+const mappingSources = new Set([...imageMappingSources, ...videoMappingSources]);
 const queryVariables = new Set([...variables, 'task_id']);
 const downloadVariables = new Set(['model', 'task_id', 'file_id']);
 const sizeVariables = new Set(['width', 'height']);
@@ -256,13 +258,24 @@ function sizingConfig(value = { mode: 'none' }) {
 }
 
 function referenceConfig(value = {}) {
-    const refs = object(value, '参考素材', ['images', 'maxImages', 'firstFrame', 'lastFrame']);
+    const refs = object(value, '参考素材', ['images', 'maxImages', 'firstFrame', 'lastFrame', 'videos', 'maxVideos',
+        'lastFrameNeedsFirst', 'exclusiveFrameReferences']);
     const modes = ['none', 'url', 'data_url'];
     const images = choice(refs.images ?? 'none', modes, '参考图类型');
+    const videos = choice(refs.videos ?? 'none', modes, '参考视频类型');
     return {
         images, maxImages: integer(refs.maxImages ?? (images === 'none' ? 0 : 1), images === 'none' ? 0 : 1, images === 'none' ? 0 : 50, '参考图数量上限'),
         firstFrame: choice(refs.firstFrame ?? 'none', modes, '首帧类型'),
         lastFrame: choice(refs.lastFrame ?? 'none', modes, '尾帧类型'),
+        ...(videos !== 'none' || refs.maxVideos !== undefined ? { videos,
+            maxVideos: integer(refs.maxVideos ?? (videos === 'none' ? 0 : 1), videos === 'none' ? 0 : 1,
+                videos === 'none' ? 0 : 16, '参考视频数量上限') } : {}),
+        ...(refs.lastFrameNeedsFirst !== undefined ? {
+            lastFrameNeedsFirst: choice(refs.lastFrameNeedsFirst, [true, false], '尾帧需首帧设置'),
+        } : {}),
+        ...(refs.exclusiveFrameReferences !== undefined ? {
+            exclusiveFrameReferences: choice(refs.exclusiveFrameReferences, [true, false], '首尾帧与参考素材互斥设置'),
+        } : {}),
     };
 }
 
@@ -277,12 +290,15 @@ function checkReferenceTemplate(refs, body) {
         ['参考图', refs.images, ['reference_url', 'reference_urls'], ['reference_data_url', 'reference_data_urls', 'reference_base64', 'reference_base64s']],
         ['首帧', refs.firstFrame, ['first_frame_url'], ['first_frame_data_url', 'first_frame_base64']],
         ['尾帧', refs.lastFrame, ['last_frame_url'], ['last_frame_data_url', 'last_frame_base64']],
+        ['参考视频', refs.videos, ['reference_video_url', 'reference_video_urls'],
+            ['reference_video_data_url', 'reference_video_data_urls', 'reference_video_base64', 'reference_video_base64s']],
     ]) {
         if (has(urlKeys) !== (mode === 'url') || has(dataKeys) !== (mode === 'data_url')) {
             throw invalid(`${label}能力与提交模板引用的变量不一致`);
         }
     }
-    if (refs.maxImages > 1 && !has([...mappingSources])) throw invalid('多参考图须使用数组变量');
+    if (refs.maxImages > 1 && !has(imageMappingSources)) throw invalid('多参考图须使用数组变量');
+    if (refs.maxVideos > 1 && !has(videoMappingSources)) throw invalid('多参考视频须使用数组变量');
 }
 
 function modelsConfig(value) {
@@ -322,6 +338,9 @@ export function normalizeCloudMediaProtocol(value) {
         sizing: sizingConfig(raw.sizing), references: referenceConfig(raw.references),
     };
     checkReferenceTemplate(config.references, config.submit.body);
+    if (config.kind !== 'video' && config.references.videos && config.references.videos !== 'none') {
+        throw invalid('参考视频只能为视频渠道声明');
+    }
     if (raw.poll !== undefined) config.poll = pollConfig(raw.poll);
     if (raw.model !== undefined) config.model = text(raw.model, '固定模型 ID', 250);
     if (raw.models !== undefined) config.models = modelsConfig(raw.models);
@@ -333,7 +352,8 @@ export function normalizeCloudMediaProtocol(value) {
 }
 
 const profileKeys = ['name', 'baseUrl', 'model', 'submitPath', 'pollPath', 'retrievePath', 'editPath', 'editMode', 'refField',
-    'sizeMode', 'quality', 'submitMode', 'firstFrameField', 'aspectRatio', 'resolution'];
+    'sizeMode', 'quality', 'submitMode', 'firstFrameField', 'lastFrameField', 'referenceImageField', 'referenceVideoField',
+    'referenceVideoMode', 'seedanceMediaModel', 'aspectRatio', 'resolution'];
 
 /** 导出可分享的档案字段。鉴权密钥和参考素材签名不进入分享配置。 */
 export function exportCloudMediaProfile(kind, profile) {
@@ -363,6 +383,9 @@ export function exportCloudMediaProfile(kind, profile) {
         } else copy[key] = jsonValue(text(raw[key], key, 512), new Set(), key);
     }
     if (raw.duration !== undefined && Number.isFinite(raw.duration)) copy.duration = raw.duration;
+    for (const [key, max] of [['maxReferenceImages', 50], ['maxReferenceVideos', 16]]) {
+        if (raw[key] !== undefined) copy[key] = integer(raw[key], 1, max, key);
+    }
     for (const key of ['width', 'height']) {
         if (Number.isSafeInteger(raw[key]) && raw[key] > 0) copy[key] = Math.min(32768, raw[key]);
     }

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { ComfyClient } from '../public/js/core/comfy-client.js';
 import { createComfyExecutionTiming, extractExecutionDurationMs } from '../public/js/core/comfy-timing.js';
 import { StudioQueueEngine, imageComfyClient, videoComfyClient, directorComfyClient } from '../public/js/queue-engine.js';
 import { store } from '../public/js/state.js';
@@ -51,18 +52,21 @@ function mockComfy(t, client, { promptId, historyDurationMs, mediaKind }) {
 
 test('ComfyUI 生图及视频真实执行返回统一耗时，并由队列提交到入库载荷', async t => {
     mockBrowserMedia(t);
-    const oldConfig = store.config;
-    t.after(() => { store.config = oldConfig; });
+    const { config: oldConfig, auth: oldAuth } = store;
+    const workspaceId = 'timing_fixture';
+    t.after(() => { Object.assign(store, { config: oldConfig, auth: oldAuth }); });
+    store.auth = { ...oldAuth, user: { userId: workspaceId } };
     store.config = { ...oldConfig, workflowApiPrompt: { '1': { class_type: 'SaveImage', inputs: {} } },
         video: { ...oldConfig.video, workflowApiPrompt: { '1': { class_type: 'SaveVideo', inputs: {} } }, inputImageNodeId: '' } };
     mockComfy(t, imageComfyClient, { promptId: 'img-123', historyDurationMs: 137, mediaKind: 'image' });
-    mockComfy(t, videoComfyClient, { promptId: 'vid-123', historyDurationMs: 2700, mediaKind: 'video' });
+    mockComfy(t, ComfyClient.prototype, { promptId: 'vid-123', historyDurationMs: 2700, mediaKind: 'video' });
     const queue = new StudioQueueEngine();
     const saved = [];
     t.mock.method(queue, '_saveTaskMedia', async (_task, payload) => { saved.push(payload); return { item: payload }; });
-    const task = { prompt: '测试', abortController: new AbortController(), storyboardWithoutFrame: true };
+    const task = { workspaceId, prompt: '测试', abortController: new AbortController(), storyboardWithoutFrame: true };
     await queue._executeComfyImageTask(task, () => {});
     await queue._executeVideoTask(task, () => {});
+    await assert.rejects(queue._executeVideoTask({ ...task, workspaceId: 'other_workspace' }, () => {}), /工作空间已切换/);
     assert.equal(saved[0].durationMs, 137);
     assert.equal(saved[0].durationSource, 'comfy-history');
     assert.equal(saved[0].comfyPromptId, 'img-123');

@@ -125,6 +125,7 @@ export function createDefaultConfig() {
             textSlotsMeta: [],
             inputImageNodesMeta: [],
             inputImageNodeId: '',
+            mediaBindings: {},
             positiveSlotId: '',
             extraPositiveSlotIds: [],
             positivePrefix: '',
@@ -498,6 +499,7 @@ class StudioStore {
     }
 
     async loadUserWorkspaceData() {
+        if (this._savedCloudConfig?.workspaceId !== this.auth.user?.userId) this.videoStageSource = null;
         const [cfgRes, galRes, healthRes, presetsRes, charsRes, themesRes] = await Promise.all([
             studioApi.getConfig().catch(() => ({ config: null })),
             studioApi.getGallery().catch(() => ({ items: [], disk: { fileCount: 0, totalBytes: 0 } })),

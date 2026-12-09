@@ -1757,8 +1757,8 @@ export function applyReferenceImagesToPrompt(apiPrompt, options = {}) {
     if (!refInfo.hasReferenceNodes) {
         return { prompt: apiPrompt, appliedImages: [], addedNodes, removedNodes };
     }
-    const protectedNodeId = String(options.protectedLoadImageNodeId || '');
-    const loadImageNodes = refInfo.loadImageNodes.filter(node => node.nodeId !== protectedNodeId);
+    const protectedNodeIds = new Set([options.protectedLoadImageNodeId, ...(options.protectedLoadImageNodeIds || [])].filter(Boolean).map(String));
+    const loadImageNodes = refInfo.loadImageNodes.filter(node => !protectedNodeIds.has(node.nodeId));
 
     // 分配不冲突的新节点 ID
     let maxNumericId = 0;
@@ -1777,7 +1777,7 @@ export function applyReferenceImagesToPrompt(apiPrompt, options = {}) {
         const primaryTarget = refInfo.dynamicTargets[0];
         const prefix = primaryTarget.prefix || 'images.image_';
         const startIndex = primaryTarget.startIndex ?? 0;
-        const existingChains = primaryTarget.slots.map(s => s.chain).filter(chain => chain && chain.loadNodeId !== protectedNodeId);
+        const existingChains = primaryTarget.slots.map(s => s.chain).filter(chain => chain && !protectedNodeIds.has(chain.loadNodeId));
 
         // 找到第一个可用的 LoadImage + 可选 Scaler 模板，用于超过模板槽位数时动态克隆
         const templateChain =
@@ -1836,7 +1836,7 @@ export function applyReferenceImagesToPrompt(apiPrompt, options = {}) {
             if (!targetNode?.inputs) continue;
 
             // 先移除原有全部动态 image 槽位
-            const protectedSlots = new Set(target.slots.filter(slot => slot.chain?.loadNodeId === protectedNodeId).map(slot => slot.inputKey));
+            const protectedSlots = new Set(target.slots.filter(slot => protectedNodeIds.has(slot.chain?.loadNodeId)).map(slot => slot.inputKey));
             for (const key of Object.keys(targetNode.inputs)) {
                 if (DYNAMIC_IMAGE_INPUT_REGEX.test(key) && !protectedSlots.has(key)) {
                     delete targetNode.inputs[key];
@@ -2021,6 +2021,8 @@ export function buildExecutableVideoPrompt(baseApiPrompt, options = {}) {
         inputImagePath = '',
         inputImageNodeId = '',
         referenceImages = null,
+        mediaAssignments = [],
+        protectedFrameNodeIds = [],
         randomizeSeed = true,
         fixedSeed = null,
         overrideSize = false,
@@ -2074,8 +2076,14 @@ export function buildExecutableVideoPrompt(baseApiPrompt, options = {}) {
             selectedImages: referenceImages,
             allowEmptySelection: true,
             protectedLoadImageNodeId: appliedInputNodeId,
+            protectedLoadImageNodeIds: protectedFrameNodeIds,
         }).appliedImages
         : [];
+    for (const { nodeId, inputKey, path } of mediaAssignments) {
+        const node = prompt[nodeId];
+        if (!node?.inputs) throw new Error(`工作流的文件输入节点 #${nodeId} 已不存在。`);
+        node.inputs[inputKey] = path;
+    }
 
     // 2. 覆盖视频分辨率（默认按 32 倍数对齐，兼容 Wan/Hunyuan/LTX/CogVideoX）
     let appliedSize = null;

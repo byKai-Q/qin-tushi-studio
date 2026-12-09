@@ -85,8 +85,8 @@ export const studioApi = {
     saveConfig(config, workspaceId) {
         return requestJson('/api/studio/config', { method: 'PUT', workspaceId, body: JSON.stringify({ config }) });
     },
-    getGallery() {
-        return requestJson('/api/studio/gallery', { method: 'GET' });
+    getGallery({ workspaceId, signal } = {}) {
+        return requestJson('/api/studio/gallery', { method: 'GET', workspaceId, signal });
     },
     saveMedia(payload, { workspaceId, signal } = {}) {
         return requestJson('/api/studio/media', { method: 'POST', workspaceId, signal, body: JSON.stringify(payload) });
@@ -377,6 +377,9 @@ export const studioApi = {
     },
     comfyObjectInfo(url, force = false) {
         return requestJson(`/api/studio/comfy/object-info?url=${encodeURIComponent(url || '')}${force ? '&force=1' : ''}`, { method: 'GET' });
+    },
+    comfyUploadImage(payload, { workspaceId, signal } = {}) {
+        return requestJson('/api/studio/comfy/upload-image', { method: 'POST', body: JSON.stringify(payload), workspaceId, signal });
     },
     comfyStatus(url) {
         return requestJson(`/api/studio/comfy/status?url=${encodeURIComponent(url || '')}`, { method: 'GET' });

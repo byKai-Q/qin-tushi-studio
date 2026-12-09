@@ -173,7 +173,10 @@ export async function applyWorkflowToStore(target, rawWorkflow, meta = {}) {
             v.textSlotsMeta = analysis.textSlots;
             v.positiveSlotId = analysis.recommendedPositiveSlotId || '';
             v.inputImageNodesMeta = videoTargets.imageInputNodes || [];
-            v.inputImageNodeId = videoTargets.imageInputNodes?.[0]?.nodeId || '';
+            if (prevKey !== nextKey) {
+                v.mediaBindings = {};
+                v.inputImageNodeId = '';
+            }
             v.paramOverrides = {};
             v.activePromptPreset = '';
         }, { immediate: true });

@@ -5,6 +5,7 @@ import {
 import { fetchUpstream } from './outbound-policy.mjs';
 import { createPollRetry, describePollRetry, parseRetryAfter } from './poll-retry.mjs';
 import { downloadPublicMedia } from './public-image-download.mjs';
+import { CLOUD_VIDEO_INLINE_LIMIT } from '../public/js/core/cloud-media-inputs.js';
 
 export const CUSTOM_CLOUD_MEDIA_PROTOCOL = 'custom-protocol';
 
@@ -103,8 +104,9 @@ export function computeCustomMediaSizing(params, config) {
             ...(values.width ? { width: values.width, height: values.height } : {}) } };
 }
 
-function referenceUrl(value) {
+export function referenceUrl(value) {
     let url;
+    if (typeof value !== 'string' || value.length > 2048 || /\s/.test(value)) throw new Error('参考素材需要可公开访问的 HTTP(S) URL。');
     try { url = new URL(value); } catch { throw new Error('参考素材需要可公开访问的 HTTP(S) URL。'); }
     const host = url.hostname.replace(/^\[|\]$/g, '');
     const family = isIP(host);
@@ -123,43 +125,69 @@ function imageDataUrl(value) {
     return value;
 }
 
-async function referenceData(value, signal) {
-    if (/^data:/i.test(value)) return imageDataUrl(value);
-    const { buffer, contentType } = await downloadPublicMedia(referenceUrl(value), { signal });
+export function videoReferenceDataSize(value) {
+    const match = typeof value === 'string' && /^data:video\/[\w.+-]+;base64,([A-Za-z\d+/=]+)$/i.exec(value);
+    if (!match) throw new Error('参考视频须为有效的视频数据。');
+    return Buffer.byteLength(match[1], 'base64');
+}
+
+async function referenceData(value, signal, kind = 'image') {
+    const validate = kind === 'video' ? input => { videoReferenceDataSize(input); return input; } : imageDataUrl;
+    if (/^data:/i.test(value)) return validate(value);
+    const { buffer, contentType } = await downloadPublicMedia(referenceUrl(value), { signal, kind });
     const mime = String(contentType || '').split(';')[0].trim();
-    if (buffer.length > 20 * 1024 * 1024) throw new Error('单张参考素材超过 20 MiB。');
-    return imageDataUrl(`data:${mime};base64,${buffer.toString('base64')}`);
+    if (buffer.length > (kind === 'video' ? CLOUD_VIDEO_INLINE_LIMIT : 20 * 1024 * 1024)) {
+        throw new Error(kind === 'video' ? '参考视频超过 64 MiB。' : '单张参考素材超过 20 MiB。');
+    }
+    return validate(`data:${mime};base64,${buffer.toString('base64')}`);
+}
+
+function referenceList(urls = [], dataUrls = []) {
+    if (!Array.isArray(urls) || !Array.isArray(dataUrls)) throw new Error('参考素材须为数组。');
+    return [...urls, ...dataUrls].filter(Boolean);
+}
+
+async function listValues(values, refs, { mode, max, prefix, kind, label }, signal) {
+    if (!refs.length) return;
+    if (!mode || mode === 'none') throw new Error(`当前渠道协议没有声明${label}支持。`);
+    if (refs.length > max) throw new Error(`当前渠道最多接收 ${max} 个${label}。`);
+    if (mode === 'url') {
+        values[`${prefix}_urls`] = refs.map(referenceUrl);
+        values[`${prefix}_url`] = values[`${prefix}_urls`][0];
+        return;
+    }
+    const inline = [];
+    let total = 0;
+    for (const ref of refs) {
+        const data = await referenceData(ref, signal, kind);
+        if (kind === 'video') {
+            total += videoReferenceDataSize(data);
+            if (total > CLOUD_VIDEO_INLINE_LIMIT) throw new Error('本地参考视频合计超过 64 MiB。');
+        }
+        inline.push(data);
+    }
+    values[`${prefix}_data_urls`] = inline;
+    values[`${prefix}_data_url`] = inline[0];
+    values[`${prefix}_base64s`] = inline.map(base64Payload);
+    values[`${prefix}_base64`] = values[`${prefix}_base64s`][0];
 }
 
 async function mediaInputs(params, config, signal) {
     const caps = config.references || {};
-    const urls = params.referenceUrls ?? [];
-    const dataUrls = params.referenceDataUrls ?? [];
-    if (!Array.isArray(urls) || !Array.isArray(dataUrls)) throw new Error('参考图配置须为数组。');
-    const refs = [...urls, ...dataUrls].filter(Boolean);
-    const values = {};
-    if (refs.length) {
-        if (!caps.images || caps.images === 'none') throw new Error('当前渠道协议没有声明参考图支持。');
-        if (refs.length > (caps.maxImages ?? 10)) throw new Error(`当前渠道最多接收 ${caps.maxImages ?? 10} 张参考图。`);
-        if (caps.images === 'url' && refs.some(value => /^data:/i.test(value))) {
-            throw new Error('此渠道仅接收公网参考图链接，请使用链接输入。');
-        }
-        if (caps.images === 'url') {
-            values.reference_urls = refs.map(referenceUrl);
-            values.reference_url = values.reference_urls[0];
-        }
-        else {
-            const inline = [];
-            for (const ref of refs) inline.push(await referenceData(ref, signal));
-            values.reference_data_urls = inline;
-            values.reference_data_url = inline[0];
-            values.reference_base64s = inline.map(base64Payload);
-            values.reference_base64 = values.reference_base64s[0];
-        }
+    const images = referenceList(params.referenceUrls, params.referenceDataUrls);
+    const videos = referenceList(params.referenceVideoUrls, params.referenceVideoDataUrls);
+    const first = params.firstFrameUrl || params.firstFrameDataUrl || params.sourceImageDataUrl;
+    const last = params.lastFrameUrl || params.lastFrameDataUrl;
+    if (last && !first && caps.lastFrameNeedsFirst) throw new Error('这个渠道需要同时提供首帧和尾帧。');
+    if ((first || last) && (images.length || videos.length) && caps.exclusiveFrameReferences) {
+        throw new Error('这个渠道的首尾帧与参考素材为两种独立模式，请任选一种。');
     }
+    const values = {};
+    await listValues(values, images, { mode: caps.images, max: caps.maxImages ?? 10, prefix: 'reference', label: '参考图', kind: 'image' }, signal);
+    await listValues(values, videos, { mode: caps.videos, max: caps.maxVideos ?? 1, prefix: 'reference_video', label: '参考视频', kind: 'video' }, signal);
     for (const [label, field, variable, input] of [
-        ['首帧', 'firstFrame', 'first_frame', params.firstFrameUrl || params.firstFrameDataUrl || params.sourceImageDataUrl],
-        ['尾帧', 'lastFrame', 'last_frame', params.lastFrameUrl || params.lastFrameDataUrl],
+        ['首帧', 'firstFrame', 'first_frame', first],
+        ['尾帧', 'lastFrame', 'last_frame', last],
     ]) {
         if (!input) continue;
         if (!caps[field] || caps[field] === 'none') throw new Error(`当前渠道协议没有声明${label}支持。`);
@@ -214,10 +242,11 @@ async function requestProtocol(url, { method = 'GET', body, encoding, headers, s
             const form = encoding === 'multipart' ? new FormData() : new URLSearchParams();
             for (const [key, raw] of Object.entries(body)) {
                 for (const value of Array.isArray(raw) ? raw : [raw]) {
-                    if (encoding === 'multipart' && typeof value === 'string' && /^data:image\/[^;,]+;base64,/i.test(value)) {
+                    if (encoding === 'multipart' && typeof value === 'string' && /^data:(?:image|video)\/[^;,]+;base64,/i.test(value)) {
                         const comma = value.indexOf(',');
                         const mime = value.slice(5, value.indexOf(';'));
-                        form.append(key, new Blob([Buffer.from(value.slice(comma + 1), 'base64')], { type: mime }), `reference.${mime.split('/')[1]}`);
+                        const extension = mime === 'video/quicktime' ? 'mov' : mime.split('/')[1].replace(/^x-/, '');
+                        form.append(key, new Blob([Buffer.from(value.slice(comma + 1), 'base64')], { type: mime }), `reference.${extension}`);
                     } else form.append(key, typeof value === 'object' ? JSON.stringify(value) : String(value));
                 }
             }
@@ -274,7 +303,8 @@ export async function runCustomCloudMedia(params, { kind, onProgress, onTaskRece
             }
             Object.assign(variables, await mediaInputs(params, config, signal));
             if ((kind === 'image' && !prompt) || (kind === 'video' && !prompt && !variables.first_frame_url && !variables.first_frame_data_url &&
-                !variables.last_frame_url && !variables.last_frame_data_url && !variables.reference_urls?.length && !variables.reference_data_urls?.length)) {
+                !variables.last_frame_url && !variables.last_frame_data_url && !variables.reference_urls?.length && !variables.reference_data_urls?.length &&
+                !variables.reference_video_urls?.length && !variables.reference_video_data_urls?.length)) {
                 throw new Error('请输入提示词或提供协议支持的视频素材。');
             }
             const submitUrl = endpoint(config, config.submit.path, variables);

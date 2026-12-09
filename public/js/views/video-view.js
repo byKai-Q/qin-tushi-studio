@@ -6,15 +6,12 @@ import {
     VIDEO_RESOLUTION_PRESETS,
     computeScaledVideoSize,
     snapToMultiple,
-    detectVideoWorkflowTargets,
 } from '../core/workflow-analyzer.js';
 import { t } from '../i18n.js';
 import { store } from '../state.js';
 import { queueEngine, videoComfyClient, syncClientUrls, formatQueueStageText } from '../queue-engine.js';
 import {
     escapeHtml,
-    inspectAndResizeImage,
-    readFileAsDataUrl,
     formatGenerationDuration,
     renderVideoThumbnail,
     mountVideoThumbnails,
@@ -25,47 +22,65 @@ import { icon } from '../icons.js';
 import { showToast, renderStageSkeleton, stageAspect } from '../ui-kit.js';
 import { applyWorkflowToStore, mountParamGroupsEditor } from '../workflow-helpers.js';
 import { openGraphInWorkshop } from './workshop-view.js';
-import { CUSTOM_MEDIA_PROTOCOL, cloudReferenceSettings, mediaDimensionsLabel, mediaFileExtension, parseCloudMediaUrls } from '../core/cloud-media-inputs.js';
+import { CUSTOM_MEDIA_PROTOCOL, cloudVideoReferenceSettings, mediaDimensionsLabel, mediaFileExtension } from '../core/cloud-media-inputs.js';
+import { resolveComfyVideoMediaBindings } from '../core/comfy-video-media.js';
+import { bindVideoMediaPanel, getVideoMediaDraft, renderVideoMediaPanel, videoMediaTaskInputs } from './video-media-panel.js';
 
-const cloudVideoMaterials = new WeakMap();
-
-function getCloudVideoMaterials(config, profileId) {
-    let profiles = cloudVideoMaterials.get(config);
-    if (!profiles) cloudVideoMaterials.set(config, profiles = new Map());
-    if (!profiles.has(profileId)) profiles.set(profileId, { referenceDataUrls: [] });
-    return profiles.get(profileId);
-}
-
-function renderCloudVideoMaterials(settings, materials) {
-    if (!settings || settings.firstFrame !== 'url' && settings.lastFrame === 'none' && settings.images === 'none') return '';
-    const url = (field, label) => `<label class="qin-field"><span>${label}</span>
-        <input class="qin-input mono" type="url" data-cloud-video-material="${field}" value="${escapeHtml(materials[field] || '')}" placeholder="https://…" /></label>`;
-    return `<div class="qin-box qin-field" id="vid_cloud_material">
-        <strong>${t("视频素材", "Video inputs")}</strong>
-        ${settings.firstFrame === 'url' ? url('firstFrameUrl', t("首帧公网链接", "First frame public URL")) : ''}
-        ${settings.lastFrame === 'url' ? url('lastFrameUrl', t("尾帧公网链接", "Last frame public URL")) : ''}
-        ${settings.lastFrame === 'data_url' ? `<label class="qin-field"><span>${t("尾帧图片", "Last frame image")}</span>
-            <input type="file" accept="image/*" id="vid_cloud_last_frame" /></label>
-            <div class="qin-field-bar"><span class="qin-meta-dim" id="vid_cloud_last_label">${escapeHtml(materials.lastFrameBlob?.name || t("尚未选择", "None selected"))}</span>
-            <button class="qin-btn-xs" type="button" id="vid_cloud_clear_last">${t("移除尾帧", "Remove last frame")}</button></div>` : ''}
-        ${settings.maxImages > 0 ? settings.images === 'url' ? `<label class="qin-field"><span>${t(`参考图公网链接（最多 ${settings.maxImages} 张）`, t.format`Public reference image URLs (up to ${settings.maxImages})`)}</span>
-            <textarea class="qin-textarea mono" data-cloud-video-material="referenceUrlsText" rows="3" placeholder="${t("每行一条", "One URL per line")}">${escapeHtml(materials.referenceUrlsText || '')}</textarea></label>`
-            : settings.images === 'data_url' ? `<label class="qin-field"><span>${t(`参考图片（最多 ${settings.maxImages} 张）`, t.format`Reference images (up to ${settings.maxImages})`)}</span>
-                <input type="file" multiple accept="image/*" id="vid_cloud_ref_files" /></label>
-                <div class="qin-field-bar"><span class="qin-meta-dim" id="vid_cloud_ref_status">${t(`已选择 ${materials.referenceDataUrls.length} 张`, t.format`${materials.referenceDataUrls.length} images selected`)}</span>
-                <button class="qin-btn-xs" type="button" id="vid_cloud_clear_refs">${t("清空参考图", "Clear references")}</button></div>` : '' : ''}
-    </div>`;
+function renderMediaBindings(vcfg, bindings, expanded) {
+    const { images, videos } = bindings.candidates;
+    if (!images.length && !videos.length) {
+        return `<p class="qin-meta-dim">${t('导入带图片或视频加载节点的工作流，即可绑定对应素材。', 'Import a workflow with an image or video loader to bind media.')}</p>`;
+    }
+    const overrides = vcfg.mediaBindings || {};
+    const optionLabel = slot => `#${slot.nodeId} ${slot.title || slot.inputKey}`;
+    const single = (key, name) => {
+        const assigned = bindings[key];
+        const explicit = Object.hasOwn(overrides, key);
+        const autoLabel = `${t('自动', 'Auto')}${!explicit && assigned ? ` · ${optionLabel(assigned)}` : ''}`;
+        return `<label class="qin-field"><span>${name}</span><select class="qin-select" data-video-bind-single="${key}">
+            <option value="auto" ${!explicit ? 'selected' : ''}>${escapeHtml(autoLabel)}</option>
+            <option value="" ${explicit && !assigned ? 'selected' : ''}>${t('不绑定', 'Unbound')}</option>
+            ${images.map(slot => `<option value="${escapeHtml(slot.slotId)}" ${explicit && slot.slotId === assigned?.slotId ? 'selected' : ''}>${escapeHtml(optionLabel(slot))}</option>`).join('')}
+        </select></label>`;
+    };
+    const multiple = (key, name, options) => {
+        if (!options.length) return '';
+        const assigned = new Set(bindings[key].map(slot => slot.slotId));
+        const frameIds = new Set([bindings.firstFrame?.slotId, bindings.lastFrame?.slotId]);
+        return `<div class="qin-field" data-video-bind-list="${key}"><div class="qin-field-bar"><strong>${name}</strong>
+            ${Object.hasOwn(overrides, key) ? `<button type="button" class="qin-btn-xs" data-video-bind-reset="${key}">${t('恢复自动绑定', 'Restore auto binding')}</button>` : ''}
+        </div><div class="qin-video-binding-options">${options.map(slot => `<label class="qin-check-mini" title="${escapeHtml(slot.inputKey)}">
+            <input type="checkbox" value="${escapeHtml(slot.slotId)}" ${assigned.has(slot.slotId) ? 'checked' : ''} ${frameIds.has(slot.slotId) ? 'disabled' : ''} />
+            <span>${escapeHtml(optionLabel(slot))}</span></label>`).join('')}</div></div>`;
+    };
+    return `<details class="qin-video-bindings" id="vid_media_bindings" ${expanded ? 'open' : ''}>
+        <summary>${t('绑定工作流素材节点', 'Bind workflow media nodes')}</summary>
+        ${images.length ? `<div class="qin-two-col">${single('firstFrame', t('首帧加载节点', 'First frame loader'))}${single('lastFrame', t('尾帧加载节点', 'Last frame loader'))}</div>` : ''}
+        ${multiple('referenceImages', t('参考图加载节点', 'Reference image loaders'), images)}
+        ${multiple('referenceVideos', t('参考视频加载节点', 'Reference video loaders'), videos)}
+    </details>`;
 }
 
 export function renderVideoView(root, ctx) {
     const cfg = store.config;
     const vcfg = cfg.video;
-    const src = store.videoStageSource;
     const activeVid = store.activeVideoItem;
     const snap = queueEngine.getSnapshot();
     const runningVid = snap.runningTasks.find(task => task.kind === 'video');
     const videoGallery = store.gallery.filter(x => x.mediaType === 'video').slice(0, 20);
-    const imageChoices = store.gallery.filter(x => x.mediaType !== 'video').slice(0, 16);
+    const isCloudVid = cfg.videoEngine === 'cloud_api';
+    const activeCloudVid = store.getActiveCloudVideoProfile();
+    const customCloud = isCloudVid && activeCloudVid?.protocol === CUSTOM_MEDIA_PROTOCOL;
+    const mediaDraft = getVideoMediaDraft(cfg, isCloudVid ? activeCloudVid?.id || 'unconfigured' : '');
+    const bindings = isCloudVid ? null : resolveComfyVideoMediaBindings(vcfg);
+    const mediaSettings = isCloudVid ? cloudVideoReferenceSettings(activeCloudVid) || {} : {
+        firstFrame: bindings.firstFrame || !vcfg.workflowApiPrompt ? 'data_url' : 'none',
+        lastFrame: bindings.lastFrame ? 'data_url' : 'none',
+        images: bindings.referenceImages.length ? 'data_url' : 'none', maxImages: bindings.referenceImages.length,
+        videos: bindings.referenceVideos.length ? 'data_url' : 'none', maxVideos: bindings.referenceVideos.length,
+    };
+    const src = (mediaSettings.firstFrame === 'data_url' && store.videoStageSource) ||
+        (mediaSettings.lastFrame === 'data_url' && mediaDraft.lastFrame[0]) || null;
 
     const calcSize =
         vcfg.sizeMode !== 'fixed' && src?.width > 0 && src?.height > 0
@@ -80,17 +95,14 @@ export function renderVideoView(root, ctx) {
                   height: vcfg.align32 !== false ? snapToMultiple(vcfg.height || 832, 32, 832) : vcfg.height || 832,
               };
 
-    const videoTargets = vcfg.workflowApiPrompt ? detectVideoWorkflowTargets(vcfg.workflowApiPrompt) : null;
-    const effectiveUrl = store.getEffectiveVideoComfyUrl();
-    const isCloudVid = cfg.videoEngine === 'cloud_api';
-    const activeCloudVid = store.getActiveCloudVideoProfile();
-    const customCloud = isCloudVid && activeCloudVid?.protocol === CUSTOM_MEDIA_PROTOCOL;
-    const cloudMaterialsSettings = customCloud ? cloudReferenceSettings(activeCloudVid) : null;
-    const cloudMaterials = customCloud ? getCloudVideoMaterials(cfg, activeCloudVid.id) : null;
     const customSizing = customCloud ? activeCloudVid?.protocolConfig?.sizing : null;
-    const resolutionChoices = customSizing?.resolutions || ['480p', '720p', '768P', '1080p', '1080P'];
-    const ratioChoices = [['auto', t("自动（按首帧）", "Auto (first frame)")], ...(customSizing?.ratios || ['16:9', '9:16', '1:1', '4:3', '3:4', '3:2', '2:3', '21:9']).map(ratio => [ratio, ratio])];
-    const showLocalFrame = !customCloud || cloudMaterialsSettings.firstFrame === 'data_url';
+    const resolutionChoices = customSizing?.resolutions || mediaSettings.resolutions || ['480p', '720p', '768P', '1080p', '1080P'];
+    const preferredResolution = String(activeCloudVid?.resolution || customSizing?.defaultResolution || '720p');
+    const cloudResolution = resolutionChoices.find(value => value.toLowerCase() === preferredResolution.toLowerCase()) || resolutionChoices[0];
+    const minCloudDuration = mediaSettings.minDuration || (customCloud ? 0.1 : 2);
+    const maxCloudDuration = mediaSettings.maxDuration || (customCloud ? Infinity : 30);
+    const cloudDuration = Math.min(maxCloudDuration, Math.max(minCloudDuration, Number(activeCloudVid?.duration) || 5));
+    const ratioChoices = [['auto', t("自动（按首帧）", "Auto (first frame)")], ...(customSizing?.ratios || mediaSettings.ratios || ['16:9', '9:16', '1:1', '4:3', '3:4', '3:2', '2:3', '21:9']).map(ratio => [ratio, ratio])];
 
     root.innerHTML = `
         <div class="qin-studio-grid">
@@ -126,13 +138,13 @@ export function renderVideoView(root, ctx) {
                             <div class="qin-three-col" style="margin-top:8px;gap:6px;">
                                 <label class="qin-field">
                                     <span>${t("时长 (秒)", "Duration (seconds)")}</span>
-                                    <input type="number" class="qin-input mono" id="vid_cloud_dur" value="${escapeHtml(activeCloudVid?.duration ?? 5)}" ${customCloud ? 'min="0.1" step="any"' : 'min="2" max="30"'} style="height:30px;" />
+                                    <input type="number" class="qin-input mono" id="vid_cloud_dur" value="${cloudDuration}" min="${minCloudDuration}" ${Number.isFinite(maxCloudDuration) ? `max="${maxCloudDuration}"` : ''} ${customCloud ? 'step="any"' : ''} style="height:30px;" />
                                 </label>
                                 ${!customCloud || customSizing?.resolutions?.length ? `<label class="qin-field">
                                     <span>${t("清晰度", "Quality")}</span>
                                     <select class="qin-select" id="vid_cloud_res" style="height:30px;">
                                         ${resolutionChoices
-                                            .map(r => `<option value="${escapeHtml(r)}" ${String(activeCloudVid?.resolution || customSizing?.defaultResolution || '720p') === r ? 'selected' : ''}>${escapeHtml(r)}</option>`)
+                                            .map(r => `<option value="${escapeHtml(r)}" ${cloudResolution === r ? 'selected' : ''}>${escapeHtml(r)}</option>`)
                                             .join('')}
                                     </select>
                                 </label>` : ''}
@@ -152,48 +164,11 @@ export function renderVideoView(root, ctx) {
                         : ''
                 }
 
-                ${customCloud ? renderCloudVideoMaterials(cloudMaterialsSettings, cloudMaterials) : ''}
-                ${showLocalFrame ? `<div class="qin-box" style="margin-top:0;">
-                    <div class="qin-field-bar">
-                        <span>1. ${isCloudVid ? t("视频首帧（可选：留空即纯文生视频 T2V）", "First frame (optional: leave blank for text-to-video)") : t("选择视频首帧（拖拽本地图片或从图库点选）", "Choose first frame (drop a local image or select from gallery)")}</span>
-                        <div class="qin-btn-group">
-                            ${src?.url && isCloudVid ? `<button type="button" class="qin-btn-xs is-danger" id="vid_clear_frame">${t("清空首帧", "Clear first frame")}</button>` : ''}
-                            <button type="button" class="qin-btn-xs" id="vid_pick_local">${icon('upload', 12)} ${t("选择本地图", "Choose local image")}</button>
-                        </div>
-                        <input type="file" id="vid_local_file" accept="image/*" hidden />
-                    </div>
-                    <div class="qin-i2v-frame-box" id="vid_frame_drop">
-                        ${
-                            src?.url
-                                ? `<img src="${escapeHtml(src.url)}" class="qin-i2v-frame-thumb" alt="first frame" />
-                                   <div class="qin-i2v-frame-info">
-                                        <div class="qin-i2v-frame-name">${escapeHtml(src.label || t("已选首帧", "First frame selected"))}</div>
-                                        <div class="qin-meta-dim mono">${t("原图：", "Source: ")}${src.width || '?'} × ${src.height || '?'}</div>
-                                        ${isCloudVid ? '' : `<div class="qin-badge is-accent" style="margin-top:6px;">${t("输出：", "Output: ")}${calcSize.width} × ${calcSize.height} ${vcfg.resizeInputFrame !== false ? t("(同步缩放)", "(rescaled)") : t("(原尺寸)", "(original size)")}</div>`}
-                                   </div>`
-                                : `<div class="qin-i2v-frame-empty">${t("拖拽图片到此处作为首帧，或从下方资产库快捷点选", "Drop an image here as the first frame, or select one from the gallery below")}</div>`
-                        }
-                    </div>
-                    ${
-                        imageChoices.length > 0
-                            ? `<div class="qin-mini-strip" id="vid_img_picker">
-                                ${imageChoices
-                                    .map(
-                                        it => `
-                                    <button type="button" class="qin-film-item is-sm ${src?.itemId === it.id ? 'is-active' : ''}" data-pick-img="${escapeHtml(it.id)}" title="${escapeHtml(it.prompt.slice(0, 60))}">
-                                        <img src="${escapeHtml(it.url)}" loading="lazy" alt="pick" />
-                                    </button>
-                                `,
-                                    )
-                                    .join('')}
-                            </div>`
-                            : ''
-                    }
-                </div>` : ''}
+                ${renderVideoMediaPanel({ draft: mediaDraft, settings: mediaSettings, isCloud: isCloudVid })}
 
                 <div class="qin-field" style="margin-top:12px;">
                     <div class="qin-field-bar" style="flex-wrap:wrap;">
-                        <label for="vid_prompt">${t("2. 视频动作与运镜提示词", "2. Motion and camera prompt")}</label>
+                        <label for="vid_prompt">${t("视频动作与运镜提示词", "Motion and camera prompt")}</label>
                         <button type="button" class="qin-btn-xs" id="vid_go_prompt_cfg">${t("视频提示词设置", "Video prompt settings")} ${icon('arrowRight', 12)}</button>
                     </div>
                     <textarea id="vid_prompt" class="qin-textarea" rows="3" placeholder="slow dolly in, hair swaying gently in the evening breeze, smooth cinematic motion...">${escapeHtml(cfg.studioDraft?.videoPrompt || '')}</textarea>
@@ -204,7 +179,7 @@ export function renderVideoView(root, ctx) {
                         ? `
                 <div class="qin-box">
                     <div class="qin-field-bar">
-                        <span>${t("3. 分辨率与帧率", "3. Resolution and frame rate")}</span>
+                        <span>${t("分辨率与帧率", "Resolution and frame rate")}</span>
                         <div class="qin-seg-ctrl is-sm" id="vid_size_mode_seg">
                             <button type="button" class="${vcfg.sizeMode !== 'fixed' ? 'is-active' : ''}" data-vmode="scale">${t("按原图倍率", "Scale to source")}</button>
                             <button type="button" class="${vcfg.sizeMode === 'fixed' ? 'is-active' : ''}" data-vmode="fixed">${t("固定预设", "Fixed preset")}</button>
@@ -260,9 +235,9 @@ export function renderVideoView(root, ctx) {
                     </div>
                 </div>
 
-                <div class="qin-box">
+                <div class="qin-box" id="vid_comfy_workflow_box">
                     <div class="qin-field-bar">
-                        <span>${t("4. 视频工作流与独立端口", "4. Video workflow and endpoint")}</span>
+                        <span>${t("视频工作流与独立端口", "Video workflow and endpoint")}</span>
                         <span class="qin-meta-dim">${escapeHtml(vcfg.workflowSourceLabel || t("未载入", "Not loaded"))}</span>
                     </div>
                     <input type="text" class="qin-input mono" id="vid_comfy_url" style="margin-top:8px;" value="${escapeHtml(vcfg.comfyUrl || '')}" placeholder="${t(`独立视频端地址（留空自动沿用 ${escapeHtml(cfg.comfyUrl)}）`, t.format`Video endpoint (blank uses ${escapeHtml(cfg.comfyUrl)})`)}" />
@@ -279,21 +254,7 @@ export function renderVideoView(root, ctx) {
                             </div>`
                             : ''
                     }
-                    ${
-                        videoTargets?.imageInputNodes?.length > 1
-                            ? `<label class="qin-field" style="margin-top:8px;">
-                                <span>${t("首帧注入 LoadImage 节点", "First frame LoadImage node")}</span>
-                                <select class="qin-select" id="vid_input_node">
-                                    ${videoTargets.imageInputNodes
-                                        .map(
-                                            n =>
-                                                `<option value="${escapeHtml(n.nodeId)}" ${String(vcfg.inputImageNodeId) === String(n.nodeId) ? 'selected' : ''}>#${escapeHtml(n.nodeId)} ${escapeHtml(n.title)}</option>`,
-                                        )
-                                        .join('')}
-                                </select>
-                            </label>`
-                            : ''
-                    }
+                    ${renderMediaBindings(vcfg, bindings, mediaDraft.bindingsOpen)}
                 </div>
                 `
                         : ''
@@ -303,7 +264,7 @@ export function renderVideoView(root, ctx) {
                     <button type="button" class="qin-btn qin-btn-primary qin-btn-lg" id="vid_generate_btn" style="flex:1;">
                         ${icon('play', 14)} ${
                             isCloudVid
-                                ? t(`云端生成视频 (${escapeHtml(activeCloudVid?.model || t("未填模型", "No model set"))}${customCloud ? '' : src?.url ? t(" · 图生视频", " · Image-to-video") : t(" · 文生视频", " · Text-to-video")})`, t.format`Generate cloud video (${escapeHtml(activeCloudVid?.model || t("未填模型", "No model set"))}${customCloud ? '' : src?.url ? t(" · 图生视频", " · Image-to-video") : t(" · 文生视频", " · Text-to-video")})`)
+                                ? t(`云端生成视频 (${escapeHtml(activeCloudVid?.model || t("未填模型", "No model set"))})`, t.format`Generate cloud video (${escapeHtml(activeCloudVid?.model || t("未填模型", "No model set"))})`)
                                 : t(`生成视频 (${calcSize.width} × ${calcSize.height})`, t.format`Generate video (${calcSize.width} × ${calcSize.height})`)
                         }
                     </button>
@@ -358,7 +319,7 @@ export function renderVideoView(root, ctx) {
                             : `<div class="qin-stage-empty">
                                 <div class="qin-stage-empty-orb">${icon('film', 20)}</div>
                                 <h3>${t("还没有视频", "No videos yet")}</h3>
-                                <p>${t("选一张首帧，配好 ComfyUI 视频工作流（Wan2.2 / LTX / Hunyuan）后生成。", "Choose a first frame and configure a ComfyUI video workflow (Wan2.2 / LTX / Hunyuan), then generate.")}</p>
+                                <p>${t("任务完成后，视频会出现在这里。", "The video appears here when generation completes.")}</p>
                             </div>`
                     }
                 </div>
@@ -421,90 +382,41 @@ export function renderVideoView(root, ctx) {
         });
     }
 
-    const handleLocalFrame = async file => {
-        if (!file) return;
-        try {
-            const dataUrl = await readFileAsDataUrl(file);
-            const info = await inspectAndResizeImage(file, { shouldResize: false });
-            store.videoStageSource = {
-                url: dataUrl,
-                blob: file,
-                width: info.naturalWidth,
-                height: info.naturalHeight,
-                itemId: '',
-                label: file.name,
-            };
-            store.emit('video_source');
-            showToast(t(`已载入首帧：${file.name} (${info.naturalWidth}×${info.naturalHeight})`, t.format`Loaded first frame: ${file.name} (${info.naturalWidth}×${info.naturalHeight})`), 'success');
-        } catch (err) {
-            showToast(err?.message || t("首帧图片读取失败", "Failed to read first frame"), 'error');
-        }
+    bindVideoMediaPanel(root.querySelector('.qin-video-inputs'), {
+        draft: mediaDraft, settings: mediaSettings, isCloud: isCloudVid, config: cfg, workspaceId: store.auth.user?.userId,
+    });
+
+    const mediaBindings = root.querySelector('#vid_media_bindings');
+    mediaBindings?.addEventListener('toggle', () => {
+        if (mediaBindings.isConnected) mediaDraft.bindingsOpen = mediaBindings.open;
+    });
+    root.querySelector('#vid_jump_to_bindings')?.addEventListener('click', () => {
+        if (mediaBindings) mediaBindings.open = true;
+        const target = mediaBindings?.querySelector('summary') || root.querySelector('#vid_import_json_btn');
+        target?.focus({ preventScroll: true });
+        target?.scrollIntoView({ block: 'nearest' });
+    });
+    const setMediaBindings = (key, value) => {
+        mediaDraft.bindingsOpen = true;
+        store.updateConfig(config => {
+            const next = { ...config.video.mediaBindings };
+            if (value === undefined) delete next[key];
+            else next[key] = value;
+            config.video.mediaBindings = next;
+        }, { immediate: true });
     };
-
-    const localInput = root.querySelector('#vid_local_file');
-    root.querySelector('#vid_pick_local')?.addEventListener('click', () => localInput?.click());
-    localInput?.addEventListener('change', () => handleLocalFrame(localInput.files?.[0]));
-
-    const frameDrop = root.querySelector('#vid_frame_drop');
-    frameDrop?.addEventListener('dragover', e => { e.preventDefault(); frameDrop.classList.add('is-dragover'); });
-    frameDrop?.addEventListener('dragleave', () => frameDrop.classList.remove('is-dragover'));
-    frameDrop?.addEventListener('drop', e => {
-        e.preventDefault();
-        frameDrop.classList.remove('is-dragover');
-        handleLocalFrame(e.dataTransfer?.files?.[0]);
-    });
-
-    root.querySelectorAll('[data-cloud-video-material]').forEach(field => field.addEventListener('input', () => {
-        cloudMaterials[field.dataset.cloudVideoMaterial] = field.value;
-    }));
-    const lastFrameInput = root.querySelector('#vid_cloud_last_frame');
-    const lastFrameLabel = root.querySelector('#vid_cloud_last_label');
-    lastFrameInput?.addEventListener('change', () => {
-        cloudMaterials.lastFrameBlob = lastFrameInput.files?.[0] || null;
-        lastFrameLabel.textContent = cloudMaterials.lastFrameBlob?.name || t("尚未选择", "None selected");
-    });
-    root.querySelector('#vid_cloud_clear_last')?.addEventListener('click', () => {
-        cloudMaterials.lastFrameBlob = null;
-        lastFrameInput.value = '';
-        lastFrameLabel.textContent = t("尚未选择", "None selected");
-    });
-    const referencesInput = root.querySelector('#vid_cloud_ref_files');
-    const referencesStatus = root.querySelector('#vid_cloud_ref_status');
-    const resetReferences = () => {
-        cloudMaterials.referenceDataUrls = [];
-        referencesInput.value = '';
-        referencesStatus.textContent = t("已选择 0 张", "0 images selected");
-    };
-    referencesInput?.addEventListener('change', async () => {
-        const files = [...(referencesInput.files || [])];
-        if (files.length > cloudMaterialsSettings.maxImages) {
-            showToast(t(`当前档案最多接受 ${cloudMaterialsSettings.maxImages} 张参考图。`, t.format`The current profile accepts up to ${cloudMaterialsSettings.maxImages} reference images.`), 'warn');
-            return;
-        }
-        const upload = Promise.all(files.map(readFileAsDataUrl));
-        cloudMaterials.loadingReferences = upload;
-        try {
-            const urls = await upload;
-            if (cloudMaterials.loadingReferences !== upload) return;
-            cloudMaterials.referenceDataUrls = urls;
-            referencesStatus.textContent = t(`已选择 ${urls.length} 张`, t.format`${urls.length} images selected`);
-        } catch (err) {
-            if (cloudMaterials.loadingReferences === upload) showToast(err.message, 'error');
-        } finally {
-            if (cloudMaterials.loadingReferences === upload) delete cloudMaterials.loadingReferences;
-        }
-    });
-    root.querySelector('#vid_cloud_clear_refs')?.addEventListener('click', () => {
-        delete cloudMaterials.loadingReferences;
-        resetReferences();
-    });
-
-    root.querySelector('#vid_img_picker')?.addEventListener('click', async e => {
-        const btn = e.target.closest('[data-pick-img]');
-        if (!btn) return;
-        const item = store.gallery.find(x => x.id === btn.dataset.pickImg);
-        if (item) await ctx.sendItemToVideo(item, { staySilent: true });
-    });
+    for (const select of root.querySelectorAll('[data-video-bind-single]')) {
+        select.addEventListener('change', () => setMediaBindings(select.dataset.videoBindSingle, select.value === 'auto' ? undefined : select.value));
+    }
+    for (const list of root.querySelectorAll('[data-video-bind-list]')) {
+        list.addEventListener('change', () => {
+            const slots = [...list.querySelectorAll('input:checked:not(:disabled)')].map(input => input.value);
+            setMediaBindings(list.dataset.videoBindList, slots);
+        });
+    }
+    for (const button of root.querySelectorAll('[data-video-bind-reset]')) {
+        button.addEventListener('click', () => setMediaBindings(button.dataset.videoBindReset, undefined));
+    }
 
     root.querySelector('#vid_prompt')?.addEventListener('input', e => {
         store.config.studioDraft.videoPrompt = e.target.value;
@@ -541,7 +453,6 @@ export function renderVideoView(root, ctx) {
         store.updateConfig(c => (c.video.comfyUrl = e.target.value.trim()), { immediate: true });
         syncClientUrls();
     });
-    root.querySelector('#vid_input_node')?.addEventListener('change', e => store.updateConfig(c => (c.video.inputImageNodeId = e.target.value)));
     root.querySelector('#vid_pos_prefix')?.addEventListener('change', e => store.updateConfig(c => (c.video.positivePrefix = e.target.value)));
     root.querySelector('#vid_pos_suffix')?.addEventListener('change', e => store.updateConfig(c => (c.video.positiveSuffix = e.target.value)));
 
@@ -594,17 +505,13 @@ export function renderVideoView(root, ctx) {
     });
     root.querySelector('#vid_go_cloud_cfg')?.addEventListener('click', () => ctx.navigateEnginesTab('cloud'));
     root.querySelector('#vid_go_prompt_cfg')?.addEventListener('click', () => ctx.navigatePromptsTab('video'));
-    root.querySelector('#vid_clear_frame')?.addEventListener('click', () => {
-        store.videoStageSource = null;
-        store.emit('video_source');
-    });
     root.querySelector('#vid_cloud_profile_sel')?.addEventListener('change', e => {
         store.updateConfig(c => (c.cloud.activeVideoProfileId = e.target.value), { immediate: true });
     });
     root.querySelector('#vid_cloud_dur')?.addEventListener('change', e => {
         store.updateConfig(c => {
             const p = c.cloud.videoProfiles.find(x => x.id === activeCloudVid?.id);
-            if (p) p.duration = customCloud ? Math.max(0.1, Number(e.target.value) || 5) : Math.max(2, Math.min(30, Number(e.target.value) || 5));
+            if (p) p.duration = Math.min(maxCloudDuration, Math.max(minCloudDuration, Number(e.target.value) || cloudDuration));
         }, { immediate: true });
     });
     root.querySelector('#vid_cloud_res')?.addEventListener('change', e => {
@@ -630,42 +537,24 @@ export function renderVideoView(root, ctx) {
 
     root.querySelector('#vid_generate_btn')?.addEventListener('click', () => {
         const promptVal = root.querySelector('#vid_prompt')?.value || '';
-        const isCloudMode = store.config.videoEngine === 'cloud_api';
-        const frame = showLocalFrame ? store.videoStageSource : null;
-        if (!isCloudMode && !frame) return showToast(t("请先选择或拖入首帧图片", "Choose or drop a first frame image first"), 'warn');
-        if (cloudMaterials?.loadingReferences) return showToast(t("参考图仍在读取，请稍候。", "Reference images are still loading. Please wait."), 'warn');
-        let cloudInputs = {};
-        if (cloudMaterials) {
-            try {
-                cloudInputs = {
-                    firstFrameUrl: cloudMaterialsSettings.firstFrame === 'url' ? parseCloudMediaUrls(cloudMaterials.firstFrameUrl, 1)[0] : undefined,
-                    lastFrameUrl: cloudMaterialsSettings.lastFrame === 'url' ? parseCloudMediaUrls(cloudMaterials.lastFrameUrl, 1)[0] : undefined,
-                    lastFrameBlob: cloudMaterialsSettings.lastFrame === 'data_url' ? cloudMaterials.lastFrameBlob : undefined,
-                    cloudRefUrls: cloudMaterialsSettings.images === 'url' ? parseCloudMediaUrls(cloudMaterials.referenceUrlsText, cloudMaterialsSettings.maxImages) : undefined,
-                    cloudRefDataUrls: cloudMaterialsSettings.images === 'data_url' ? cloudMaterials.referenceDataUrls : undefined,
-                    width: activeCloudVid.width,
-                    height: activeCloudVid.height,
-                };
-                if (Boolean(cloudInputs.width) !== Boolean(cloudInputs.height)) throw new Error(t("像素宽度和高度需一起填写。", "Enter both width and height."));
-            } catch (err) {
-                return showToast(err.message, 'warn');
+        if (store.config !== cfg) return;
+        try {
+            const { hasMedia, input } = videoMediaTaskInputs(mediaDraft, mediaSettings, isCloudVid);
+            if (!isCloudVid && !vcfg.workflowApiPrompt) throw new Error(t('请先载入视频工作流。', 'Load a video workflow first.'));
+            if (isCloudVid && !activeCloudVid) throw new Error(t('请先配置云端视频档案。', 'Configure a cloud video profile first.'));
+            if (isCloudVid && !hasMedia && !promptVal.trim()) throw new Error(t('请输入视频提示词或添加素材。', 'Enter a video prompt or add media.'));
+            if (customCloud && Boolean(activeCloudVid.width) !== Boolean(activeCloudVid.height)) {
+                throw new Error(t('像素宽度和高度需一起填写。', 'Enter both width and height.'));
             }
+            queueEngine.enqueueVideo({
+                prompt: promptVal, ...input, sourceTag: 'video',
+                ...(isCloudVid ? { cloudVideoProfileId: activeCloudVid.id, duration: cloudDuration, resolution: cloudResolution } : {}),
+                ...(customCloud ? { width: activeCloudVid.width, height: activeCloudVid.height } : {}),
+            });
+            showToast(isCloudVid ? t('云端视频任务已加入队列', 'Cloud video task queued') : t('视频任务已加入队列', 'Video task queued'), 'info');
+        } catch (error) {
+            showToast(error.message, 'warn');
         }
-        if (isCloudMode && !frame && !promptVal.trim() && !cloudInputs.firstFrameUrl && !cloudInputs.lastFrameUrl &&
-            !cloudInputs.lastFrameBlob && !cloudInputs.cloudRefUrls?.length && !cloudInputs.cloudRefDataUrls?.length) {
-            return showToast(t("请输入视频提示词或添加素材。", "Enter a video prompt or add media."), 'warn');
-        }
-        queueEngine.enqueueVideo({
-            prompt: promptVal,
-            sourceImageUrl: frame?.url || '',
-            sourceImageBlob: frame?.blob || null,
-            sourceItemId: frame?.itemId || '',
-            sourceWidth: frame?.width || 0,
-            sourceHeight: frame?.height || 0,
-            ...cloudInputs,
-            sourceTag: 'video',
-        });
-        showToast(isCloudMode ? t("云端视频任务已加入队列，请留意实时轮询进度", "Cloud video task queued. Check live polling progress.") : t("图生视频任务已加入串行队列", "Image-to-video task queued"), 'info');
     });
 
     root.querySelector('#vid_stop_active')?.addEventListener('click', () => {
