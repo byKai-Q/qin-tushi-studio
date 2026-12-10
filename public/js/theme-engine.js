@@ -467,19 +467,409 @@ export function pairedThemeFor(profile) {
 }
 
 const SCENE_LAYER_ID = 'qin_scene';
+const SCENE_LONG_EDGE = 320;
+const SCENE_FRAME_MS = 84; // ~12fps：34~53s 缓慢呼吸光斑每帧位移仅 1~2px，肉眼顺滑且彻底告别 240Hz 全屏空转
 
-/** 氛围背景层：四团大光斑 + 胶片颗粒，只用 transform 动画，交给合成线程 */
-function ensureSceneLayer(kind) {
+const SCENE_PALETTES = {
+    aurora: {
+        baseStops: [[0, '#0a0c15'], [0.62, '#07080c'], [1, '#050507']],
+        baseRadials: [
+            { cx: 0.12, cy: -0.08, rx: 1.2, ry: 0.8, rgb: [22, 33, 77], a: 1, stop: 0.58 },
+            { cx: 1.0, cy: 0.0, rx: 0.9, ry: 0.7, rgb: [36, 18, 60], a: 1, stop: 0.55 },
+        ],
+        blobs: [
+            { rgb: [25, 195, 176], a: 0.6 },
+            { rgb: [122, 92, 255], a: 0.56 },
+            { rgb: [217, 70, 143], a: 0.3 },
+            { rgb: [242, 165, 69], a: 0.28 },
+        ],
+        ribbon1: { rgb: [64, 232, 190], a: 0.34 },
+        ribbon2: { rgb: [140, 110, 255], a: 0.28 },
+        ribbonCurtain: true,
+        ribbonTop: 0.02,
+        ribbonHeight: 0.5,
+        ribbonRotate: (-9 * Math.PI) / 180,
+        ribbonDur: 27,
+        vignette: { rgb: [0, 0, 0], a: 0.62 },
+    },
+    mist: {
+        baseStops: [[0, '#f8f5f0'], [0.55, '#f2eee8'], [1, '#ebe6de']],
+        baseRadials: [
+            { cx: 0.88, cy: -0.06, rx: 0.9, ry: 0.7, rgb: [255, 244, 230], a: 1, stop: 0.6 },
+        ],
+        blobs: [
+            { rgb: [255, 190, 150], a: 0.9 },
+            { rgb: [210, 196, 255], a: 0.82 },
+            { rgb: [178, 216, 255], a: 0.85 },
+            { rgb: [190, 234, 210], a: 0.8 },
+        ],
+        ribbon1: { rgb: [255, 255, 255], a: 0.85 },
+        ribbon2: { rgb: [255, 224, 196], a: 0.55 },
+        ribbonCurtain: false,
+        ribbonTop: 0.44,
+        ribbonHeight: 0.46,
+        ribbonRotate: (5 * Math.PI) / 180,
+        ribbonDur: 38,
+        vignette: { rgb: [110, 90, 70], a: 0.12 },
+    },
+};
+
+const sceneEngine = {
+    layer: null,
+    canvas: null,
+    ctx: null,
+    kind: '',
+    motion: true,
+    intensity: 1,
+    cw: 0,
+    ch: 0,
+    timer: 0,
+    startTime: 0,
+    cacheKey: '',
+    baseCanvas: null,
+    blobSprites: [],
+    ribbonSprite: null,
+    vignetteCanvas: null,
+    bodyObserver: null,
+    dialogObservers: new Map(),
+    resizeTimer: 0,
+};
+
+function makeOffscreen(w, h) {
+    const cv = document.createElement('canvas');
+    cv.width = Math.max(1, Math.round(w));
+    cv.height = Math.max(1, Math.round(h));
+    return cv;
+}
+
+function rgbaStr(rgb, a) {
+    return `rgba(${rgb[0]},${rgb[1]},${rgb[2]},${a})`;
+}
+
+function drawEllipticalRadial(ctx, cx, cy, rx, ry, rgb, a, stop = 0.74) {
+    if (rx <= 0 || ry <= 0) return;
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.scale(rx, ry);
+    const g = ctx.createRadialGradient(0, 0, 0, 0, 0, 1);
+    g.addColorStop(0, rgbaStr(rgb, a));
+    g.addColorStop(stop, rgbaStr(rgb, 0));
+    g.addColorStop(1, rgbaStr(rgb, 0));
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(0, 0, 1, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+}
+
+/** 预烘焙当前主题与画布尺寸的静态基底、4 团光斑贴图、光带贴图与暗角贴图；运行帧仅做轻量 drawImage 合成 */
+function rebuildSceneCache(kind, cw, ch) {
+    const key = `${kind}:${cw}x${ch}`;
+    if (sceneEngine.cacheKey === key && sceneEngine.baseCanvas) return;
+    const pal = SCENE_PALETTES[kind] || SCENE_PALETTES.aurora;
+
+    // 1. 静态基底（线性渐变 + 环境色晕）
+    const baseCanvas = makeOffscreen(cw, ch);
+    const bctx = baseCanvas.getContext('2d', { alpha: false });
+    const lin = bctx.createLinearGradient(0, 0, 0, ch);
+    for (const [stop, color] of pal.baseStops) lin.addColorStop(stop, color);
+    bctx.fillStyle = lin;
+    bctx.fillRect(0, 0, cw, ch);
+    for (const r of pal.baseRadials) {
+        drawEllipticalRadial(bctx, r.cx * cw, r.cy * ch, r.rx * cw, r.ry * ch, r.rgb, r.a, r.stop);
+    }
+
+    // 2. 4 团柔光球预烘焙精灵（128×128，同色 Alpha→0 避免浅色主题灰边）
+    const blobSprites = pal.blobs.map(({ rgb, a }) => {
+        const sp = makeOffscreen(128, 128);
+        const sctx = sp.getContext('2d');
+        const g = sctx.createRadialGradient(64, 64, 0, 64, 64, 64);
+        g.addColorStop(0, rgbaStr(rgb, a));
+        g.addColorStop(0.74, rgbaStr(rgb, 0));
+        g.addColorStop(1, rgbaStr(rgb, 0));
+        sctx.fillStyle = g;
+        sctx.fillRect(0, 0, 128, 128);
+        return sp;
+    });
+
+    // 3. 极光光带 / 晨雾光带预烘焙精灵
+    const rw = 384;
+    const rh = 128;
+    const ribbonSprite = makeOffscreen(rw, rh);
+    const rctx = ribbonSprite.getContext('2d');
+    drawEllipticalRadial(rctx, rw * 0.36, rh * 0.52, rw * 0.48, rh * 0.24, pal.ribbon1.rgb, pal.ribbon1.a, 0.7);
+    drawEllipticalRadial(rctx, rw * 0.66, rh * 0.4, rw * 0.4, rh * 0.2, pal.ribbon2.rgb, pal.ribbon2.a, 0.7);
+    if (pal.ribbonCurtain) {
+        // 极光竖向光幕条纹遮罩（离线烘焙一次，运行期零 mask RenderPass）
+        const mask = makeOffscreen(rw, rh);
+        const mctx = mask.getContext('2d');
+        mctx.save();
+        mctx.translate(rw * 0.5, rh * 0.5);
+        mctx.rotate((6 * Math.PI) / 180);
+        const stripe = Math.max(6, rw / 38);
+        for (let x = -rw; x < rw; x += stripe) {
+            const g = mctx.createLinearGradient(x, 0, x + stripe, 0);
+            g.addColorStop(0, 'rgba(0,0,0,1)');
+            g.addColorStop(0.39, 'rgba(0,0,0,1)');
+            g.addColorStop(0.65, 'rgba(0,0,0,0.55)');
+            g.addColorStop(1, 'rgba(0,0,0,1)');
+            mctx.fillStyle = g;
+            mctx.fillRect(x, -rh, stripe + 0.5, rh * 2);
+        }
+        mctx.restore();
+        rctx.globalCompositeOperation = 'destination-in';
+        rctx.drawImage(mask, 0, 0);
+        rctx.globalCompositeOperation = 'source-over';
+    }
+
+    // 4. 边缘暗角
+    const vignetteCanvas = makeOffscreen(cw, ch);
+    const vctx = vignetteCanvas.getContext('2d');
+    vctx.save();
+    vctx.translate(cw * 0.5, ch * 0.32);
+    vctx.scale(cw * 1.3, ch * 1.0);
+    const vg = vctx.createRadialGradient(0, 0, 0, 0, 0, 1);
+    vg.addColorStop(0, rgbaStr(pal.vignette.rgb, 0));
+    vg.addColorStop(0.52, rgbaStr(pal.vignette.rgb, 0));
+    vg.addColorStop(1, rgbaStr(pal.vignette.rgb, pal.vignette.a));
+    vctx.fillStyle = vg;
+    vctx.fillRect(-2, -2, 4, 4);
+    vctx.restore();
+
+    sceneEngine.cacheKey = key;
+    sceneEngine.baseCanvas = baseCanvas;
+    sceneEngine.blobSprites = blobSprites;
+    sceneEngine.ribbonSprite = ribbonSprite;
+    sceneEngine.vignetteCanvas = vignetteCanvas;
+}
+
+function syncSceneCanvasSize() {
+    if (!sceneEngine.canvas || typeof window === 'undefined') return false;
+    const vw = Math.max(1, window.innerWidth || 1440);
+    const vh = Math.max(1, window.innerHeight || 900);
+    const ratio = SCENE_LONG_EDGE / Math.max(vw, vh);
+    const cw = Math.max(120, Math.round(vw * ratio));
+    const ch = Math.max(120, Math.round(vh * ratio));
+    if (cw !== sceneEngine.cw || ch !== sceneEngine.ch) {
+        sceneEngine.cw = cw;
+        sceneEngine.ch = ch;
+        sceneEngine.canvas.width = cw;
+        sceneEngine.canvas.height = ch;
+        return true;
+    }
+    return false;
+}
+
+function breathePingPong(sec, dur, delay = 0) {
+    return 0.5 - 0.5 * Math.cos(((sec - delay) / dur) * Math.PI);
+}
+
+function renderSceneFrame(nowMs) {
+    if (!sceneEngine.ctx || !sceneEngine.kind) return;
+    syncSceneCanvasSize();
+    const { ctx, cw, ch, kind, intensity } = sceneEngine;
+    if (!cw || !ch) return;
+    rebuildSceneCache(kind, cw, ch);
+
+    const pal = SCENE_PALETTES[kind] || SCENE_PALETTES.aurora;
+    const sec = Math.max(0, (nowMs - sceneEngine.startTime) * 0.001);
+    const vmax = Math.max(cw, ch) / 100;
+
+    // 1. 基底
+    ctx.globalAlpha = 1;
+    ctx.drawImage(sceneEngine.baseCanvas, 0, 0);
+
+    // 2. 4 团缓慢漂移的光斑（几何路径与原 CSS 保持一致）
+    const blobAlpha = Math.max(0, Math.min(1, 0.72 * intensity));
+    if (blobAlpha > 0.001) {
+        ctx.globalAlpha = blobAlpha;
+        const defs = [
+            { sp: sceneEngine.blobSprites[0], bx: 14 * vmax, by: 8 * vmax, d: 64 * vmax, dx: 22 * vmax, dy: 14 * vmax, s0: 1, s1: 1.18, dur: 34, delay: 0 },
+            { sp: sceneEngine.blobSprites[1], bx: cw - 11 * vmax, by: 7 * vmax, d: 70 * vmax, dx: -18 * vmax, dy: 20 * vmax, s0: 1.05, s1: 0.86, dur: 41, delay: -9 },
+            { sp: sceneEngine.blobSprites[2], bx: cw - 24 * vmax, by: ch, d: 64 * vmax, dx: -24 * vmax, dy: -16 * vmax, s0: 0.95, s1: 1.16, dur: 47, delay: -21 },
+            { sp: sceneEngine.blobSprites[3], bx: 10 * vmax, by: ch + 2 * vmax, d: 56 * vmax, dx: 20 * vmax, dy: -18 * vmax, s0: 1, s1: 0.9, dur: 53, delay: -33 },
+        ];
+        for (const b of defs) {
+            const p = breathePingPong(sec, b.dur, b.delay);
+            const cx = b.bx + b.dx * p;
+            const cy = b.by + b.dy * p;
+            const size = b.d * (b.s0 + (b.s1 - b.s0) * p);
+            ctx.drawImage(b.sp, cx - size * 0.5, cy - size * 0.5, size, size);
+        }
+    }
+
+    // 3. 极光光幕 / 晨雾光带
+    const ribbonAlpha = Math.max(0, Math.min(1, 0.85 * intensity));
+    if (ribbonAlpha > 0.001 && sceneEngine.ribbonSprite) {
+        const p = breathePingPong(sec, pal.ribbonDur, 0);
+        // 与 qinRibbon 0% -> 50% -> 100% 关键帧分段插值一致
+        let tx, ty, sx, sy;
+        if (p <= 0.5) {
+            const u = p * 2;
+            tx = -0.05 + 0.07 * u;
+            ty = 0.04 * u;
+            sx = 1 + 0.08 * u;
+            sy = 0.82 + 0.3 * u;
+        } else {
+            const u = (p - 0.5) * 2;
+            tx = 0.02 + 0.04 * u;
+            ty = 0.04 - 0.06 * u;
+            sx = 1.08 - 0.13 * u;
+            sy = 1.12 - 0.22 * u;
+        }
+        const rw = cw * 1.5;
+        const rh = ch * pal.ribbonHeight;
+        const rcx = cw * 0.5 + tx * rw;
+        const rcy = ch * (pal.ribbonTop + pal.ribbonHeight * 0.5) + ty * rh;
+        ctx.save();
+        ctx.globalAlpha = ribbonAlpha;
+        ctx.translate(rcx, rcy);
+        ctx.rotate(pal.ribbonRotate);
+        ctx.scale(sx, sy);
+        ctx.drawImage(sceneEngine.ribbonSprite, -rw * 0.5, -rh * 0.5, rw, rh);
+        ctx.restore();
+    }
+
+    // 4. 边缘暗角
+    ctx.globalAlpha = 1;
+    ctx.drawImage(sceneEngine.vignetteCanvas, 0, 0);
+}
+
+function isCoveredByOverlay() {
+    if (typeof document === 'undefined' || !document.body) return false;
+    return Boolean(document.querySelector('body > .qin-auth-gate, body > .qin-modal-backdrop, dialog[open]'));
+}
+
+function prefersReducedMotion() {
+    return typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+        ? window.matchMedia('(prefers-reduced-motion: reduce)').matches
+        : false;
+}
+
+function shouldAnimateScene() {
+    if (typeof document === 'undefined') return false;
+    if (!sceneEngine.layer || !sceneEngine.layer.isConnected || !sceneEngine.ctx) return false;
+    if (!sceneEngine.motion || document.hidden || prefersReducedMotion() || isCoveredByOverlay()) return false;
+    return true;
+}
+
+function stopSceneLoop() {
+    if (sceneEngine.timer) {
+        clearInterval(sceneEngine.timer);
+        sceneEngine.timer = 0;
+    }
+}
+
+function syncScenePlayback() {
+    if (shouldAnimateScene()) {
+        if (!sceneEngine.timer) {
+            sceneEngine.timer = setInterval(() => {
+                if (!shouldAnimateScene()) {
+                    stopSceneLoop();
+                    return;
+                }
+                renderSceneFrame(performance.now());
+            }, SCENE_FRAME_MS);
+        }
+    } else {
+        stopSceneLoop();
+    }
+}
+
+function syncDialogObservers() {
+    if (typeof document === 'undefined' || !document.body || typeof MutationObserver === 'undefined') return;
+    const dialogs = new Set(document.querySelectorAll('dialog'));
+    for (const [dlg, obs] of sceneEngine.dialogObservers) {
+        if (!dialogs.has(dlg)) {
+            obs.disconnect();
+            sceneEngine.dialogObservers.delete(dlg);
+        }
+    }
+    for (const dlg of dialogs) {
+        if (!sceneEngine.dialogObservers.has(dlg)) {
+            const obs = new MutationObserver(() => syncScenePlayback());
+            obs.observe(dlg, { attributes: true, attributeFilter: ['open'] });
+            sceneEngine.dialogObservers.set(dlg, obs);
+        }
+    }
+}
+
+function attachSceneObservers() {
+    if (typeof document === 'undefined' || !document.body || typeof MutationObserver === 'undefined') return;
+    if (!sceneEngine.bodyObserver) {
+        sceneEngine.bodyObserver = new MutationObserver(() => {
+            syncDialogObservers();
+            syncScenePlayback();
+        });
+        sceneEngine.bodyObserver.observe(document.body, { childList: true });
+    }
+    syncDialogObservers();
+}
+
+function destroySceneLayer() {
+    stopSceneLoop();
+    if (sceneEngine.bodyObserver) {
+        sceneEngine.bodyObserver.disconnect();
+        sceneEngine.bodyObserver = null;
+    }
+    for (const obs of sceneEngine.dialogObservers.values()) obs.disconnect();
+    sceneEngine.dialogObservers.clear();
+    document.getElementById(SCENE_LAYER_ID)?.remove();
+    sceneEngine.layer = null;
+    sceneEngine.canvas = null;
+    sceneEngine.ctx = null;
+    sceneEngine.kind = '';
+    sceneEngine.cacheKey = '';
+    sceneEngine.baseCanvas = null;
+    sceneEngine.blobSprites = [];
+    sceneEngine.ribbonSprite = null;
+    sceneEngine.vignetteCanvas = null;
+}
+
+/** 标签页切到后台时给 <html> 挂上 qin-page-hidden，并立即停掉氛围 Canvas 定时渲染省下 GPU */
+function syncPageVisibility() {
+    if (typeof document === 'undefined' || !document.documentElement) return;
+    document.documentElement.classList.toggle('qin-page-hidden', Boolean(document.hidden));
+    syncScenePlayback();
+}
+if (typeof document !== 'undefined') {
+    syncPageVisibility();
+    document.addEventListener('visibilitychange', syncPageVisibility);
+}
+if (typeof window !== 'undefined') {
+    window.addEventListener('resize', () => {
+        if (!sceneEngine.canvas) return;
+        clearTimeout(sceneEngine.resizeTimer);
+        sceneEngine.resizeTimer = setTimeout(() => {
+            if (syncSceneCanvasSize()) renderSceneFrame(performance.now());
+        }, 160);
+    }, { passive: true });
+}
+
+/** 氛围背景层：单张低分 Canvas（长边 320px，12fps 合成全部光斑/光带/暗角）+ 原生分辨率胶片颗粒 */
+function ensureSceneLayer(kind, motion, intensity) {
     let layer = document.getElementById(SCENE_LAYER_ID);
-    if (!layer) {
+    if (!layer || !layer.querySelector('.qin-scene-canvas')) {
+        layer?.remove();
         layer = document.createElement('div');
         layer.id = SCENE_LAYER_ID;
         layer.className = 'qin-scene';
         layer.setAttribute('aria-hidden', 'true');
-        layer.innerHTML = '<i class="qin-scene-blob is-a"></i><i class="qin-scene-blob is-b"></i><i class="qin-scene-blob is-c"></i><i class="qin-scene-blob is-d"></i><i class="qin-scene-grain"></i>';
+        layer.innerHTML = '<canvas class="qin-scene-canvas"></canvas><i class="qin-scene-grain"></i>';
         document.body.prepend(layer);
     }
     layer.dataset.kind = kind;
+    const canvas = layer.querySelector('.qin-scene-canvas');
+    sceneEngine.layer = layer;
+    sceneEngine.canvas = canvas;
+    sceneEngine.ctx = canvas.getContext('2d', { alpha: false });
+    sceneEngine.kind = kind;
+    sceneEngine.motion = Boolean(motion);
+    sceneEngine.intensity = Number.isFinite(Number(intensity)) ? Number(intensity) : 1;
+    if (!sceneEngine.startTime) sceneEngine.startTime = performance.now();
+    attachSceneObservers();
+    renderSceneFrame(performance.now());
+    syncScenePlayback();
     return layer;
 }
 
@@ -587,11 +977,11 @@ export function applyThemeProfileToDom(profile) {
         root.style.removeProperty('--glass-blur');
     }
     if (scene) {
-        ensureSceneLayer(scene.kind);
+        ensureSceneLayer(scene.kind, scene.motion, scene.intensity);
         root.dataset.scene = scene.kind;
         root.style.setProperty('--scene-intensity', String(scene.intensity));
     } else {
-        document.getElementById(SCENE_LAYER_ID)?.remove();
+        destroySceneLayer();
         delete root.dataset.scene;
         root.style.removeProperty('--scene-intensity');
     }

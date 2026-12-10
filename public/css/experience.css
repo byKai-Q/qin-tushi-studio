@@ -45,8 +45,7 @@
     --ribbon-1: rgba(64, 232, 190, 0.34);
     --ribbon-2: rgba(140, 110, 255, 0.28);
     --vignette: rgba(0, 0, 0, 0.62);
-    --grain-opacity: 0.55;
-    --grain-blend: soft-light;
+    --grain-opacity: 0.06;
 }
 .qin-scene[data-kind="mist"] {
     --scene-base: radial-gradient(90% 70% at 88% -6%, #fff4e6 0%, transparent 60%),
@@ -58,26 +57,33 @@
     --ribbon-1: rgba(255, 255, 255, 0.85);
     --ribbon-2: rgba(255, 224, 196, 0.55);
     --vignette: rgba(110, 90, 70, 0.12);
-    --grain-opacity: 0.3;
-    --grain-blend: overlay;
+    --grain-opacity: 0.045;
 }
-/* 光斑用径向渐变自带柔边，不用 filter: blur（大面积模糊每帧都要重算）；强度滑杆乘在透明度上 */
-.qin-scene-blob {
+/* 主界面氛围画布：由 theme-engine.js 在约 320px 宽低分辨率 Canvas 上按 12fps 合成全部光斑、光带与暗角，
+   再由 GPU 硬件双线性放大铺满全屏，彻底消除 240Hz 全屏多图层重绘与显存带宽开销 */
+.qin-scene-canvas {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    display: block;
+    pointer-events: none;
+}
+/* 兼容登录门禁背景（auth-ui.js 使用纯 DOM 光斑节点）：同步对齐 8fps 步进，同样压低高刷屏 GPU 占用 */
+.qin-scene > .qin-scene-blob {
     position: absolute;
     width: 64vmax;
     aspect-ratio: 1;
     border-radius: 50%;
     background: radial-gradient(closest-side, var(--c), transparent 74%);
     opacity: calc(0.72 * var(--scene-intensity, 1));
-    will-change: translate, scale;
-    animation: qinDriftA 34s var(--ease-breathe) infinite alternate;
+    animation: qinDriftAFull 32s steps(256, end) infinite alternate;
 }
-.qin-scene-blob.is-a { --c: var(--b1); top: -24vmax; left: -18vmax; }
-.qin-scene-blob.is-b { --c: var(--b2); top: -28vmax; right: -24vmax; width: 70vmax; animation-name: qinDriftB; animation-duration: 41s; animation-delay: -9s; }
-.qin-scene-blob.is-c { --c: var(--b3); bottom: -32vmax; right: -8vmax; animation-name: qinDriftC; animation-duration: 47s; animation-delay: -21s; }
-.qin-scene-blob.is-d { --c: var(--b4); bottom: -30vmax; left: -18vmax; width: 56vmax; animation-name: qinDriftD; animation-duration: 53s; animation-delay: -33s; }
-/* 极光光带：两条拉长的椭圆光，叠一层宽条纹遮罩，像夜空里垂下来的光幕；晨雾主题里是一道横向的亮雾 */
-.qin-scene::before {
+.qin-scene > .qin-scene-blob.is-a { --c: var(--b1); top: -24vmax; left: -18vmax; }
+.qin-scene > .qin-scene-blob.is-b { --c: var(--b2); top: -28vmax; right: -24vmax; width: 70vmax; animation-name: qinDriftBFull; animation-duration: 40s; animation-timing-function: steps(320, end); animation-delay: -8s; }
+.qin-scene > .qin-scene-blob.is-c { --c: var(--b3); bottom: -32vmax; right: -8vmax; animation-name: qinDriftCFull; animation-duration: 48s; animation-timing-function: steps(384, end); animation-delay: -20s; }
+.qin-scene > .qin-scene-blob.is-d { --c: var(--b4); bottom: -30vmax; left: -18vmax; width: 56vmax; animation-name: qinDriftDFull; animation-duration: 56s; animation-timing-function: steps(448, end); animation-delay: -32s; }
+.qin-scene:not(:has(> .qin-scene-canvas))::before {
     content: '';
     position: absolute;
     left: -25%;
@@ -90,49 +96,56 @@
     mask-image: repeating-linear-gradient(96deg, #000 0 18px, rgba(0, 0, 0, 0.55) 30px, #000 46px);
     opacity: calc(0.85 * var(--scene-intensity, 1));
     rotate: -9deg;
-    will-change: translate, scale;
-    animation: qinRibbon 27s var(--ease-breathe) infinite alternate;
+    animation: qinRibbon 24s steps(192, end) infinite alternate;
 }
-.qin-scene[data-kind="mist"]::before {
+.qin-scene[data-kind="mist"]:not(:has(> .qin-scene-canvas))::before {
     top: 44%;
     height: 46%;
     rotate: 5deg;
     -webkit-mask-image: none;
     mask-image: none;
-    animation-duration: 38s;
+    animation-duration: 40s;
+    animation-timing-function: steps(320, end);
 }
-/* 暗角：四周压暗一点，视线自然落在中间的面板上 */
-.qin-scene::after {
+/* 仅在前景且开启动画时给 DOM 回退光斑提升合成层，静止或切后台时释放显存 */
+html:not(.qin-scene-still):not(.qin-page-hidden) .qin-scene > .qin-scene-blob,
+html:not(.qin-scene-still):not(.qin-page-hidden) .qin-scene:not(:has(> .qin-scene-canvas))::before {
+    will-change: translate, scale;
+}
+/* 暗角：Canvas 模式已在画布内一并合成，此处仅保留给纯 DOM 回退模式 */
+.qin-scene:not(:has(> .qin-scene-canvas))::after {
     content: '';
     position: absolute;
     inset: 0;
     background: radial-gradient(130% 100% at 50% 32%, transparent 52%, var(--vignette) 100%);
 }
-/* 胶片颗粒：静态噪点图，叠加模式只影响背景层自己（.qin-scene 是独立层叠上下文） */
+/* 胶片颗粒：原生 1:1 静态噪点贴图，改用标准 Alpha 混合避免全屏 soft-light/overlay 帧缓冲回读 */
 .qin-scene-grain {
     position: absolute;
     inset: 0;
     display: none;
     background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='220' height='220'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.82' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
     background-size: 220px 220px;
-    opacity: var(--grain-opacity, 0.4);
-    mix-blend-mode: var(--grain-blend, soft-light);
+    opacity: var(--grain-opacity, 0.055);
 }
 html.qin-has-grain .qin-scene-grain,
 .qin-auth-gate .qin-scene-grain { display: block; }
 
-@keyframes qinDriftA { to { translate: 22vmax 14vmax; scale: 1.18; } }
-@keyframes qinDriftB { from { scale: 1.05; } to { translate: -18vmax 20vmax; scale: 0.86; } }
-@keyframes qinDriftC { from { scale: 0.95; } to { translate: -24vmax -16vmax; scale: 1.16; } }
-@keyframes qinDriftD { to { translate: 20vmax -18vmax; scale: 0.9; } }
+@keyframes qinDriftAFull { to { translate: 22vmax 14vmax; scale: 1.18; } }
+@keyframes qinDriftBFull { from { scale: 1.05; } to { translate: -18vmax 20vmax; scale: 0.86; } }
+@keyframes qinDriftCFull { from { scale: 0.95; } to { translate: -24vmax -16vmax; scale: 1.16; } }
+@keyframes qinDriftDFull { to { translate: 20vmax -18vmax; scale: 0.9; } }
 @keyframes qinRibbon {
     0% { translate: -5% 0; scale: 1 0.82; }
     50% { translate: 2% 4%; scale: 1.08 1.12; }
     100% { translate: 6% -2%; scale: 0.95 0.9; }
 }
-/* 「流动」关掉，或被登录页 / 弹窗整个盖住时暂停：背后看不见的动画不该占 GPU */
+/* 「流动」关掉、标签页切后台、或被登录页 / 弹窗整个盖住时暂停：看不见的动画不该占 GPU */
 html.qin-scene-still .qin-scene-blob,
 html.qin-scene-still .qin-scene::before,
+html.qin-page-hidden .qin-scene-blob,
+html.qin-page-hidden .qin-scene::before,
+html.qin-page-hidden .qin-theme-hero-art i,
 body:has(> .qin-auth-gate, > .qin-modal-backdrop, dialog[open]) > .qin-scene .qin-scene-blob,
 body:has(> .qin-auth-gate, > .qin-modal-backdrop, dialog[open]) > .qin-scene::before { animation-play-state: paused; }
 
@@ -172,14 +185,14 @@ html[data-material][data-theme="light"] {
     --shadow-md: 0 2px 4px rgba(80, 56, 32, 0.05), 0 10px 28px rgba(80, 56, 32, 0.1), 0 24px 56px rgba(80, 56, 32, 0.08);
     --shadow-lg: 0 2px 6px rgba(80, 56, 32, 0.05), 0 16px 40px rgba(80, 56, 32, 0.14), 0 40px 90px rgba(80, 56, 32, 0.14);
 }
-/* 只给「顶层」表面加模糊：它们之间不嵌套，背后看到的就是氛围背景本身 */
-html[data-material="glass"] :is(.qin-sidebar, .qin-topbar, .qin-tabbar, .qin-more-sheet, .qin-panel, .qin-wk-toolbar,
-    .qin-wk-left, .qin-wk-right, .qin-wk-center, .qin-dir-col, .qin-dir-toolbar, .qin-rp-dock, .qin-rp-float-drawer,
-    .qin-rp-popover, .qin-rp-slim-composer, .qin-queue-drawer) {
-    -webkit-backdrop-filter: blur(var(--glass-blur, 24px)) saturate(var(--glass-sat));
-    backdrop-filter: blur(var(--glass-blur, 24px)) saturate(var(--glass-sat));
+/* 分层玻璃材质：大面积主面板（.qin-panel/.qin-sidebar/.qin-wk-left/right/center/.qin-dir-col）只透出半透明底色与高光描边，取消实时卷积；
+   仅在紧凑悬浮层保留 backdrop-filter，并将模糊半径封顶在 10px，大幅压低高刷屏 GPU 负载 */
+html[data-material="glass"] :is(.qin-topbar, .qin-tabbar, .qin-more-sheet, .qin-rp-dock, .qin-rp-slim-composer,
+    .qin-rp-float-drawer, .qin-rp-popover, .qin-wk-toolbar, .qin-dir-toolbar, .qin-queue-drawer) {
+    -webkit-backdrop-filter: blur(min(var(--glass-blur, 24px), 10px)) saturate(var(--glass-sat));
+    backdrop-filter: blur(min(var(--glass-blur, 24px), 10px)) saturate(var(--glass-sat));
 }
-html[data-material] :is(.qin-panel, .qin-wk-toolbar, .qin-wk-left, .qin-wk-right, .qin-wk-center, .qin-dir-col, .qin-dir-toolbar,
+html[data-material] :is(.qin-sidebar, .qin-panel, .qin-wk-toolbar, .qin-wk-left, .qin-wk-right, .qin-wk-center, .qin-dir-col, .qin-dir-toolbar,
     .qin-rp-dock, .qin-rp-float-drawer, .qin-rp-popover, .qin-rp-slim-composer, .qin-queue-drawer, .qin-more-sheet) {
     border-color: var(--glass-edge);
     background-image: var(--glass-sheen);
@@ -1209,9 +1222,8 @@ html[data-material] .qin-nav-thumb {
         --bg-sidebar: var(--bg-surface-solid) !important;
         --bg-topbar: var(--bg-surface-solid) !important;
     }
-    html[data-material="glass"] :is(.qin-sidebar, .qin-topbar, .qin-tabbar, .qin-more-sheet, .qin-panel, .qin-wk-toolbar,
-        .qin-wk-left, .qin-wk-right, .qin-wk-center, .qin-dir-col, .qin-dir-toolbar, .qin-rp-dock, .qin-rp-float-drawer,
-        .qin-rp-popover, .qin-rp-slim-composer, .qin-queue-drawer) {
+    html[data-material="glass"] :is(.qin-topbar, .qin-tabbar, .qin-more-sheet, .qin-rp-dock, .qin-rp-slim-composer,
+        .qin-rp-float-drawer, .qin-rp-popover, .qin-wk-toolbar, .qin-dir-toolbar, .qin-queue-drawer) {
         -webkit-backdrop-filter: none;
         backdrop-filter: none;
     }

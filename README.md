@@ -2,7 +2,7 @@
 
 **独立交互式 AI 图像与视频创作 Web 工作台**。以 ComfyUI 为核心，同时支持 NovelAI、云端图视中转站和 Tela 视频引擎，带剧本分镜 RP 剧场与多账号隔离。零外部构建依赖、开箱即跑、支持局域网手机/平板同屏协同。
 
-当前版本 **3.5.6**。
+当前版本 **3.5.7**。
 
 > **English summary** — Qin Vision Studio is a self-hosted web workbench for AI image and video creation. It drives ComfyUI (local or remote), NovelAI, cloud image/video relay APIs and the Tela video engine, and adds a storyboard roleplay theatre (SillyTavern preset / V2 character card compatible), an AI-assistant-driven inpainting workflow, a node workshop, and per-account isolated storage. OpenAI-compatible, Anthropic Messages, and native Gemini protocols can be selected independently for each feature. Pure Node.js (>= 20.3), one optional dependency (`ssh2`), no build step. Run `npm start`, then open http://127.0.0.1:3888. The interface offers eight languages. Licensed under MIT.
 
