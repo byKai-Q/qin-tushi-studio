@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import crypto from 'node:crypto';
 import { once } from 'node:events';
 import fs from 'node:fs/promises';
 import http from 'node:http';
@@ -9,6 +10,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { createStudioServer } from '../server.mjs';
+import { createAuthManager, hashPassword, verifyPassword } from '../server/auth.mjs';
 import { createHostAccess } from '../server/host-access.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -44,6 +46,44 @@ async function assertPortClosed(port) {
     try { await assert.rejects(once(socket, 'connect'), { code: 'ECONNREFUSED' }); }
     finally { socket.destroy(); }
 }
+
+test('密码派生不调用同步 scrypt，沿用旧账号的盐值和哈希格式', async t => {
+    const salt = '00112233445566778899aabbccddeeff';
+    const oldDigest = 'bd9b734f3d858cc223e87f6ca02147b2956aa5b7d839490ac24ef02e8422bebf0086b0e99fd084e2682cc7b7f92f168a57a71574feab1749ab709f91f2d4ee97';
+    const oldHash = `${salt}:${oldDigest}`;
+    t.mock.method(crypto, 'scryptSync', () => assert.fail('不得在主线程同步派生密码'));
+
+    assert.equal(await hashPassword('old-password', salt), oldHash);
+    assert.equal(await verifyPassword('old-password', oldHash), true);
+    assert.equal(await verifyPassword('wrong-password', oldHash), false);
+    assert.equal(await verifyPassword('old-password', `${salt}:abcd`), false);
+});
+
+test('异步哈希期间同名注册和同账号改密仍按写入顺序处理', async () => {
+    await withTempData(async dataDir => {
+        const auth = createAuthManager(dataDir);
+        await auth.init();
+        const [owner] = await auth.listAccounts();
+        await auth.updateSystemMode({ authMode: 'multi_account', adminPassword: 'test-admin' }, owner);
+
+        const [created, duplicate] = await Promise.allSettled([
+            auth.register({ username: 'artist', password: 'first-password' }),
+            auth.register({ username: 'ARTIST', password: 'other-password' }),
+        ]);
+        assert.equal(created.status, 'fulfilled');
+        assert.equal(duplicate.status, 'rejected');
+        assert.equal(duplicate.reason.statusCode, 409);
+        assert.deepEqual(await auth.login({ username: 'artist', password: 'first-password' }), created.value);
+
+        await Promise.all([
+            auth.updatePassword(created.value.userId, 'second-password'),
+            auth.updatePassword(created.value.userId, 'latest-password'),
+        ]);
+        const reloaded = createAuthManager(dataDir);
+        await assert.rejects(reloaded.login({ username: 'artist', password: 'second-password' }), { statusCode: 401 });
+        assert.deepEqual(await reloaded.login({ username: 'artist', password: 'latest-password' }), created.value);
+    });
+});
 
 test('全新对外部署：引导密码为空时拒绝启动并提示环境变量', async () => {
     await withTempData(async dataDir => {

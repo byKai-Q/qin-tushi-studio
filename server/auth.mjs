@@ -9,11 +9,13 @@ import crypto from 'node:crypto';
 import { isIP } from 'node:net';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { promisify } from 'node:util';
 import { atomicWriteJson, mkdirPrivate, restrictExistingPermissions } from './private-files.mjs';
 
 export const DEFAULT_LOCAL_USER_ID = 'local_owner';
 const COOKIE_NAME = 'qin_studio_sid';
 const SESSION_TTL_MS = 30 * 24 * 3600 * 1000; // 30 天有效期
+const scrypt = promisify(crypto.scrypt);
 
 export function isLoopbackAddress(address) {
     const ip = String(address || '').toLowerCase().replace(/^::ffff:/, '');
@@ -29,20 +31,18 @@ async function readJsonSafe(filePath, fallback) {
     }
 }
 
-export function hashPassword(password, saltHex = null) {
+export async function hashPassword(password, saltHex = null) {
     const salt = saltHex || crypto.randomBytes(16).toString('hex');
-    const derived = crypto.scryptSync(String(password), salt, 64).toString('hex');
-    return `${salt}:${derived}`;
+    const derived = await scrypt(String(password), salt, 64);
+    return `${salt}:${derived.toString('hex')}`;
 }
 
-export function verifyPassword(password, storedHash) {
+export async function verifyPassword(password, storedHash) {
     if (!storedHash || !String(storedHash).includes(':')) return false;
     const [salt, expected] = String(storedHash).split(':');
-    const actual = crypto.scryptSync(String(password), salt, 64).toString('hex');
-    const a = Buffer.from(actual, 'hex');
-    const b = Buffer.from(expected, 'hex');
-    if (a.length !== b.length) return false;
-    return crypto.timingSafeEqual(a, b);
+    const actual = await scrypt(String(password), salt, 64);
+    const expectedBytes = Buffer.from(expected, 'hex');
+    return actual.length === expectedBytes.length && crypto.timingSafeEqual(actual, expectedBytes);
 }
 
 export function sanitizeUsername(raw) {
@@ -257,7 +257,7 @@ export function createAuthManager(dataDir) {
                     username: cleanName,
                     displayName: String(displayName || cleanName).trim().slice(0, 40),
                     role: byAdmin && role === 'admin' ? 'admin' : 'user',
-                    passwordHash: pwd ? hashPassword(pwd) : '',
+                    passwordHash: pwd ? await hashPassword(pwd) : '',
                     createdAt: Date.now(),
                 };
                 accountsCache.push(account);
@@ -275,16 +275,16 @@ export function createAuthManager(dataDir) {
                 err.statusCode = 401;
                 throw err;
             }
-            if (systemCache.authMode === 'multi_account') {
-                if (!acc.passwordHash || !verifyPassword(password, acc.passwordHash)) {
-                    const err = new Error('用户名或密码错误');
+            const { authMode, sessionSecret } = systemCache;
+            const storedHash = acc.passwordHash;
+            if (authMode === 'multi_account' || (storedHash && password)) {
+                const verified = storedHash && await verifyPassword(password, storedHash);
+                // 异步验密期间，改密或认证模式切换会使这次验证过期。
+                if (!verified || acc.passwordHash !== storedHash || systemCache.sessionSecret !== sessionSecret) {
+                    const err = new Error(authMode === 'multi_account' ? '用户名或密码错误' : '密码校验失败');
                     err.statusCode = 401;
                     throw err;
                 }
-            } else if (acc.passwordHash && password && !verifyPassword(password, acc.passwordHash)) {
-                const err = new Error('密码校验失败');
-                err.statusCode = 401;
-                throw err;
             }
             return publicAccountView(acc);
         },
@@ -319,7 +319,7 @@ export function createAuthManager(dataDir) {
                     err.statusCode = 400;
                     throw err;
                 }
-                acc.passwordHash = hashPassword(newPassword);
+                acc.passwordHash = await hashPassword(newPassword);
                 await saveAccounts();
                 return publicAccountView(acc);
             });
@@ -342,7 +342,7 @@ export function createAuthManager(dataDir) {
                             err.statusCode = 400;
                             throw err;
                         }
-                        adminAcc.passwordHash = hashPassword(adminPassword);
+                        adminAcc.passwordHash = await hashPassword(adminPassword);
                         await saveAccounts();
                     }
                     systemCache.authMode = 'multi_account';
