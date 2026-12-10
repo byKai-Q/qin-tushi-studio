@@ -20,6 +20,8 @@ Thumbs.db
 .claude/
 .vscode/
 .idea/
+AGENTS.md
+CLAUDE.md
 
 # 本机临时备份与调试产物
 .backup-ui-*/
