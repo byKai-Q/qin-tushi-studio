@@ -198,7 +198,7 @@ html[data-material][data-theme="light"] {
 }
 /* 分层玻璃材质：大面积主面板（.qin-panel/.qin-sidebar/.qin-wk-left/right/center/.qin-dir-col）只透出半透明底色与高光描边，取消实时卷积；
    仅在紧凑悬浮层保留 backdrop-filter，并将模糊半径封顶在 10px，大幅压低高刷屏 GPU 负载 */
-html[data-material="glass"]:not(.qin-scene-static) :is(.qin-topbar, .qin-tabbar, .qin-more-sheet, .qin-rp-dock, .qin-rp-slim-composer,
+html[data-material="glass"]:not(.qin-scene-fallback) :is(.qin-topbar, .qin-tabbar, .qin-more-sheet, .qin-rp-dock, .qin-rp-slim-composer,
     .qin-rp-float-drawer, .qin-rp-popover, .qin-wk-toolbar, .qin-dir-toolbar, .qin-queue-drawer) {
     -webkit-backdrop-filter: blur(min(var(--glass-blur, 24px), 10px)) saturate(var(--glass-sat));
     backdrop-filter: blur(min(var(--glass-blur, 24px), 10px)) saturate(var(--glass-sat));
@@ -231,7 +231,8 @@ html[data-material] :is(.qin-onboarding-dialog, .qin-cloud-protocol-dialog, .qin
     -webkit-backdrop-filter: blur(24px) saturate(1.4);
     backdrop-filter: blur(24px) saturate(1.4);
 }
-html.qin-scene-static :is(.qin-modal-backdrop, .qin-onboarding-dialog, .qin-cloud-protocol-dialog, .qin-tela-gallery-dialog, .qin-rp-backdrop) {
+/* 仅在 Canvas 故障时减轻模糊开销。用户停用光斑或系统减少动态时仍正常显示玻璃。 */
+html.qin-scene-fallback :is(.qin-modal-backdrop, .qin-onboarding-dialog, .qin-cloud-protocol-dialog, .qin-tela-gallery-dialog, .qin-rp-backdrop) {
     -webkit-backdrop-filter: none;
     backdrop-filter: none;
 }
@@ -1340,7 +1341,7 @@ html[data-material] .qin-nav-thumb {
         --bg-sidebar: var(--bg-surface-solid) !important;
         --bg-topbar: var(--bg-surface-solid) !important;
     }
-    html[data-material="glass"] :is(.qin-topbar, .qin-tabbar, .qin-more-sheet, .qin-rp-dock, .qin-rp-slim-composer,
+    html[data-material="glass"]:not(.qin-scene-fallback) :is(.qin-topbar, .qin-tabbar, .qin-more-sheet, .qin-rp-dock, .qin-rp-slim-composer,
         .qin-rp-float-drawer, .qin-rp-popover, .qin-wk-toolbar, .qin-dir-toolbar, .qin-queue-drawer) {
         -webkit-backdrop-filter: none;
         backdrop-filter: none;

@@ -765,29 +765,29 @@ function resetSceneCache() {
     sceneEngine.vignetteCanvas = null;
 }
 
-function setSceneCanvasReady(ready) {
+function setSceneCanvasReady(ready, { canvasFailed = false } = {}) {
     sceneEngine.canvas?.classList.toggle('is-ready', ready);
-    document.documentElement.classList.toggle('qin-scene-static', Boolean(sceneEngine.canvas) && !ready);
+    document.documentElement.classList.toggle('qin-scene-fallback', canvasFailed);
 }
 
-function useStaticScene() {
+function useStaticScene({ canvasFailed = false } = {}) {
     stopSceneLoop();
     sceneEngine.ctx = null;
     resetSceneCache();
-    setSceneCanvasReady(false);
+    setSceneCanvasReady(false, { canvasFailed });
 }
 
 function paintScene() {
     try {
         if (!sceneEngine.ctx || sceneEngine.ctx.isContextLost?.()) {
-            useStaticScene();
+            useStaticScene({ canvasFailed: true });
             return;
         }
         renderSceneFrame(performance.now());
         setSceneCanvasReady(true);
     } catch {
         // 2D Canvas 资源分配失败时，用静态主题背景接管，避免不完整的画布盖住底图。
-        useStaticScene();
+        useStaticScene({ canvasFailed: true });
     }
 }
 
@@ -800,7 +800,7 @@ function startSceneCanvas() {
     try {
         sceneEngine.ctx = sceneEngine.canvas.getContext('2d');
     } catch {
-        useStaticScene();
+        useStaticScene({ canvasFailed: true });
         return;
     }
     paintScene();
@@ -911,7 +911,8 @@ function ensureSceneLayer(kind, motion, intensity) {
     const canvas = layer.querySelector('.qin-scene-canvas');
     if (sceneEngine.canvas !== canvas) {
         canvas.addEventListener('contextlost', () => {
-            if (sceneEngine.canvas === canvas) useStaticScene();
+            // 保留 2D Canvas 的默认行为，让浏览器尝试恢复上下文。
+            if (sceneEngine.canvas === canvas) useStaticScene({ canvasFailed: true });
         });
         canvas.addEventListener('contextrestored', () => {
             if (sceneEngine.canvas !== canvas) return;
