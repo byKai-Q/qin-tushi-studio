@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { comfyVideoMediaFormat, resolveComfyVideoMediaBindings } from '../public/js/core/comfy-video-media.js';
+import { comfyVideoMediaFormat, resolveComfyVideoMediaBindings, uploadComfyMediaInput } from '../public/js/core/comfy-video-media.js';
 import { ComfyClient } from '../public/js/core/comfy-client.js';
 import { buildExecutableVideoPrompt } from '../public/js/core/workflow-analyzer.js';
 import { StudioQueueEngine } from '../public/js/queue-engine.js';
@@ -46,6 +46,26 @@ test('视频和图片上传类型互斥，图库视频可按合法容器扩展�
     assert.deepEqual(comfyVideoMediaFormat(new Blob(['video'], { type: 'application/octet-stream' }), 'movie.mov', 'videos'), {
         extension: 'mov', mime: 'video/quicktime',
     });
+});
+
+test('工坊共用的 ComfyUI 视频上传保留原始内容、使用 input 根目录并返回算力端路径', async () => {
+    const content = new Uint8Array([0x1a, 0x45, 0xdf, 0xa3, 0x01]);
+    const client = {
+        async requestJson(url, { method, body }) {
+            assert.equal(url, '/upload/image');
+            assert.equal(method, 'POST');
+            assert.equal(body.get('type'), 'input');
+            assert.equal(body.get('overwrite'), 'false');
+            assert.equal(body.get('subfolder'), null);
+            const uploaded = body.get('image');
+            assert.equal(uploaded.type, 'video/webm');
+            assert.match(uploaded.name, /^qin_workshop_video_.+\.webm$/);
+            assert.deepEqual(new Uint8Array(await uploaded.arrayBuffer()), content);
+            return { name: 'returned.webm', subfolder: '' };
+        },
+    };
+    const asset = { blob: new Blob([content]), name: 'preview.webm' };
+    assert.equal(await uploadComfyMediaInput(client, asset, 'videos', { prefix: 'qin_workshop_video' }), 'returned.webm');
 });
 
 test('旧分镜的参考图自动填充不会占用新绑定的首帧和尾帧节点', () => {

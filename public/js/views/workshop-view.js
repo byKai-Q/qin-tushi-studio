@@ -13,17 +13,24 @@ import { escapeHtml, downloadTextFile, formatTimeAgo, inspectDroppedFile, readFi
 import { icon } from '../icons.js';
 import { showToast, openLightbox, bindDatalistDropdown } from '../ui-kit.js';
 import { createAgentChat } from '../agent-chat.js';
+import { bindAgentPanelResize, labelAgentPanelSeparator, renderAgentPanelSeparator } from '../agent-panel-resize.js';
 import { dismissElement, enableSheetDrag, prefersReducedMotion } from '../motion.js';
 import { getNodeSpec, applyGraphOps, autoLayout, isLinkValue, cloneGraph, nextNodeId, defaultInputsFor } from '../core/graph-ops.js';
 import { validateGraph } from '../core/workflow-validate.js';
 import { ensureApiWorkflow, convertApiWorkflowToUi } from '../core/workflow-converter.js';
 import { applyWorkflowToStore } from '../workflow-helpers.js';
 import { openMediaPicker } from '../media-picker.js';
+import { ComfyClient } from '../core/comfy-client.js';
+import { comfyMediaFieldKind, uploadComfyMediaInput } from '../core/comfy-video-media.js';
+import { telaWorkspaceMediaPath } from '../core/tela-client.js';
+import { openMaskEditor } from '../mask-editor.js';
 
 const LS_DRAFT = 'qin_workshop_draft_v1';
 const LS_PANELS = 'qin_workshop_panels_v1';
 const NODE_W = 270;
 const MAX_NODE_IMAGE_BYTES = 64 * 1024 * 1024;
+// 留出代理请求的 multipart 边界和字段开销。
+const MAX_NODE_VIDEO_BYTES = 250 * 1024 * 1024;
 // 长按画布空白处多久弹出节点搜索；手指移动超过这个距离就算拖动而不是点按
 const LONG_PRESS_MS = 520;
 const TAP_SLOP_TOUCH = 8;
@@ -101,7 +108,8 @@ const wk = {
     paletteGuardUntil: 0,
     paletteClosedAt: 0,
     clickGuardUntil: 0,
-    nodeImageUploads: new Set(),
+    nodeMediaUploads: new Set(),
+    nodeMaskDrafts: new Map(),
 };
 
 const touches = new Map();
@@ -539,6 +547,7 @@ export function renderWorkshopView(root, ctx) {
             shell.dataset.language = getLanguage();
             shell.querySelector('#wk_left_panel').setAttribute('aria-label', tr('节点与工作流库', 'Nodes and workflow library'));
             shell.querySelector('#wk_right').setAttribute('aria-label', tr('AI 工作流伙伴', 'AI workflow assistant'));
+            labelAgentPanelSeparator(shell);
             const add = shell.querySelector('.qin-wk-fab');
             add.title = tr('添加节点（也可以双击或长按画布空白处）', 'Add node (or double-click/long-press empty canvas)');
             add.querySelector('span').textContent = tr('添加节点', 'Add node');
@@ -581,6 +590,7 @@ export function renderWorkshopView(root, ctx) {
                     </div>
                     <div class="qin-wk-status" id="wk_status"></div>
                 </section>
+                ${renderAgentPanelSeparator('wk_right')}
                 <aside class="qin-wk-right" id="wk_right" aria-label="${tr("AI 工作流伙伴", "AI workflow assistant")}">
                     <div class="qin-wk-sheet-grab" data-wk-grab="right" aria-hidden="true"></div>
                     <div id="wk_agent_chat" class="qin-wk-agent"></div>
@@ -592,6 +602,7 @@ export function renderWorkshopView(root, ctx) {
     bindViewport(root);
     renderShellParts();
     applyPanelState();
+    bindAgentPanelResize(root, 'workshop');
     // 首次挂载等节点 DOM 排版完成后再适应视野（fitView 依赖节点实际高度）
     if (Object.keys(wk.graph).length) requestAnimationFrame(() => fitView());
     chat.render();
@@ -1039,15 +1050,22 @@ function renderWidget(id, inp, value) {
     return `<span class="qin-wk-num"><input type="number" class="qin-wk-in" ${attrs} value="${escapeHtml(String(v))}" ${inp.step !== undefined ? `step="${inp.step}"` : inp.type === 'FLOAT' ? 'step="any"' : ''} />${isSeed ? `<button type="button" class="qin-wk-dice" data-dice="${escapeHtml(id)}|${escapeHtml(inp.name)}" title="${tr("随机种子", "Random seed")}">⚄</button>` : ''}</span>`;
 }
 
-function isImageInput(node, input) {
-    return input.imageUpload || (input.name === 'image' && ['LoadImage', 'LoadImageMask'].includes(node.class_type));
+function nodeMediaKind(node, input) {
+    if (comfyMediaFieldKind(node.class_type, input.name, wk.objectInfo?.[node.class_type]) === 'videos') return 'video';
+    if (input.imageUpload || (input.name === 'image' && ['LoadImage', 'LoadImageMask'].includes(node.class_type))) return 'image';
+    return '';
 }
 
-function renderImageActions(id, name) {
-    const uploading = wk.nodeImageUploads.has(`${id}|${name}`);
-    return `<div class="qin-wk-image-actions" data-node-image="${escapeHtml(id)}|${escapeHtml(name)}" ${uploading ? 'aria-busy="true"' : ''}>
-        <button type="button" class="qin-btn-xs" data-node-image-source="local" ${uploading ? 'disabled' : ''}>${icon('upload', 12)} ${tr('上传图片', 'Upload image')}</button>
-        <button type="button" class="qin-btn-xs" data-node-image-source="gallery" ${uploading ? 'disabled' : ''}>${icon('images', 12)} ${tr('从素材库选图', 'Select library image')}</button>
+function renderMediaActions(id, node, input) {
+    const kind = nodeMediaKind(node, input);
+    if (!kind) return '';
+    const name = input.name;
+    const uploading = wk.nodeMediaUploads.has(`${id}|${name}`);
+    const disabled = uploading ? 'disabled' : '';
+    return `<div class="qin-wk-image-actions" data-node-media="${escapeHtml(id)}|${escapeHtml(name)}" data-media-kind="${kind}" ${uploading ? 'aria-busy="true"' : ''}>
+        <button type="button" class="qin-btn-xs" data-node-media-source="local" ${disabled}>${icon('upload', 12)} ${kind === 'video' ? tr('上传视频', 'Upload video') : tr('上传图片', 'Upload image')}</button>
+        <button type="button" class="qin-btn-xs" data-node-media-source="gallery" ${disabled}>${icon('images', 12)} ${tr('从素材库选', 'Select from library')}</button>
+        ${node.class_type === 'LoadImageMask' ? `<button type="button" class="qin-btn-xs" data-node-media-source="mask" ${disabled}>${icon('brush', 12)} ${tr('编辑蒙版', 'Edit mask')}</button>` : ''}
     </div>`;
 }
 
@@ -1078,7 +1096,7 @@ function renderNodeCard(id) {
                 <span class="qin-wk-pname">${escapeHtml(inp.name)}</span>
                 ${renderWidget(id, inp, v)}
             </div>`);
-            if (isImageInput(node, inp)) rows.push(renderImageActions(id, inp.name));
+            rows.push(renderMediaActions(id, node, inp));
         }
     }
     // 规格之外（未知节点 / 自定义字段）的原始输入
@@ -1090,7 +1108,7 @@ function renderNodeCard(id) {
             <span class="qin-wk-pname">${escapeHtml(name)}</span>
             ${linked ? `<span class="qin-wk-ptype">← #${escapeHtml(String(v[0]))}</span>` : `<input class="qin-wk-in" data-w-node="${escapeHtml(id)}" data-w-name="${escapeHtml(name)}" data-w-type="RAW" value="${escapeHtml(typeof v === 'object' ? JSON.stringify(v) : String(v))}" />`}
         </div>`);
-        if (!linked && isImageInput(node, { name })) rows.push(renderImageActions(id, name));
+        if (!linked) rows.push(renderMediaActions(id, node, { name }));
     }
     const outs = outputsOf(id);
     const outRows = outs
@@ -1379,7 +1397,7 @@ function setInput(id, name, value) {
     scheduleSave();
 }
 
-function refreshImageOptions(node, name, inputPath) {
+function refreshMediaOptions(node, name, inputPath) {
     if (wk.objectInfoUrl !== currentComfyUrl()) return;
     const input = wk.objectInfo?.[node.class_type]?.input;
     const raw = input?.required?.[name] || input?.optional?.[name];
@@ -1393,33 +1411,59 @@ function refreshImageOptions(node, name, inputPath) {
     }
 }
 
-async function setNodeImage(target, source, signal) {
-    const { id, name, key, node, workspaceId, comfyUrl, previousValue } = target;
+async function uploadNodeVideo(target, source, signal, verifyTarget) {
+    const { workspaceId, comfyUrl } = target;
+    const limitError = () => new Error(tr('单个视频不能超过 250 MiB。', 'Each video must be 250 MiB or smaller.'));
+    let blob = source instanceof Blob ? source : null;
+    const filename = blob?.name || source.filename;
+    if (!blob) {
+        const url = telaWorkspaceMediaPath(source.url, workspaceId);
+        if (!url) throw new Error(tr('请选择当前工作区里的视频。', 'Select a video from the current workspace.'));
+        const response = await fetch(url, { credentials: 'same-origin', cache: 'no-store', redirect: 'error', signal });
+        if (!response.ok) throw new Error(tr('无法读取素材库视频。', 'Could not read the library video.'));
+        if (Number(response.headers.get('Content-Length')) > MAX_NODE_VIDEO_BYTES) throw limitError();
+        blob = await response.blob();
+    }
+    if (blob.size > MAX_NODE_VIDEO_BYTES) throw limitError();
+    verifyTarget();
+    const client = new ComfyClient({ baseUrl: comfyUrl, getStHeaders: () => ({ 'x-studio-workspace': workspaceId }) });
+    return uploadComfyMediaInput(client, { blob, name: filename }, 'videos', { signal, label: tr('视频', 'Video'), prefix: 'qin_workshop_video' });
+}
+
+async function setNodeMedia(target, source, signal) {
+    const { id, name, key, node, workspaceId, comfyUrl, previousValue, kind, previousChannel } = target;
     const verifyTarget = () => {
         signal?.throwIfAborted();
-        if (store.auth.user?.userId !== workspaceId || currentComfyUrl() !== comfyUrl || wk.graph[id] !== node || node.inputs?.[name] !== previousValue) {
-            throw new Error(tr('工作区、算力端或目标节点已变化，请重新选择图片。', 'The workspace, endpoint, or target node changed. Select the image again.'));
+        if (store.auth.user?.userId !== workspaceId || currentComfyUrl() !== comfyUrl || wk.graph[id] !== node || node.inputs?.[name] !== previousValue || (node.class_type === 'LoadImageMask' && node.inputs?.channel !== previousChannel)) {
+            throw new Error(tr('工作区、算力端或目标节点已变化，请重新选择素材。', 'The workspace, endpoint, or target node changed. Select the asset again.'));
         }
     };
     const updateButtons = busy => {
-        const group = document.querySelector(`#wk_nodes [data-node-image="${CSS.escape(key)}"]`);
+        const group = document.querySelector(`#wk_nodes [data-node-media="${CSS.escape(key)}"]`);
         if (!group) return;
         if (busy) group.setAttribute('aria-busy', 'true');
         else group.removeAttribute('aria-busy');
         group.querySelectorAll('button').forEach(button => { button.disabled = busy; });
     };
     verifyTarget();
-    if (wk.nodeImageUploads.has(key)) return;
-    wk.nodeImageUploads.add(key);
+    if (wk.nodeMediaUploads.has(key)) return;
+    wk.nodeMediaUploads.add(key);
     updateButtons(true);
     try {
-        if (source.size > MAX_NODE_IMAGE_BYTES) throw new Error(tr('单张图片不能超过 64 MiB。', 'Each image must be 64 MiB or smaller.'));
-        const payload = source instanceof File ? { filename: source.name, dataUrl: await readFileAsDataUrl(source) } : { galleryId: source.id };
+        let inputPath;
+        if (kind === 'video') {
+            inputPath = await uploadNodeVideo(target, source, signal, verifyTarget);
+            // 同步服务端缓存，AI 校验时也能看到刚上传的视频。
+            await studioApi.comfyObjectInfo(comfyUrl, true).catch(() => null);
+        } else {
+            if (source.size > MAX_NODE_IMAGE_BYTES) throw new Error(tr('单张图片不能超过 64 MiB。', 'Each image must be 64 MiB or smaller.'));
+            const payload = source instanceof File ? { filename: source.name, dataUrl: await readFileAsDataUrl(source) } : { galleryId: source.id };
+            verifyTarget();
+            ({ inputPath } = await studioApi.comfyUploadImage({ ...payload, comfyUrl }, { workspaceId, signal }));
+        }
         verifyTarget();
-        const { inputPath } = await studioApi.comfyUploadImage({ ...payload, comfyUrl }, { workspaceId, signal });
-        verifyTarget();
-        if (!inputPath) throw new Error(tr('算力端未返回可用的图片路径。', 'The endpoint did not return a usable image path.'));
-        refreshImageOptions(node, name, inputPath);
+        if (!inputPath) throw new Error(tr('算力端未返回可用的素材路径。', 'The endpoint did not return a usable asset path.'));
+        refreshMediaOptions(node, name, inputPath);
         setInput(id, name, inputPath);
         const card = document.querySelector(`#wk_nodes [data-node="${CSS.escape(id)}"]`);
         if (card) {
@@ -1429,33 +1473,51 @@ async function setNodeImage(target, source, signal) {
             updateLinkHighlights();
             requestAnimationFrame(() => drawWires());
         }
-        showToast(tr('图片已上传并写入节点', 'Image uploaded and applied to the node'), 'success');
+        showToast(tr('素材已上传并写入节点', 'Asset uploaded and applied to the node'), 'success');
+        return inputPath;
     } finally {
-        wk.nodeImageUploads.delete(key);
+        wk.nodeMediaUploads.delete(key);
         updateButtons(false);
     }
 }
 
-function chooseNodeImage(button) {
-    const key = button.closest('[data-node-image]').dataset.nodeImage;
+function chooseNodeMedia(button) {
+    const { nodeMedia: key, mediaKind: kind } = button.closest('[data-node-media]').dataset;
     const [id, name] = key.split('|');
     const node = wk.graph[id];
-    if (!node || wk.nodeImageUploads.has(key)) return;
-    const target = { id, name, key, node, previousValue: node.inputs?.[name], workspaceId: store.auth.user?.userId, comfyUrl: currentComfyUrl() };
-    if (button.dataset.nodeImageSource === 'gallery') {
-        openMediaPicker({ kind: 'image', title: tr('从素材库选择节点图片', 'Select a node image from the library'), onSelect: (item, { signal }) => setNodeImage(target, item, signal) });
+    if (!node || wk.nodeMediaUploads.has(key)) return;
+    const previousChannel = node.inputs?.channel;
+    const target = { id, name, key, kind, node, previousValue: node.inputs?.[name], previousChannel, workspaceId: store.auth.user?.userId, comfyUrl: currentComfyUrl() };
+    if (button.dataset.nodeMediaSource === 'mask') {
+        const draftKey = inputPath => JSON.stringify([target.workspaceId, target.comfyUrl, inputPath]);
+        const draft = wk.nodeMaskDrafts.get(draftKey(target.previousValue));
+        openMaskEditor({
+            output: previousChannel === 'alpha' || !previousChannel ? 'comfy-alpha' : 'grayscale',
+            maskUrl: draft?.url,
+            feather: draft?.feather,
+            onApply: async (_url, file, { signal, draftUrl, feather }) => {
+                const inputPath = await setNodeMedia(target, file, signal);
+                if (!inputPath) return;
+                wk.nodeMaskDrafts.set(draftKey(inputPath), { url: draftUrl, feather });
+                if (wk.nodeMaskDrafts.size > 20) wk.nodeMaskDrafts.delete(wk.nodeMaskDrafts.keys().next().value);
+            },
+        });
+        return;
+    }
+    if (button.dataset.nodeMediaSource === 'gallery') {
+        openMediaPicker({ kind, title: tr('从素材库选择节点素材', 'Select a node asset from the library'), onSelect: (item, { signal }) => setNodeMedia(target, item, signal) });
         return;
     }
     const picker = document.createElement('input');
     picker.type = 'file';
-    picker.accept = 'image/png,image/jpeg,image/webp,image/gif';
+    picker.accept = kind === 'video' ? 'video/*,.mp4,.webm,.mov,.mkv,.avi,.m4v,.mpg,.mpeg,.ogv' : 'image/png,image/jpeg,image/webp,image/gif';
     picker.hidden = true;
     document.body.append(picker);
     picker.addEventListener('cancel', () => picker.remove(), { once: true });
     picker.addEventListener('change', () => {
         const file = picker.files?.[0];
         picker.remove();
-        if (file) setNodeImage(target, file).catch(error => showToast(error.message, 'error', 5500));
+        if (file) setNodeMedia(target, file).catch(error => showToast(error.message, 'error', 5500));
     }, { once: true });
     picker.click();
 }
@@ -1481,9 +1543,9 @@ function disconnect(id, name) {
 }
 
 function bindNodeEvents(nodesEl) {
-    nodesEl.querySelectorAll('[data-node-image-source]').forEach(button => button.addEventListener('click', event => {
+    nodesEl.querySelectorAll('[data-node-media-source]').forEach(button => button.addEventListener('click', event => {
         event.stopPropagation();
-        chooseNodeImage(button);
+        chooseNodeMedia(button);
     }));
     nodesEl.querySelectorAll('[data-w-node]').forEach(el => {
         const handler = () => {
@@ -2206,7 +2268,7 @@ function renderStatus() {
         wk.statusOpen = !wk.statusOpen;
         renderStatus();
     });
-    el.querySelector('[data-st="ai_fix"]')?.addEventListener('click', () => workshopChat?.send('运行/校验报错了，请定位原因并修复；修复后先校验，没问题再运行一次验证。'));
+    el.querySelector('[data-st="ai_fix"]')?.addEventListener('click', () => workshopChat?.send('运行或校验报错了，请定位并修复；修复后重新校验，再用临时试跑验证。'));
     el.querySelectorAll('[data-goto]').forEach(row =>
         row.addEventListener('click', () => {
             const id = row.dataset.goto;

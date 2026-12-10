@@ -107,6 +107,11 @@ function localizedExtraParam(param) {
 
 let mountedView;
 let mountedWorkspace;
+let pendingDirectorInpaint;
+
+export function stageDirectorInpaint(draft) {
+    pendingDirectorInpaint = { ...draft, workspaceId: store.auth.user?.userId };
+}
 let viewSequence = 0;
 let privacyRefreshTimer;
 
@@ -470,6 +475,8 @@ export function createTelaView({ workspaceId = '', comfyUrl = '', renderPresets 
     let privateJobs = [];
     let savingPrivacy = false;
     const selectedFiles = { first: null, last: null, canvas: null, mask: null, refs: [] };
+    let directorInpaint = null;
+    const directorJobs = new Map();
     const frameDimensions = new WeakMap();
     let frameSizeRevision = 0;
     let refmodRefs = [];
@@ -1486,6 +1493,11 @@ export function createTelaView({ workspaceId = '', comfyUrl = '', renderPresets 
             if (!data.result.ephemeral) onResult?.(data.result);
             void refreshMemoryState();
         }
+        const callback = directorJobs.get(data.id);
+        if (callback && !ACTIVE_STATUSES.has(data.status)) {
+            directorJobs.delete(data.id);
+            if (data.status === 'completed' && data.result?.id) callback(data.result);
+        }
     }
 
     function schedulePoll(delay = 850) {
@@ -1598,6 +1610,9 @@ export function createTelaView({ workspaceId = '', comfyUrl = '', renderPresets 
     async function submit(generate) {
         const payload = generationPayload();
         if (!payload) return;
+        const directorCallback = generate && payload.mode === 'inpaint' &&
+            payload.canvas === directorInpaint?.canvasAsset.id && payload.mask === directorInpaint?.maskAsset.id
+            ? directorInpaint.onResult : null;
         const frameAsset = frameSizeReference();
         const frameScale = normalizeTelaFrameScale(fieldFor('frameResolutionScale').value);
         const requestedRevision = draftRevision;
@@ -1612,6 +1627,7 @@ export function createTelaView({ workspaceId = '', comfyUrl = '', renderPresets 
             }
             const response = await api(generate ? '/jobs' : '/preview', { method: 'POST', payload });
             if (generate) {
+                if (directorCallback) directorJobs.set(response.job.id, directorCallback);
                 showJob(response.job);
                 schedulePoll();
             } else if (requestedRevision === draftRevision) {
@@ -1664,18 +1680,23 @@ export function createTelaView({ workspaceId = '', comfyUrl = '', renderPresets 
         if (event.target !== el('extra-param-picker')) clearPreview();
     });
 
-    view.addEventListener('click', event => {
-        const modeButton = event.target.closest('[data-mode]');
-        if (modeButton) {
-            if (mode === modeButton.dataset.mode) return;
+    function switchRenderMode(nextMode) {
+        if (mode !== nextMode) {
             renderDrafts.set(mode, captureRenderDraft());
-            mode = modeButton.dataset.mode;
+            mode = nextMode;
             const removed = pruneRefs();
             restoreRenderDraft(renderDrafts.get(mode) || renderPresets[mode]);
             clearPreview();
             setStatus('asset-status', removed ? tr(`已移除 ${removed} 个不适用于${MODE_LABEL[mode]}的参考素材`, tr.format`Removed ${removed} reference assets incompatible with ${MODE_LABEL[mode]}`) : '');
             setStatus('render-preset-status', '');
             renderAssets();
+        }
+    }
+
+    view.addEventListener('click', event => {
+        const modeButton = event.target.closest('[data-mode]');
+        if (modeButton) {
+            switchRenderMode(modeButton.dataset.mode);
             return;
         }
         const target = event.target.closest('[data-action]');
@@ -1799,6 +1820,23 @@ export function createTelaView({ workspaceId = '', comfyUrl = '', renderPresets 
         return refreshMemoryState();
     };
     view.hasPrivateMedia = () => privacy.enabled || Boolean(privacy.retainedVideos || privacy.retainedAssets);
+    view.loadDirectorInpaint = draft => {
+        switchRenderMode('inpaint');
+        directorInpaint = draft;
+        selectAsset('canvas', draft.canvasAsset);
+        selectAsset('mask', draft.maskAsset);
+        selectedFiles.refs = draft.audioAsset ? [draft.audioAsset] : [];
+        for (const asset of [draft.canvasAsset, draft.maskAsset, draft.audioAsset].filter(Boolean)) {
+            if (!library.some(item => item.id === asset.id)) library = [...library, asset];
+        }
+        fieldFor('frames').value = draft.frames;
+        fieldFor('prompt').value = draft.prompt;
+        fieldFor('audio').value = draft.audioAsset ? 'forced' : 'none';
+        fieldFor('autoSize').checked = true;
+        renderAssets();
+        updateDuration();
+        setStatus('asset-status', tr('已载入视频精修素材。确认模型和参数后，可预览命令或生成。', 'Video retouch assets are loaded. Review the model and settings before previewing or running.'));
+    };
     view.refreshLanguage = () => {
         if (viewLanguage === getLanguage()) return;
         viewLanguage = getLanguage();
@@ -1898,6 +1936,11 @@ export function renderTelaView(root) {
         if (existingView) void mountedView.refreshMemoryState?.();
     }
     mountedView.refreshLanguage?.();
+    if (pendingDirectorInpaint) {
+        const draft = pendingDirectorInpaint;
+        pendingDirectorInpaint = null;
+        if (draft.workspaceId === workspaceId) mountedView.loadDirectorInpaint?.(draft);
+    }
     if (!privacyRefreshTimer) {
         privacyRefreshTimer = window.setInterval(() => {
             if (mountedView?.isConnected && mountedView.hasPrivateMedia?.() && !document.hidden) void mountedView.refreshMemoryState?.();

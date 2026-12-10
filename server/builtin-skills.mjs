@@ -8,7 +8,7 @@ import { buildH3EditWorkflow, buildMossRefineWorkflow, DEFAULT_MOSS_NEG } from '
 
 const ts = 1796313600000;
 
-function h3Template(withMask) {
+function h3Template(withMask, maskPreprocessed = false) {
     const { graph } = buildH3EditWorkflow({
         baseFilename: '{{base_image}}',
         refFilenames: [],
@@ -16,12 +16,13 @@ function h3Template(withMask) {
         prompt: '{{prompt}}',
         seed: 1,
         lockOutsideMask: withMask,
+        maskPreprocessed,
     });
     graph['30'].inputs.noise_seed = '{{seed}}';
     return graph;
 }
 
-function mossTemplate(withMask) {
+function mossTemplate(withMask, maskPreprocessed = false) {
     const { graph } = buildMossRefineWorkflow({
         sourceFilename: '{{base_image}}',
         refFilenames: [],
@@ -33,6 +34,7 @@ function mossTemplate(withMask) {
         speedMode: 'fast_8steps',
         seed: 1,
         lockOutsideMask: withMask,
+        maskPreprocessed,
         sourceWidth: 1024,
         sourceHeight: 1024,
     });
@@ -117,7 +119,7 @@ export function createBuiltinSkills() {
             instructions: [
                 '【H3 改图流程】',
                 '1. 用 comfy_upload_image 依次上传底图（必为第一张，即 <Picture 1>）、参考图（<Picture 2..N>）、如需锁圈外再上传蒙版。',
-                '2. 有蒙版且用户希望圈外不变 → 加载模板 h3_edit_masked；否则 h3_edit。vars: base_image, mask_image, prompt, seed（随机整数）。',
+                '2. 已处理的自定义蒙版用 h3_edit_custom_mask；圈选蒙版且用户希望圈外不变用 h3_edit_masked；其余用 h3_edit。vars: base_image, mask_image, prompt, seed（随机整数）。',
                 '3. 每多一张参考图：add_node LoadImage(image=上传名)，再 connect 到 #20 MiniMaxH3ImageConditioning 的 images.image_1 / images.image_2 …（第 N 张参考图对应 images.image_{N-1}）。',
                 '4. prompt 用英文编写，引用 <Picture 1>/<Picture 2>；结合标注的九宫格位置与圈选编号说明改哪里、改成什么；必须附带质量约束：crisp details, natural matte skin texture, zero plastic sheen, accurate five-finger anatomy, keep all unedited regions strictly consistent with <Picture 1>。',
                 '5. 模型文件名默认 minimax_h3_image_pruned_int8_convrot / qwen3vl_32b_minimax_h3_nvfp4_awq / minimax_h3_image_vae_fp16，若 ComfyUI 报 value_not_in_list，用 comfy_list_models 查实际文件名后替换。',
@@ -125,6 +127,7 @@ export function createBuiltinSkills() {
             templates: [
                 { id: 'h3_edit', name: 'H3 6步改图（无蒙版）', description: 'vars: base_image, prompt, seed', vars: { base_image: '', prompt: '', seed: 1 }, graph: h3Template(false) },
                 { id: 'h3_edit_masked', name: 'H3 6步改图 + 羽化蒙版锁圈外', description: 'vars: base_image, mask_image, prompt, seed', vars: { base_image: '', mask_image: '', prompt: '', seed: 1 }, graph: h3Template(true) },
+                { id: 'h3_edit_custom_mask', name: 'H3 6步改图（已处理的自定义蒙版）', description: 'vars: base_image, mask_image, prompt, seed', vars: { base_image: '', mask_image: '', prompt: '', seed: 1 }, graph: h3Template(true, true) },
             ],
         },
         {
@@ -140,7 +143,7 @@ export function createBuiltinSkills() {
             updatedAt: ts,
             instructions: [
                 '【MOSS 精修流程】',
-                '1. 上传底图与蒙版（蒙版白色=重绘区域）。有蒙版用 moss_refine_masked，否则 moss_refine。',
+                '1. 上传底图与蒙版（白色重绘、灰色羽化）。已处理的自定义蒙版用 moss_refine_custom_mask，圈选蒙版用 moss_refine_masked，全图用 moss_refine。',
                 '2. vars: base_image, mask_image, prompt（英文，描述想要的质感与细节）, seed, denoise（0.2~0.45 洗质感；0.5~0.75 改内容）, width/height（底图尺寸按 16 对齐，长边不超过 1536）。',
                 '3. 画风 LoRA 可插在 UNETLoader(#3) 与编辑 LoRA 之间：番剧感 moss番剧截屏in_sakuga_screencap_style(0.9)；真实皮肤 moss真实皮肤纹理(0.72)；手机实拍 moss手机拍照质感(0.75)。先用 comfy_list_models loras 确认文件存在。',
                 '4. 两段式「H3→MOSS」：先跑 H3 技能得到成品，再用 comfy_upload_image 把该成品（gallery:<id>）上传，作为 MOSS 的 base_image，denoise 约 0.3。',
@@ -148,6 +151,7 @@ export function createBuiltinSkills() {
             templates: [
                 { id: 'moss_refine', name: 'MOSS V3 8步精修（全图）', description: 'vars: base_image, prompt, seed, denoise, width, height', vars: { base_image: '', prompt: '', seed: 1, denoise: 0.34, width: 1024, height: 1024 }, graph: mossTemplate(false) },
                 { id: 'moss_refine_masked', name: 'MOSS V3 8步局部精修（蒙版）', description: 'vars: base_image, mask_image, prompt, seed, denoise, width, height', vars: { base_image: '', mask_image: '', prompt: '', seed: 1, denoise: 0.34, width: 1024, height: 1024 }, graph: mossTemplate(true) },
+                { id: 'moss_refine_custom_mask', name: 'MOSS V3 8步局部精修（已处理的自定义蒙版）', description: 'vars: base_image, mask_image, prompt, seed, denoise, width, height', vars: { base_image: '', mask_image: '', prompt: '', seed: 1, denoise: 0.34, width: 1024, height: 1024 }, graph: mossTemplate(true, true) },
             ],
         },
         {

@@ -2,7 +2,7 @@
 
 **独立交互式 AI 图像与视频创作 Web 工作台**。以 ComfyUI 为核心，同时支持 NovelAI、云端图视中转站和 Tela 视频引擎，带剧本分镜 RP 剧场与多账号隔离。零外部构建依赖、开箱即跑、支持局域网手机/平板同屏协同。
 
-当前版本 **3.5.7**。
+当前版本 **3.5.8**。
 
 > **English summary** — Qin Vision Studio is a self-hosted web workbench for AI image and video creation. It drives ComfyUI (local or remote), NovelAI, cloud image/video relay APIs and the Tela video engine, and adds a storyboard roleplay theatre (SillyTavern preset / V2 character card compatible), an AI-assistant-driven inpainting workflow, a node workshop, and per-account isolated storage. OpenAI-compatible, Anthropic Messages, and native Gemini protocols can be selected independently for each feature. Pure Node.js (>= 20.3), one optional dependency (`ssh2`), no build step. Run `npm start`, then open http://127.0.0.1:3888. The interface offers eight languages. Licensed under MIT.
 
@@ -53,8 +53,8 @@
 6. **任务队列中心抽屉**：随时查看历史/排队/运行中任务、节点详细报错日志与失败一键重试。
 7. **多 ComfyUI 算力节点书签 & 实时 GPU 显存监控**：一键切换本机/云端算力节点，顶栏实时显示 GPU 型号、显存占用条与云端排队数。
 8. **旧版配置一键迁入**：支持直接导入旧版 `st-comfy-auto` 配置包或设置 JSON，零成本迁移。
-9. **局部精修 · AI 伙伴（技能驱动）**。按圈选批注和启用的技能包选择工作流，提交 ComfyUI 后看图自查。ComfyUI 使用原图，模型使用审图预览。上游暂时断开时重试当前模型步骤并保留已执行的工具结果，可在原会话继续发送。技能包可导入导出，内置 H3 6 步、MOSS 直修，也可切回「经典管线」。
-10. **节点工坊**。读取本地或云端 ComfyUI 的节点定义，可视化搜索、加节点、拖线、改参数。`Load Image` 可上传本地图片或从工作室素材库选图，将原图发送到当前 ComfyUI，并用返回的文件名替换节点值。提交前静态校验，运行时逐节点高亮，报错节点红框定位。AI 伙伴可查错、改连线并重跑。画布上方可载入现有生图或视频工作流，并导出 API 格式或 ComfyUI 画布 JSON。
+9. **局部精修 · AI 伙伴（技能驱动）**。按圈选批注和启用的技能包选择工作流，提交 ComfyUI 后看图自查。ComfyUI 使用原图，模型使用审图预览。AI 正文随模型输出显示，上游暂时断开时保留已执行的工具结果。可手绘、擦除、羽化、导入和导出蒙版。视频精修支持入点出点、静态或关键帧蒙版、导入视频蒙版及可选源音轨，经 Tela 提交短段试跑和回填成片。
+10. **节点工坊**。读取本地或云端 ComfyUI 的节点定义，可视化搜索、加节点、拖线、改参数。图片和兼容的视频加载节点可上传本地素材或从素材库选择，上传后填入算力端路径。`LoadImageMask` 可在工坊编辑遮罩。提交前静态校验，运行时逐节点高亮，报错节点红框定位。可让 AI 查错、改连线并试跑，也可导入或导出生图和视频工作流。
 11. **一切产出本地自存**：工坊与 AI 伙伴生成的图片/视频落盘到本地素材库，工作流保存在本地工作流库（含历史版本），每次运行都有工作流快照可一键恢复；会话、附件、长期记忆同样只存在 `data/users/<uid>/`，与 ComfyUI 自身的 output 目录完全分开。
 12. **MCP 外部接入**：「连接 → AI 伙伴」签发令牌后，Claude Code 等客户端可通过 `/api/mcp` 使用同一套工具操作本工作室。
 13. **世界书（Lorebook）**：在「分镜对话」顶部点「世界书」，可新建或导入 SillyTavern World Info / 角色卡 V2 `character_book` JSON。条目支持关键词（含 `/正则/i`）、次关键词条件、触发概率、扫描深度和常驻。命中最近几条聊天后，按「角色设定前 / 后 / 按深度插入」注入提示词，并受字符预算限制。世界书可挂到单个角色，也可设为全局，数据按账号隔离存放。导出可选酒馆格式（未识别字段原样保留）或 Qin 格式。暂不支持递归触发、分组、粘性 / 冷却和向量匹配。
@@ -72,6 +72,80 @@
 4. 局部精修和节点工坊的输入栏提供「联网查资料」，按会话设置，默认关闭。支持工具调用的模型可用公开关键词搜索 Comfy Registry、GitHub 和 Hugging Face，点开节点、README 或模型卡的来源。工作流的节点接口和文件名由当前连接的 ComfyUI 工具核实。
 
 ---
+
+## AI 操作权限
+
+局部精修、节点工坊和外部 MCP 共用当前账号的权限档位。在 AI 对话标题栏打开「权限」可切档、处理待放行操作和查看结果。切到档位 3 或 4 前，页面会要求二次确认。
+
+| 档位 | 操作行为 |
+| --- | --- |
+| 1 全手动 | 每项工具操作逐条放行，包括查询。 |
+| 2 半自动（默认） | 查询、图内调参和隔离试跑自动执行。下载、安装、文件写改删、启动配置和重启逐条放行。 |
+| 3 一切放行 | 在目标已授予的管理能力内自主执行。 |
+| 4 一切放行＋哨兵 | 只有命中高危规则才调用另选的 API 档案和模型复核。高危操作复核暂停或失败时，记录会显示原因。 |
+
+半自动试跑用工作流副本。支持的原生图像节点会把 `SaveImage` 换成 `PreviewImage`，输出可在操作记录中预览。含副作用未确认的节点时，先由用户查看目标和影响。正式运行会把成品保存到素材库。
+
+档位 3 和 4 下，AI 伙伴提交跑图、视频工作流或下载等长任务后，后台任务卡会继续更新。同一会话可接着发消息，也可点「询问进度」或「取消」。任务结束后，工作室用原对话的模型档案追加一次只读验收，核对图片、产物信息或失败原因。已有对话轮正在回复时，自动验收会等该轮结束。
+
+外部 MCP 收到 `approval_required` 时，将解释和 `approval_path` 展示给用户，由工作室页面放行。`action_status` 可查权限档位、风险判定、进度及结果。可能重试的工具请求可携带 `request_key`，在同一次工作室运行期间用相同键取回原操作。权限设置跨重启保留，待办和临时预览随进程结束。
+
+## 节点工坊管理算力
+
+只需 ComfyUI 地址即可检查节点、模型和队列，并运行已有工作流。需要让节点工坊安装依赖时，由部署者在服务端设置 `STUDIO_COMFY_MANAGED_TARGETS`。Docker 使用 `.env`，原生运行在启动工作室前设置同名环境变量。填工坊实际访问的完整地址，云算力可填工作室可访问的 SSH 隧道地址。自定义目标照常加入上游信任来源。
+
+```json
+[
+  {
+    "comfyUrl": "http://127.0.0.1:8288",
+    "manager": "manager-v3",
+    "allowedUsers": ["local_owner"],
+    "allowRestart": true
+  },
+  {
+    "comfyUrl": "http://127.0.0.1:8188",
+    "modelRoot": "C:/ComfyUI/models",
+    "allowedUsers": ["local_owner"]
+  }
+]
+```
+
+- `manager` 设为 `manager-v3` 可通过该算力安装 Comfy Registry 的有效固定版本，以及 Manager 模型目录中匹配的模型。是否允许安装仍由目标 Manager 的设置决定。装完节点会检查目标进程是否已加载，模型会复查 Manager 目录的安装状态。
+- `modelRoot` 填工作室服务能访问的本机模型根目录。工作室向目标分类目录流式下载 `.safetensors` 或 `.gguf`，校验 SHA-256 后才发布文件，同名文件会保留。容器使用该功能需要挂载相应模型目录，并把 `modelRoot` 填成容器内的绝对路径。模型下载来源和重定向来源须在工作室的上游信任来源中。
+- `allowedUsers` 填允许管理目标的工作室账号 ID，省略时默认 `local_owner`。只有专用实例适合配置 `allowRestart`。重启会检查目标推理和安装队列，等待目标恢复后刷新节点定义。
+- 调参加速先在现有工作流上生成候选参数和校验差异，再查看同一算力的基线及候选运行。试跑尽量分别记录排队、执行、输出回传和显存采样。显存为设备级观测值，可能包含同设备的其他占用。旧版算力缺少单任务取消接口时，取消仅按任务 ID 移除排队项，已运行任务可能继续执行。
+
+### 性能启动配置接口
+
+若自管算力或云商提供生命周期管理服务，在对应目标增加配置，`baseUrl` 填该实例的管理路径，`tokenEnv` 填工作室进程内已经设置的凭据环境变量名。管理地址同样通过出站信任来源校验。没有接入该接口的算力继续使用原有启动入口。
+
+```json
+{
+  "lifecycle": {
+    "type": "qin-comfy-lifecycle-v1",
+    "baseUrl": "https://ops.example.com/comfy/gpu01",
+    "tokenEnv": "QIN_GPU01_MANAGEMENT_TOKEN"
+  }
+}
+```
+
+算力管理服务在该实例管理路径下提供 `GET /v1/performance` 和 `PATCH /v1/performance`。这是工作室适配契约，算力管理服务须自行实现并验证账号所能调整的设置。
+
+```json
+{
+  "protocol": "qin-comfy-lifecycle-v1",
+  "revision": "gpu01-r18",
+  "options": { "memory_mode": "normalvram", "precision": "auto", "cache_strategy": "classic" },
+  "allowed": {
+    "memory_mode": ["normalvram", "lowvram"],
+    "precision": ["auto", "fp16"],
+    "cache_strategy": ["classic", "lru"]
+  },
+  "restart_required": false
+}
+```
+
+上面是 `GET` 响应示例。`PATCH` 接收 `{"expected_revision":"gpu01-r18","changes":{"memory_mode":"lowvram"}}`，管理端只在版本一致时原子更新并产生新版本。版本冲突返回 `409` 或 `412`。更新后工作室重新读取配置，核对目标值和新版本。支持的字段是 `memory_mode`、`precision`、`cache_strategy`，界面可选值以工作室和管理端枚举的交集为准。启动配置生效需要重启时，由算力管理端选择实际使用新配置的重启入口。
 
 ## ComfyUI 隐私实例（SSH 内存盘）
 

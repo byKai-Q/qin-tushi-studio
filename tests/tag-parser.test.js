@@ -77,6 +77,50 @@ test('流式正文只显示未完成标签前的叙事，尊重配置标签和�
     assert.equal(streamingProsePrefix('前文。[image]描述', { ...CFG, mode: 'regex' }), '前文。[image]描述');
 });
 
+test('分镜读取 Markdown 代码字面内容时忽略假标签，原文区间按 UTF-16 保留', () => {
+    const lines = [
+        '开头 🌆', '',
+        '> ```xml', '> <media><image>围栏示例</image></media>', '> ```', '',
+        '    <image>缩进代码</image>', '',
+        '| 写法 | 视频 |', '| --- | --- |',
+        '| `带\\|的<image>表格示例</image>` | `[video]例子[/video]` |', '',
+        '写作 ``<image>行内示例</image>`` 会原样显示。', '',
+        '<image>真实画面写着 `</image>` 字样</image>',
+    ];
+    const reply = lines.join('\r\n');
+    const [card, ...rest] = parseMediaAndPromptTags(reply, CFG);
+    assert.deepEqual(rest, []);
+    assert.equal(card.prompt, '真实画面写着 `</image>` 字样');
+    assert.equal(card.startOffset, reply.lastIndexOf('<image>'));
+    assert.equal(card.endOffset, reply.length);
+    assert.equal(reply.slice(card.startOffset, card.endOffset), lines.at(-1));
+    assert.equal(card.rawMatch, lines.at(-1));
+    assert.deepEqual(card.promptSpans, [{ kind: 'image', startOffset: card.startOffset, endOffset: card.endOffset }]);
+});
+
+test('代码内标签不干扰自定义捕捉或另一种括号写法的真实卡片', () => {
+    const regex = { mode: 'regex', regexPattern: '^SHOT: (.+)$', regexFlags: 'gim', videoEnabled: false };
+    const sample = '```txt\nSHOT: 示例\n```\nSHOT: 实景';
+    const [card, ...rest] = parseMediaAndPromptTags(sample, regex);
+    assert.deepEqual(rest, []);
+    assert.equal(card.prompt, '实景');
+    assert.equal(card.rawMatch, 'SHOT: 实景');
+    assert.equal(card.startOffset, sample.lastIndexOf('SHOT:'));
+
+    const fallback = '~~~xml\n<image>示例</image>\n~~~\n[image]真实光影[/image]';
+    assert.deepEqual(parseMediaAndPromptTags(fallback, CFG).map(item => item.prompt), ['真实光影']);
+});
+
+test('流式代码里的半个标签保持可见，代码后的真实标签仍按原规则收起', () => {
+    const opening = '前文\n```xml\n<media>[image]示例[/image]\n[vid';
+    assert.equal(streamingProsePrefix(opening, CFG), opening);
+    assert.deepEqual(parseMediaAndPromptTags(opening, CFG), []);
+    const after = `${opening}\n\`\`\`\n后文\n`;
+    assert.equal(streamingProsePrefix(`${after}<im`, CFG), after);
+    assert.equal(streamingProsePrefix(`${after}<image>继续`, CFG), after);
+    assert.deepEqual(parseMediaAndPromptTags(`${after}<image>继续</image>`, CFG).map(item => item.prompt), ['继续']);
+});
+
 test('自定义中文媒体标签保留原文偏移，外层可独立关闭', () => {
     const capture = { mode: 'tag_pair', startTag: '[图片]', endTag: '[/图片]', videoStartTag: '【动态】', videoEndTag: '【动态结束】' };
     const bundled = { ...capture, mediaStartTag: '<分镜>', mediaEndTag: '</分镜>' };
@@ -190,4 +234,20 @@ test('展开分镜链后，非零槽位的旧成品仍通过原提示词迁移�
     assert.deepEqual(msg.mediaHistory['a:1:1'].images.map(item => item.id), ['previous-generation']);
     assert.equal(msg.mediaHistory['a:1'], undefined);
     assert.equal(msg.mediaHistory['a:1:2'], undefined);
+});
+
+test('代码伪卡退场后，真实卡与共享尾帧沿用旧槽，旧成品回挂到相同候选', () => {
+    const example = '```xml\n<media><image>示例</image></media>\n```\n';
+    const scene = i => `<media><image>首帧 ${i}</image>[video]摇镜[/video]<image>尾帧 ${i}</image></media>`;
+    const swipes = [example + scene(1), example + scene(2)];
+    const [head, tail] = parseMediaAndPromptTags(swipes[1], CFG);
+    assert.deepEqual([head.index, head.lastFrameSlot, tail.index, tail.mediaGroup], [1, 2, 2, 1]);
+    assert.equal(head.rawMatch + tail.rawMatch, scene(2));
+    const gallery = new Map([['picture', { prompt: '首帧 2', createdAt: 80 }]]);
+    const msg = { id: 'scene', swipes, swipeTimes: [10, 20], mediaHistory: {
+        'scene:1': { images: [{ id: 'picture' }] },
+    } };
+    migrateMessageCardHistory(msg, gallery);
+    assert.deepEqual(msg.mediaHistory['scene:1:1'].images, [{ id: 'picture' }]);
+    assert.equal(msg.mediaHistory['scene:1'], undefined);
 });

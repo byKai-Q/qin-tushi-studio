@@ -1132,11 +1132,13 @@ async function bootstrap() {
 
     const authed = await store.init();
     if (location.pathname === '/tela' || location.pathname === '/tela/') store.activeView = 'tela';
+    if (new URLSearchParams(location.search).has('agentAction')) store.activeView = 'workshop';
     if (!authed) {
         // 这台设备第一次打开：先套上默认招牌主题再出登录页，免得登录页出来后再变一次色
         if (!hadCachedProfile) applyActiveTheme();
         renderAuthGateOverlay(async () => {
             await store.init();
+            if (new URLSearchParams(location.search).has('agentAction')) store.activeView = 'workshop';
             syncClientUrls();
             renderApp();
             maybeShowOnboarding(ctx);

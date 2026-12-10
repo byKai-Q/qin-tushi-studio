@@ -36,7 +36,7 @@ import { CLOUD_VIDEO_INLINE_LIMIT, CUSTOM_MEDIA_PROTOCOL, cloudReferenceSettings
 import { cloudEditProblem } from './core/director-cloud-edit.js';
 import { requestTela, telaPrivacyEnabled, telaWorkspaceMediaPath, uploadTelaAsset, waitForTelaPoll } from './core/tela-client.js';
 import { computeTelaFrameSize, normalizeTelaFrameScale, telaStoryboardSizeSettings } from './core/tela-frame-size.js';
-import { comfyVideoMediaFormat, resolveComfyVideoMediaBindings } from './core/comfy-video-media.js';
+import { comfyVideoMediaFormat, resolveComfyVideoMediaBindings, uploadComfyMediaInput } from './core/comfy-video-media.js';
 import { normalizeGenerationDurationMs } from './core/generation-timing.js';
 import { getLanguage, t } from './i18n.js';
 
@@ -489,6 +489,7 @@ export class StudioQueueEngine {
             pipelineMode: cloudEdit ? 'cloud_edit' : params.pipelineMode || 'h3_fast',
             loraPreset: params.loraPreset || 'clean_edit',
             lockOutsideMask: Boolean(params.lockOutsideMask),
+            maskPreprocessed: Boolean(params.maskPreprocessed),
             mossDenoise: Number(params.mossDenoise) || 0.34,
             mossSpeedMode: params.mossSpeedMode || 'fast_8steps',
             baseDataUrl: params.baseDataUrl || '',
@@ -1406,23 +1407,9 @@ export class StudioQueueEngine {
     }
 
     async _uploadComfyVideoMaterial(task, client, material, kind, label) {
-        const { blob, name } = material;
-        const format = comfyVideoMediaFormat(blob, name, kind);
-        if (!format) throw new Error(`${label}的文件类型不支持。`);
         const { signal } = this._workspaceOptions(task);
-        const filename = `qin_video_${Date.now()}_${Math.random().toString(36).slice(2, 8)}.${format.extension}`;
-        const payload = blob.type === format.mime ? blob : new Blob([blob], { type: format.mime });
-        // ComfyUI 的文件上传端点也接收视频，LoadVideo 和 VHS 的文件下拉从 input 根目录读取。
         const subfolder = kind === 'images' ? 'st_video_frames' : '';
-        const form = new FormData();
-        form.append('image', payload, filename);
-        form.append('type', 'input');
-        if (subfolder) form.append('subfolder', subfolder);
-        form.append('overwrite', 'false');
-        const uploaded = await client.requestJson('/upload/image', { method: 'POST', body: form, signal });
-        const savedFolder = uploaded.subfolder ?? subfolder;
-        const savedName = uploaded.name || filename;
-        return savedFolder ? `${savedFolder}/${savedName}` : savedName;
+        return uploadComfyMediaInput(client, material, kind, { signal, label, subfolder });
     }
 
     async _executeVideoTask(task, onProgress) {
@@ -1665,10 +1652,11 @@ export class StudioQueueEngine {
             const h3Built = buildH3EditWorkflow({
                 baseFilename,
                 refFilenames,
-                maskFilename: task.pipelineMode === 'h3_fast' ? maskFilename : null,
+                maskFilename: task.pipelineMode === 'h3_fast' || task.maskPreprocessed ? maskFilename : null,
                 prompt: task.prompt,
                 seed: task.seed ?? undefined,
-                lockOutsideMask: task.pipelineMode === 'h3_fast' && task.lockOutsideMask,
+                lockOutsideMask: (task.pipelineMode === 'h3_fast' || task.maskPreprocessed) && task.lockOutsideMask,
+                maskPreprocessed: task.maskPreprocessed,
             });
             finalSeed = h3Built.seed;
             const h3Res = await directorComfyClient.executePrompt(h3Built.graph, {
@@ -1701,6 +1689,7 @@ export class StudioQueueEngine {
                     speedMode: task.mossSpeedMode,
                     seed: task.seed ?? undefined,
                     lockOutsideMask: task.lockOutsideMask,
+                    maskPreprocessed: task.maskPreprocessed,
                     sourceWidth: task.baseWidth,
                     sourceHeight: task.baseHeight,
                 });
@@ -1731,6 +1720,7 @@ export class StudioQueueEngine {
                 speedMode: task.mossSpeedMode,
                 seed: task.seed ?? undefined,
                 lockOutsideMask: task.lockOutsideMask,
+                maskPreprocessed: task.maskPreprocessed,
                 sourceWidth: task.baseWidth,
                 sourceHeight: task.baseHeight,
             });

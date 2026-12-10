@@ -59,6 +59,7 @@ async function startAgent(t, provider, reply, profile = {}) {
         comfyUrl: upstream,
         llm: { activeProfileId: 'mock', profiles: [{ id: 'mock', provider, baseUrl: upstream, model: 'mock-model', apiKey: 'mock-key', ...profile }] },
     } });
+    await api('/api/studio/agent/permissions', 'POST', { mode: 3, confirmHigh: true });
     const { session } = await api(SESSIONS, 'POST', { kind: 'workshop', skillIds: ['builtin_comfy_core'] });
     const sessionPath = `${SESSIONS}/${session.id}`;
     const file = path.join(dir, 'users', 'local_owner', 'agent', 'sessions', `${session.id}.json`);
@@ -176,7 +177,7 @@ test('AI 伙伴 Gemini 续传签名工具 Part，读取隐式缓存量', async t
     const done = await studio.chat({ text: '记住镜头设置' });
     await studio.chat({ text: '再看一遍' });
     const [first, second, resumed] = studio.seen;
-    assert.match(first.url, /\/v1beta\/models\/mock-model:generateContent/);
+    assert.match(first.url, /\/v1beta\/models\/mock-model:streamGenerateContent\?.*alt=sse/);
     assert.deepEqual(second.body.systemInstruction, first.body.systemInstruction);
     assert.deepEqual(second.body.contents[1].parts, [part]);
     assert.match(second.body.contents[2].parts[0].functionResponse.response.context, /长期记忆更新[^]*保留自然光/);

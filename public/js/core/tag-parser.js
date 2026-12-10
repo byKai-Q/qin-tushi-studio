@@ -4,6 +4,7 @@
  */
 
 import { t as tr } from '../i18n.js';
+import { maskMarkdownCode } from './markdown-code-ranges.js';
 
 /** 内置常用包裹标签预设 */
 export const TAG_PRESETS = {
@@ -331,7 +332,7 @@ export function buildTagRegExp(config = {}) {
  * @param {object} config 标签捕捉配置
  * @returns {Array<{ index: number, rawMatch: string, rawInner: string, prompt: string, startOffset: number, endOffset: number }>}
  */
-export function parsePromptTags(text, config = {}) {
+export function parsePromptTags(text, config = {}, scan = text) {
     if (typeof text !== 'string' || !text.trim()) return [];
 
     let regex;
@@ -349,32 +350,38 @@ export function parsePromptTags(text, config = {}) {
     let match;
     let guard = 0;
 
-    while ((match = regex.exec(text)) !== null) {
+    while ((match = regex.exec(scan)) !== null) {
         if (customRegex && ++guard > 200) break;
-
         // 避免零宽正则死循环
         if (match[0].length === 0) {
             regex.lastIndex += 1;
             continue;
         }
 
-        const rawInner = match.length > 1 && match[1] !== undefined ? match[1] : match[0];
-        const nested = nestedOpener?.exec(rawInner);
+        const scannedInner = match[1] ?? match[0];
+        if (customRegex && scan !== text && (match[0].includes('\0') || scannedInner.includes('\0'))) continue;
+        const startOffset = match.index;
+        const endOffset = startOffset + match[0].length;
+        const rawMatch = text.slice(startOffset, endOffset);
+        const nested = nestedOpener?.exec(scannedInner);
         if (nested) {
             regex.lastIndex = match.index + openingTag.length + nested.index;
             continue;
         }
+        const rawInner = openingTag && scan !== text
+            ? rawMatch.slice(openingTag.length, openingTag.length + scannedInner.length)
+            : scannedInner;
         if (!cleanPromptText(rawInner)) continue;
         const prompt = preservePromptLines(rawInner);
         if (!prompt) continue;
 
         matches.push({
             index: matches.length,
-            rawMatch: match[0],
+            rawMatch,
             rawInner,
             prompt,
-            startOffset: match.index,
-            endOffset: match.index + match[0].length,
+            startOffset,
+            endOffset,
         });
     }
 
@@ -427,24 +434,27 @@ export function buildVideoTagRegExp(config = {}) {
     return new RegExp(`${escapeRegExp(startTag)}([\\s\\S]*?)${escapeRegExp(endTag)}`, flags);
 }
 
-function readFollowingVideo(text, config) {
+function readFollowingVideo(text, config, scan = text) {
     const videoStart = config.videoStartTag ?? '[video]';
     const videoEnd = config.videoEndTag ?? '[/video]';
     if (!videoStart || !videoEnd) return null;
     const flags = config.caseSensitive ? '' : 'i';
-    const opening = new RegExp(`^(\\s*)${escapeRegExp(videoStart)}`, flags).exec(text);
+    const opening = new RegExp(`^(\\s*)${escapeRegExp(videoStart)}`, flags).exec(scan);
     if (!opening) return null;
     const nextImage = (config.mode || 'tag_pair') === 'tag_pair' ? config.startTag ?? '<image>' : '';
     const altImage = alternateBracketTagConfig(config)?.startTag;
     const nextTags = [videoEnd, nextImage, altImage, config.mediaStartTag ?? '<media>', config.mediaEndTag ?? '</media>'].filter(Boolean);
     if (videoStart !== videoEnd) nextTags.push(videoStart);
     const body = text.slice(opening[0].length);
-    const boundary = new RegExp(nextTags.map(escapeRegExp).join('|'), flags).exec(body);
+    const scannedBody = scan.slice(opening[0].length);
+    const boundary = new RegExp(nextTags.map(escapeRegExp).join('|'), flags).exec(scannedBody);
     const closed = boundary && (config.caseSensitive ? boundary[0] === videoEnd : boundary[0].toLowerCase() === videoEnd.toLowerCase());
+    const codeStart = scan === text ? -1 : scannedBody.indexOf('\0');
+    const end = Math.min(boundary?.index ?? body.length, !closed && codeStart >= 0 ? codeStart : body.length);
     return {
-        prompt: preservePromptLines(body.slice(0, boundary?.index ?? body.length)),
+        prompt: preservePromptLines(body.slice(0, end)),
         startOffset: opening[1].length,
-        length: opening[0].length + (boundary?.index ?? body.length) + (closed ? videoEnd.length : 0),
+        length: opening[0].length + end + (closed ? videoEnd.length : 0),
         incomplete: !closed,
     };
 }
@@ -466,15 +476,15 @@ function disjointPrompts(images, videos) {
 }
 
 // 复合包漏闭合或未使用外层时，合并相邻的完整画面和视频提示词。
-function recoverAdjacentMedia(text, image, config) {
+function recoverAdjacentMedia(text, scan, image, config) {
     const mediaStart = config.mediaStartTag ?? '<media>';
     const mediaEnd = config.mediaEndTag ?? '</media>';
     const flags = config.caseSensitive ? '' : 'i';
     const opener = mediaStart && mediaEnd
-        ? new RegExp(`${escapeRegExp(mediaStart)}\\s*$`, flags).exec(text.slice(0, image.startOffset))
+        ? new RegExp(`${escapeRegExp(mediaStart)}\\s*$`, flags).exec(scan.slice(0, image.startOffset))
         : null;
     if (!opener && config.legacyCardSlots) return null;
-    const video = readFollowingVideo(text.slice(image.endOffset), config);
+    const video = readFollowingVideo(text.slice(image.endOffset), config, scan.slice(image.endOffset));
     if (!opener && !video) return null;
     const startOffset = opener?.index ?? image.startOffset;
     const endOffset = image.endOffset + (video?.length || 0);
@@ -526,7 +536,7 @@ function splitMediaChain(card, children, text, firstExtraSlot) {
     return items;
 }
 
-function connectMediaFrames(cards, text, config) {
+function connectMediaFrames(cards, text, scan, config) {
     const alt = alternateBracketTagConfig(config);
     const openTags = [
         config.startTag ?? '<image>', alt?.startTag,
@@ -544,7 +554,7 @@ function connectMediaFrames(cards, text, config) {
         if (!motion || !image || motion.endOffset > image.startOffset) continue;
         const gap = text.slice(motion.endOffset, image.startOffset);
         // 外层漏闭合时只接相邻标签。不跳过空的标签占位，防止接错后面的帧。
-        if (sameMedia ? tagBoundary.test(gap) : gap.trim()) continue;
+        if (sameMedia ? tagBoundary.test(scan.slice(motion.endOffset, image.startOffset)) : gap.trim()) continue;
         source.lastFrameSlot = target.index;
         source.mediaGroup ??= source.index;
         target.mediaGroup = source.mediaGroup;
@@ -553,6 +563,7 @@ function connectMediaFrames(cards, text, config) {
 
 /** 流式输出时，未成卡的提示词暂不排进正文。调用方传入最后一张已解析卡片之后的文本。 */
 export function streamingProsePrefix(tail, config = {}) {
+    const scan = maskMarkdownCode(tail);
     const pairs = [];
     if (config.videoEnabled !== false) {
         pairs.push([config.mediaStartTag ?? '<media>', config.mediaEndTag ?? '</media>']);
@@ -563,16 +574,16 @@ export function streamingProsePrefix(tail, config = {}) {
         const alt = alternateBracketTagConfig(config);
         if (alt) pairs.push([alt.startTag, alt.endTag]);
     }
+    const suffix = config.caseSensitive ? scan : scan.toLowerCase();
     let end = tail.length;
     for (const [open, close] of pairs) {
         if (!open || !close) continue;
         const flags = config.caseSensitive ? 'g' : 'gi';
-        const starts = [...tail.matchAll(new RegExp(escapeRegExp(open), flags))];
+        const starts = [...scan.matchAll(new RegExp(escapeRegExp(open), flags))];
         const last = starts.at(-1);
-        if (last && !new RegExp(escapeRegExp(close), flags).test(tail.slice(last.index + open.length))) {
+        if (last && !new RegExp(escapeRegExp(close), flags).test(scan.slice(last.index + open.length))) {
             end = Math.min(end, last.index);
         }
-        const suffix = config.caseSensitive ? tail : tail.toLowerCase();
         const needle = config.caseSensitive ? open : open.toLowerCase();
         for (let length = Math.min(needle.length - 1, suffix.length); length >= 2; length--) {
             if (!suffix.endsWith(needle.slice(0, length))) continue;
@@ -595,9 +606,30 @@ export function streamingProsePrefix(tail, config = {}) {
  */
 export function parseMediaAndPromptTags(text, config = {}) {
     if (typeof text !== 'string' || !text.trim()) return [];
+    const scan = maskMarkdownCode(text);
+    const cards = collectMediaCards(text, scan, config);
+    if (scan === text || !cards.length) return cards;
 
+    // 旧版也给代码示例分配了槽位。真实卡沿用原来锚定的编号，已生成的素材可继续按旧键回挂。
+    function anchor(card) {
+        const span = card.promptSpans.find(part => part.kind === (card.prompt ? 'image' : 'video'));
+        return `${span.kind}:${span.startOffset}`;
+    }
+    const previous = collectMediaCards(text, text, config);
+    const oldSlots = new Map(previous.map(card => [anchor(card), card.index]));
+    let newSlot = previous.length;
+    const slots = new Map(cards.map(card => [card.index, oldSlots.get(anchor(card)) ?? newSlot++]));
+    for (const card of cards) {
+        card.index = slots.get(card.index);
+        if (card.lastFrameSlot != null) card.lastFrameSlot = slots.get(card.lastFrameSlot);
+        if (card.mediaGroup != null) card.mediaGroup = slots.get(card.mediaGroup);
+    }
+    return cards;
+}
+
+function collectMediaCards(text, scan, config) {
     if (config.videoEnabled === false) {
-        return parsePromptTags(text, config).map((item, idx) => ({
+        return parsePromptTags(text, config, scan).map((item, idx) => ({
             ...item,
             index: idx,
             kind: 'image_only',
@@ -626,7 +658,7 @@ export function parseMediaAndPromptTags(text, config = {}) {
         const nestedOpener = new RegExp(escapeRegExp(mediaStart), config.caseSensitive ? '' : 'i');
         let m;
         let guard = 0;
-        while ((m = mediaRegex.exec(text)) !== null) {
+        while ((m = mediaRegex.exec(scan)) !== null) {
             guard += 1;
             if (guard > 200) break;
             if (m[0].length === 0) {
@@ -635,23 +667,25 @@ export function parseMediaAndPromptTags(text, config = {}) {
             }
             const startOffset = m.index;
             const endOffset = m.index + m[0].length;
-            const rawInner = m.length > 1 && m[1] !== undefined ? m[1] : m[0];
+            const scannedInner = m[1] ?? m[0];
+            const innerStartOffset = startOffset + mediaStart.length;
+            const rawInner = text.slice(innerStartOffset, innerStartOffset + scannedInner.length);
             // 上一包漏写闭合符时，让下一包独立成卡，避免前一包借走它的结束标签。
-            const nested = nestedOpener.exec(rawInner);
+            const nested = nestedOpener.exec(scannedInner);
             if (nested) {
                 mediaRegex.lastIndex = startOffset + mediaStart.length + nested.index;
                 continue;
             }
 
-            let innerImages = parsePromptTags(rawInner, config);
+            let innerImages = parsePromptTags(rawInner, config, scannedInner);
             // 模型常把图片标签写成和视频标签同风格的另一种括号（[image] ↔ <image>），配置的标签没命中时兜底
             const altCfg = innerImages.length ? null : alternateBracketTagConfig(config);
-            if (altCfg) innerImages = parsePromptTags(rawInner, altCfg);
-            const innerVideos = parsePromptTags(rawInner, videoConfig);
+            if (altCfg) innerImages = parsePromptTags(rawInner, altCfg, scannedInner);
+            const innerVideos = parsePromptTags(rawInner, videoConfig, scannedInner);
             const lastVideoEnd = innerVideos.at(-1)?.endOffset || 0;
-            const videoOpener = videoOpenerPattern?.exec(rawInner.slice(lastVideoEnd));
+            const videoOpener = videoOpenerPattern?.exec(scannedInner.slice(lastVideoEnd));
             const videoStartOffset = lastVideoEnd + (videoOpener?.index || 0);
-            const partialVideo = videoOpener ? readFollowingVideo(rawInner.slice(videoStartOffset), config) : null;
+            const partialVideo = videoOpener ? readFollowingVideo(rawInner.slice(videoStartOffset), config, scannedInner.slice(videoStartOffset)) : null;
             if (partialVideo) innerVideos.push({ ...partialVideo, startOffset: videoStartOffset, endOffset: videoStartOffset + partialVideo.length });
             const children = disjointPrompts(innerImages, innerVideos);
             const imagePrompt = children.find(item => item.kind === 'image')?.prompt || '';
@@ -661,12 +695,11 @@ export function parseMediaAndPromptTags(text, config = {}) {
             if (!imagePrompt && !videoPrompt) continue;
 
             containerRanges.push({ start: startOffset, end: endOffset });
-            const innerStartOffset = startOffset + mediaStart.length;
             const card = {
                 index: 0,
                 kind: 'media_bundle',
                 hasVideo: Boolean(videoPrompt),
-                rawMatch: m[0],
+                rawMatch: text.slice(startOffset, endOffset),
                 rawInner,
                 prompt: imagePrompt,
                 videoPrompt,
@@ -682,17 +715,17 @@ export function parseMediaAndPromptTags(text, config = {}) {
     }
 
     // 2. 再扫描全文中的独立图片标签，自动剔除落在大标签区间内的内容防止重复生成两张卡
-    let allImageMatches = parsePromptTags(text, config);
+    let allImageMatches = parsePromptTags(text, config, scan);
     const inContainer = img => containerRanges.some(range => img.startOffset < range.end && img.endOffset > range.start);
     const outsideCount = allImageMatches.filter(img => !inContainer(img)).length;
     if (!outsideCount) {
         // 同上：全文没有配置风格的独立图片标签时，兼容另一种括号写法
         const altCfg = alternateBracketTagConfig(config);
-        if (altCfg) allImageMatches = [...allImageMatches, ...parsePromptTags(text, altCfg)];
+        if (altCfg) allImageMatches = [...allImageMatches, ...parsePromptTags(text, altCfg, scan)];
     }
     for (const img of allImageMatches) {
         if (inContainer(img)) continue;
-        combined.push(recoverAdjacentMedia(text, img, config) || {
+        combined.push(recoverAdjacentMedia(text, scan, img, config) || {
             ...img,
             kind: 'image_only',
             hasVideo: false,
@@ -704,7 +737,7 @@ export function parseMediaAndPromptTags(text, config = {}) {
     // 独立视频卡片支持文生视频，已与画面合并的视频不会再次出卡。
     if (!config.legacyCardSlots) {
         const ranges = [...combined];
-        for (const video of parsePromptTags(text, videoConfig)) {
+        for (const video of parsePromptTags(text, videoConfig, scan)) {
             if (ranges.some(card => video.startOffset < card.endOffset && video.endOffset > card.startOffset)) continue;
             combined.push({ ...video, kind: 'media_bundle', hasVideo: true, prompt: '', videoPrompt: video.prompt, promptSpans: [promptSpan('video', video)] });
         }
@@ -721,7 +754,7 @@ export function parseMediaAndPromptTags(text, config = {}) {
         firstExtraSlot += chain.length - 1;
         return chain;
     });
-    connectMediaFrames(cards, text, config);
+    connectMediaFrames(cards, text, scan, config);
     return cards;
 }
 

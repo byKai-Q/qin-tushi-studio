@@ -25,7 +25,7 @@ const controlRoles = [
     ['referenceImages', /(?:^|[^a-z])(?:ref|reference)(?:[ _-]*(?:img|image|picture))?(?:[^a-z]|$)|参考图|参考图片/i],
 ];
 
-function fieldKind(classType, inputKey, schema) {
+export function comfyMediaFieldKind(classType, inputKey, schema) {
     if (/load[ _-]*image[ _-]*(?:mask|batch|list)/i.test(classType)) return '';
     const rules = schema?.input?.required?.[inputKey]?.[1] || schema?.input?.optional?.[inputKey]?.[1] || {};
     if (rules.video_upload || rules.upload === 'video') return 'videos';
@@ -86,7 +86,7 @@ export function resolveComfyVideoMediaBindings(video = {}) {
         for (const inputKey of keys) {
             const value = node?.inputs?.[inputKey];
             if (value != null && typeof value !== 'string') continue;
-            const kind = fieldKind(classType, inputKey, schema);
+            const kind = comfyMediaFieldKind(classType, inputKey, schema);
             if (!kind) continue;
             const target = { slotId: `${nodeId}.${inputKey}`, nodeId, inputKey, title, defaultValue: value || '' };
             if (kind === 'images') target.role = inferImageRole(links, target);
@@ -125,4 +125,21 @@ export function resolveComfyVideoMediaBindings(video = {}) {
         result.referenceVideos = candidates.videos.map(item => take(candidates.videos, item.slotId)).filter(Boolean);
     }
     return result;
+}
+
+export async function uploadComfyMediaInput(client, { blob, name }, kind, { signal, label, prefix = 'qin_video', subfolder = '' } = {}) {
+    const format = comfyVideoMediaFormat(blob, name, kind);
+    if (!format) throw new Error(`${label || '素材'}的文件类型不支持。`);
+    const filename = `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}.${format.extension}`;
+    const payload = blob.type === format.mime ? blob : new Blob([blob], { type: format.mime });
+    const form = new FormData();
+    // ComfyUI 用同一个表单字段接收图片与视频。LoadVideo 与 VHS 通常从 input 根目录列出视频。
+    form.append('image', payload, filename);
+    form.append('type', 'input');
+    if (subfolder) form.append('subfolder', subfolder);
+    form.append('overwrite', 'false');
+    const uploaded = await client.requestJson('/upload/image', { method: 'POST', body: form, signal });
+    const savedFolder = uploaded.subfolder ?? subfolder;
+    const savedName = uploaded.name || filename;
+    return savedFolder ? `${savedFolder}/${savedName}` : savedName;
 }

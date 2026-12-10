@@ -14,6 +14,9 @@ import { showToast } from './ui-kit.js';
 import { bindModelPicker, renderModelPicker } from './model-picker.js';
 import { dismissElement } from './motion.js';
 import { formatPromptCacheUsage } from './core/llm-usage.js';
+import { handleAgentAction, mountAgentPermissions } from './agent-permissions.js';
+import { isLiveAgentTask, mergeAgentTask, renderAgentTaskCards } from './agent-task-cards.js';
+import { bindChatMarkdownCopy, preserveChatMarkdownScroll, renderChatMarkdown } from './chat-markdown.js';
 
 export const TOOL_LABELS = {
     get comfy_status() { return tr("查看 ComfyUI 状态", "Check ComfyUI status"); },
@@ -22,6 +25,7 @@ export const TOOL_LABELS = {
     get comfy_list_models() { return tr("列出模型文件", "List model files"); },
     get comfy_upload_image() { return tr("上传图片到 ComfyUI", "Upload image to ComfyUI"); },
     get comfy_history() { return tr("查看执行历史", "View execution history"); },
+    get background_task_status() { return tr('查询后台任务', 'Check background task'); },
     get workflow_get() { return tr("读取工作流", "Read workflow"); },
     get workflow_edit() { return tr("修改工作流", "Edit workflow"); },
     get workflow_set_json() { return tr("替换整个工作流", "Replace workflow"); },
@@ -56,19 +60,10 @@ function parseJson(text) {
     }
 }
 
-/** 极简 Markdown：代码块 / 行内代码 / 粗体 / 换行 */
-export function renderMiniMarkdown(text) {
-    const src = String(text || '');
-    const segs = src.split(/```[a-zA-Z0-9_-]*\n?([\s\S]*?)```/g);
-    return segs
-        .map((seg, i) => {
-            if (i % 2 === 1) return `<pre class="qin-md-pre">${escapeHtml(seg.replace(/\n$/, ''))}</pre>`;
-            return escapeHtml(seg)
-                .replace(/`([^`\n]+)`/g, '<code>$1</code>')
-                .replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>')
-                .replace(/\n/g, '<br>');
-        })
-        .join('');
+function isTaskReviewReply(message) {
+    return message.role === 'assistant' && message.backgroundReviewId && !message.synthetic
+        && !message.uiOnly && !message.toolCalls?.length
+        && typeof message.content === 'string' && Boolean(message.content.trim());
 }
 
 function summarizeArgs(name, args = {}) {
@@ -132,6 +127,11 @@ export function createAgentChat(opts) {
         webResearchSaving: false,
     };
     const reasoningBySession = new Map();
+    let streamedMessage = null;
+    let streamRenderQueued = false;
+    let taskTracker = null;
+    const submittedTasks = new Map();
+    const deliveredTaskMedia = new Set();
 
     const container = () => document.getElementById(opts.containerId);
     let followingLatest = true;
@@ -164,6 +164,189 @@ export function createAgentChat(opts) {
         const label = container()?.querySelector('.qin-agent-live-text');
         if (label) label.textContent = liveText();
     }
+    function renderStreamDelta() {
+        if (streamRenderQueued) return;
+        streamRenderQueued = true;
+        requestAnimationFrame(() => {
+            streamRenderQueued = false;
+            if (!streamedMessage || streamedMessage.sessionId !== ctl.session?.id) return;
+            const bubble = container()?.querySelector('[data-agent-stream-text]');
+            if (!bubble) return ctl.render();
+            // 只刷新正在输出的气泡，保留阅读位置、输入法及已展开的工具详情。
+            preserveChatMarkdownScroll(bubble, () => {
+                bubble.innerHTML = renderChatMarkdown(streamedMessage.content);
+            });
+            if (followingLatest) ctl.scrollToLatest();
+        });
+    }
+
+    function currentTracker(tracker) {
+        return tracker && tracker === taskTracker && tracker.root.isConnected &&
+            tracker.workspaceId === store.auth.user?.userId && tracker.sessionId === ctl.session?.id;
+    }
+
+    function taskCacheKey(task) {
+        return JSON.stringify([store.auth.user?.userId, task.session_id, task.action_id]);
+    }
+
+    function requestTaskStatus(action) {
+        const label = action.label || action.name || tr('后台任务', 'background task');
+        const question = tr(
+            `请告诉我「${label}」（任务 ${action.action_id}）的当前进度或结果。只查询状态。`,
+            tr.format`What is the current progress or result for ${label} (task ${action.action_id})? Check status only.`,
+        );
+        const box = container()?.querySelector('textarea');
+        if (ctl.running || ctl.draft.trim()) {
+            ctl.draft = [ctl.draft.trimEnd(), question].filter(Boolean).join('\n');
+            if (box) {
+                box.value = ctl.draft;
+                box.focus();
+            }
+        } else {
+            void ctl.send(question, { statusOnly: true });
+        }
+    }
+
+    async function openTaskMedia(tracker, id) {
+        let item = store.gallery.find(candidate => candidate.id === id);
+        if (!item) {
+            try {
+                const { items } = await studioApi.getGallery({ workspaceId: tracker.workspaceId });
+                item = items?.find(candidate => candidate.id === id);
+            } catch (error) {
+                if (currentTracker(tracker)) showToast(error.message, 'error');
+                return;
+            }
+        }
+        if (!currentTracker(tracker)) return;
+        if (item) opts.onOpenMedia?.(item);
+        else showToast(tr('素材库里已找不到这项成品。', 'This output is no longer in the library.'), 'info');
+    }
+
+    async function cancelTask(tracker, action) {
+        if (!currentTracker(tracker) || tracker.cancelling.has(action.action_id)) return;
+        tracker.cancelling.add(action.action_id);
+        renderTasks(tracker);
+        try {
+            const result = await studioApi.agentCancelAction(action.action_id, tracker.workspaceId);
+            if (currentTracker(tracker) && result?.action) acceptTask(tracker, result.action);
+        } catch (error) {
+            if (currentTracker(tracker)) showToast(error.message, 'error');
+        } finally {
+            tracker.cancelling.delete(action.action_id);
+            if (currentTracker(tracker)) {
+                renderTasks(tracker);
+                scheduleTaskPoll(tracker, 0);
+            }
+        }
+    }
+
+    function renderTasks(tracker) {
+        if (!currentTracker(tracker)) return;
+        const tasks = Array.from(tracker.actions.values()).sort((a, b) => b.created_at - a.created_at);
+        const lastUserAt = ctl.session?.messages?.findLast(message => message.role === 'user' && !message.synthetic)?.at || 0;
+        renderAgentTaskCards(tracker.root, tasks, {
+            ask: requestTaskStatus,
+            cancel: action => cancelTask(tracker, action),
+            openMedia: id => openTaskMedia(tracker, id),
+            cancelling: tracker.cancelling,
+            lastUserAt,
+        });
+    }
+
+    function acceptTask(tracker, task, options) {
+        if (!task?.background || !task.action_id || task.session_id !== tracker.sessionId) return;
+        const current = tracker.actions.get(task.action_id);
+        const merged = mergeAgentTask(current, task, options);
+        if (merged === current) return;
+        tracker.actions.set(task.action_id, merged);
+        if (merged.review_status === 'completed' && current?.review_status !== 'completed') tracker.unconfirmedReviews.set(merged.action_id, 3);
+        if ((!isLiveAgentTask(merged) || merged.status === 'completed') &&
+            (merged.status !== current?.status || merged.review_status !== current?.review_status)) tracker.syncPending = true;
+        const key = taskCacheKey(merged);
+        for (const item of (merged.status === 'completed' && Array.isArray(merged.media) ? merged.media : [])) {
+            if (!item?.id || !/^\/media\//.test(item.url || '')) continue;
+            const mediaKey = JSON.stringify([tracker.workspaceId, item.id]);
+            if (deliveredTaskMedia.has(mediaKey)) continue;
+            deliveredTaskMedia.add(mediaKey);
+            if (deliveredTaskMedia.size > 256) deliveredTaskMedia.delete(deliveredTaskMedia.values().next().value);
+            if (!store.gallery.some(candidate => candidate.id === item.id)) store.prependGalleryItem(item);
+            if (submittedTasks.has(key)) opts.onMedia?.(item, submittedTasks.get(key));
+        }
+        if (!isLiveAgentTask(merged)) submittedTasks.delete(key);
+    }
+
+    async function pollTasks(tracker) {
+        if (!currentTracker(tracker) || tracker.polling) return;
+        tracker.polling = true;
+        let retry = 0;
+        const beforePoll = new Map(tracker.actions);
+        try {
+            const options = { workspaceId: tracker.workspaceId, signal: AbortSignal.any([tracker.abort.signal, AbortSignal.timeout(5500)]) };
+            const snapshot = await studioApi.agentSessionActions(tracker.sessionId, options);
+            if (!currentTracker(tracker)) return;
+            for (const action of snapshot?.actions || []) {
+                acceptTask(tracker, action, { snapshot: tracker.actions.get(action.action_id) !== beforePoll.get(action.action_id) });
+            }
+            if (tracker.wasServerRunning && !snapshot.running) tracker.syncPending = true;
+            tracker.wasServerRunning = Boolean(snapshot.running);
+            tracker.reviewing = Boolean(snapshot.reviewing);
+            renderTasks(tracker);
+            if (activeTurn?.sessionId === tracker.sessionId && !activeTurn.started) refreshLiveText();
+            if (tracker.syncPending && !snapshot.running && !ctl.running && !ctl.loading && !ctl.webResearchSaving) {
+                const session = ctl.session;
+                const runningTurn = lastTurn;
+                const refreshed = await studioApi.agentGetSession(tracker.sessionId, options);
+                if (!currentTracker(tracker) || ctl.running || ctl.session !== session || lastTurn !== runningTurn) return;
+                if (refreshed?.session && !refreshed.running) {
+                    const previousLast = session.messages?.at(-1)?.id;
+                    ctl.session = refreshed.session;
+                    for (const [id, attempts] of tracker.unconfirmedReviews) {
+                        const replyId = tracker.actions.get(id)?.review_reply_id;
+                        const confirmed = ctl.session.messages?.some(message =>
+                            message.backgroundReviewId === id && isTaskReviewReply(message) && (!replyId || message.id === replyId));
+                        if (confirmed || attempts <= 1) tracker.unconfirmedReviews.delete(id);
+                        else tracker.unconfirmedReviews.set(id, attempts - 1);
+                    }
+                    tracker.syncPending = tracker.unconfirmedReviews.size > 0;
+                    if (previousLast !== ctl.session.messages?.at(-1)?.id) ctl.render();
+                }
+            }
+        } catch (error) {
+            if ([401, 403, 404].includes(error.status)) tracker.stopped = true;
+            else retry = 4500;
+        } finally {
+            tracker.polling = false;
+            if (currentTracker(tracker)) {
+                const busy = tracker.wasServerRunning || tracker.reviewing || tracker.syncPending || [...tracker.actions.values()].some(isLiveAgentTask);
+                scheduleTaskPoll(tracker, retry || (busy ? 1100 : 6500));
+            }
+        }
+    }
+
+    function scheduleTaskPoll(tracker, delay) {
+        if (!currentTracker(tracker) || tracker.stopped || tracker.polling) return;
+        clearTimeout(tracker.timer);
+        tracker.timer = setTimeout(() => void pollTasks(tracker), delay);
+    }
+
+    function attachTasks(root) {
+        const workspaceId = store.auth.user?.userId;
+        const sessionId = ctl.session?.id;
+        if (taskTracker?.root === root && taskTracker.workspaceId === workspaceId && taskTracker.sessionId === sessionId) return renderTasks(taskTracker);
+        if (taskTracker) {
+            clearTimeout(taskTracker.timer);
+            taskTracker.abort.abort();
+            taskTracker = null;
+        }
+        root.hidden = true;
+        root.querySelector('[data-agent-task-list]').replaceChildren();
+        root.querySelector('[data-agent-task-archive-list]').replaceChildren();
+        root.querySelector('[data-agent-task-archive]').open = false;
+        if (!workspaceId || !sessionId) return;
+        taskTracker = { root, workspaceId, sessionId, actions: new Map(), unconfirmedReviews: new Map(), cancelling: new Set(), abort: new AbortController() };
+        scheduleTaskPoll(taskTracker, 0);
+    }
 
     ctl.ensureLoaded = async () => {
         const uid = store.auth.user?.userId || '';
@@ -171,6 +354,7 @@ export function createAgentChat(opts) {
         ctl.loading = true;
         ctl.showReasoning = false;
         reasoningBySession.clear();
+        streamedMessage = null;
         ctl.session = null;
         ctl.sessions = [];
         try {
@@ -257,16 +441,18 @@ export function createAgentChat(opts) {
     };
 
     let activeTurn = null;
+    let lastTurn = null;
     ctl.stop = async () => {
         const turn = activeTurn;
-        if (turn?.sent && turn.workspaceId === store.auth.user?.userId) {
+        if (turn?.started && turn.workspaceId === store.auth.user?.userId) {
             const result = await studioApi.agentStopSession(turn.sessionId).catch(() => null);
             if (result?.stopped) return;
         }
         turn?.abort.abort();
     };
 
-    ctl.send = async rawText => {
+    ctl.send = async (rawText, { statusOnly = false } = {}) => {
+        const queryOnly = statusOnly;
         const submittedDraft = ctl.draft;
         const text = String(rawText ?? ctl.draft).trim();
         if (ctl.running || ctl.webResearchSaving) return;
@@ -277,7 +463,7 @@ export function createAgentChat(opts) {
             return;
         }
         const turn = { workspaceId, sessionId: null, sent: false, abort: new AbortController() };
-        activeTurn = turn;
+        lastTurn = activeTurn = turn;
         const { signal } = turn.abort;
         let accepted = false;
         let clearedDraft = false;
@@ -288,13 +474,22 @@ export function createAgentChat(opts) {
         ctl.runInfo = null;
         ctl.render();
         try {
-            const context = opts.capture?.();
+            let context;
+            if (!statusOnly) {
+                try {
+                    context = opts.capture?.();
+                } catch (error) {
+                    if (opts.kind !== 'edit' || !text || !taskTracker?.actions.size || !currentTracker(taskTracker)) throw error;
+                    // 已恢复的精修会话允许继续追问，即使原画布已不在当前页面。
+                    statusOnly = true;
+                }
+            }
             const session = await ctl.ensureSession();
             if (workspaceId !== store.auth.user?.userId) return;
             signal.throwIfAborted();
             turn.sessionId = session.id;
             previousUserId = (session.messages || []).findLast(m => m.role === 'user' && !m.synthetic)?.id;
-            const prep = (await opts.prepare?.(session, text, context, { signal })) || {};
+            const prep = statusOnly ? {} : (await opts.prepare?.(session, text, context, { signal })) || {};
             await store.flushConfigSave();
             if (workspaceId !== store.auth.user?.userId) return;
             signal.throwIfAborted();
@@ -306,7 +501,9 @@ export function createAgentChat(opts) {
                 const draftBox = container()?.querySelector('textarea');
                 if (draftBox) draftBox.value = '';
             }
-            ctl.status = () => tr("发送中...", "Sending...");
+            ctl.status = () => taskTracker?.sessionId === turn.sessionId && taskTracker.reviewing
+                ? tr('消息已提交，等待本次验收结束…', 'Message submitted. Waiting for the current review…')
+                : tr("发送中...", "Sending...");
             ctl.render({ jumpToLatest: true });
             turn.sent = true;
             await studioApi.agentChat(
@@ -316,22 +513,32 @@ export function createAgentChat(opts) {
                     contextText: prep.contextText || '',
                     attachmentIds: prep.attachmentIds || [],
                     graph: prep.graph,
-                    comfyUrl: opts.getComfyUrl?.() || store.getAgentComfyUrl(),
+                    comfyUrl: statusOnly ? session.comfyUrl || store.getAgentComfyUrl() : opts.getComfyUrl?.() || store.getAgentComfyUrl(),
                     profileId: profile.id,
                     model: profile.model,
                     showReasoning: ctl.showReasoning,
+                    ...(queryOnly ? { statusOnly: true } : {}),
                 },
                 {
                     signal,
                     onEvent: ev => {
+                        turn.started = true;
                         if (ev.type === 'message' && ev.message.role === 'user' && !ev.message.synthetic) accepted = true;
                         if (workspaceId !== store.auth.user?.userId) return;
+                        if (ev.type === 'action' && ev.action?.background && ev.action.session_id === session.id && isLiveAgentTask(ev.action)) {
+                            const key = taskCacheKey(ev.action);
+                            if (!submittedTasks.has(key)) {
+                                submittedTasks.set(key, context);
+                                if (submittedTasks.size > 128) submittedTasks.delete(submittedTasks.keys().next().value);
+                            }
+                        }
                         if (ctl.session?.id === session.id || ev.type === 'media') ctl.handleEvent(ev, context);
                     },
                 },
             );
         } catch (err) {
             if (workspaceId !== store.auth.user?.userId) return;
+            streamedMessage = null;
             if (err?.name !== 'AbortError') showToast(err?.message || tr("AI 请求失败", "AI request failed"), 'error', 5000);
             if (turn.sent) {
                 ctl.status = () => tr('正在从工作室同步会话…', 'Recovering the session from the studio…');
@@ -358,15 +565,48 @@ export function createAgentChat(opts) {
             ctl.running = false;
             ctl.status = '';
             ctl.runInfo = null;
+            streamedMessage = null;
             activeTurn = null;
             ctl.render();
+            scheduleTaskPoll(taskTracker, 0);
         }
     };
 
     ctl.handleEvent = (ev, context) => {
         const s = ctl.session;
         switch (ev.type) {
+            case 'action': {
+                handleAgentAction(ev.action);
+                if (ev.action?.background && currentTracker(taskTracker)) {
+                    acceptTask(taskTracker, ev.action);
+                    renderTasks(taskTracker);
+                    scheduleTaskPoll(taskTracker, 0);
+                    return;
+                }
+                const { label, progress } = ev.action || {};
+                if (progress?.type !== 'comfy_admin_progress') return;
+                ctl.status = () => {
+                    const received = progress.received_bytes;
+                    const percent = progress.total_bytes && Number.isFinite(received) ? Math.min(100, Math.round(received * 100 / progress.total_bytes)) : null;
+                    return [label, percent === null ? '' : `${percent}%`].filter(Boolean).join(' · ');
+                };
+                return refreshLiveText();
+            }
+            case 'message_delta':
+                if (!s || !ev.messageId || typeof ev.delta !== 'string' || !ev.delta) return;
+                if (streamedMessage?.id !== ev.messageId) {
+                    streamedMessage = { id: ev.messageId, sessionId: s.id, role: 'assistant', content: '' };
+                    ctl.status = () => tr('正在回复…', 'Writing reply…');
+                    refreshLiveText();
+                }
+                streamedMessage.content += ev.delta;
+                return renderStreamDelta();
+            case 'message_delta_clear':
+                if (streamedMessage?.id !== ev.messageId) return;
+                streamedMessage = null;
+                break;
             case 'message':
+                if (streamedMessage?.id === ev.message.id) streamedMessage = null;
                 if (s && !ev.message.synthetic) {
                     s.messages = [...(s.messages || []), ev.message];
                     if (ctl.showReasoning && ev.reasoning && ev.message.role === 'assistant') {
@@ -409,7 +649,7 @@ export function createAgentChat(opts) {
                 return refreshLiveText();
             case 'media':
                 if (!ev.item) break;
-                store.prependGalleryItem(ev.item);
+                if (!store.gallery.some(candidate => candidate.id === ev.item.id)) store.prependGalleryItem(ev.item);
                 opts.onMedia?.(ev.item, context);
                 break;
             case 'memory':
@@ -419,9 +659,11 @@ export function createAgentChat(opts) {
                 showToast(tr(`已保存到本地工作流库：${ev.workflow?.name}`, tr.format`Saved to local workflow library: ${ev.workflow?.name}`), 'success');
                 break;
             case 'done':
+                streamedMessage = null;
                 if (ev.session) ctl.session = ev.session;
                 break;
             case 'error':
+                streamedMessage = null;
                 if (!ev.aborted) showToast(ev.error || tr("AI 执行出错", "AI execution failed"), 'error', 6000);
                 if (ev.session) ctl.session = ev.session;
                 else if (s) s.messages = [...(s.messages || []), { id: `err_${Date.now()}`, role: 'assistant', content: ev.aborted ? tr("（已手动停止）", "(Stopped manually)") : tr(`出错了：${ev.error}`, tr.format`Error: ${ev.error}`), isError: !ev.aborted, toolCalls: [] }];
@@ -436,7 +678,9 @@ export function createAgentChat(opts) {
     const renderMessages = () => {
         const s = ctl.session;
         const msgs = (s?.messages || []).filter(m => !m.synthetic && m.role !== 'tool');
+        if (streamedMessage && streamedMessage.sessionId === s?.id) msgs.push(streamedMessage);
         const toolMap = new Map((s?.messages || []).filter(m => m.role === 'tool').map(m => [m.toolCallId, m]));
+        const taskReplies = new Map(msgs.filter(isTaskReviewReply).map(m => [m.backgroundReviewId, m.id]));
         if (!msgs.length) {
             const tips = opts.quickPrompts || [];
             return `<div class="qin-agent-empty">
@@ -451,7 +695,7 @@ export function createAgentChat(opts) {
                 if (m.role === 'user') {
                     const atts = (m.attachmentIds || []).map(id => (s.attachments || []).find(a => a.id === id)).filter(Boolean);
                     return `<div class="qin-agent-msg is-user" data-agent-message="${escapeHtml(m.id)}">
-                        <div class="qin-agent-bubble">${renderMiniMarkdown(m.content)}</div>
+                        <div class="qin-agent-bubble qin-chat-markdown">${renderChatMarkdown(m.content)}</div>
                         ${atts.length ? `<div class="qin-agent-atts">${atts.map(a => `<img src="${escapeHtml(a.url)}" title="${escapeHtml(a.kind)} · ${escapeHtml(a.label || '')}" loading="lazy" />`).join('')}</div>` : ''}
                     </div>`;
                 }
@@ -489,9 +733,12 @@ export function createAgentChat(opts) {
                 const requestUsage = Object.hasOwn(m, 'requestUsage') ? formatPromptCacheUsage(m.requestUsage, { showInput: true }) : '';
                 const requestRoute = m.requestInfo?.api || '';
                 const requestId = m.requestInfo?.requestId || '';
+                const taskResult = taskReplies.get(m.backgroundReviewId) === m.id;
                 return `<div class="qin-agent-msg is-ai ${m.isError ? 'is-error' : ''}" data-agent-message="${escapeHtml(m.id)}">
+                    ${taskResult ? `<span class="qin-meta-dim">${tr('后台任务回报', 'Background task report')}</span>` : ''}
                     ${reasoning ? `<details class="qin-agent-tool" data-tc="reasoning:${escapeHtml(m.id)}"><summary>${tr("模型返回的思考摘要", "Model reasoning summary")}</summary><pre class="qin-md-pre">${escapeHtml(reasoning)}</pre></details>` : ''}
-                    ${m.content ? `<div class="qin-agent-bubble">${renderMiniMarkdown(m.content)}</div>` : ''}
+                    ${m.content ? `<div class="qin-agent-bubble qin-chat-markdown"${m === streamedMessage ? ' data-agent-stream-text' : ''}>${renderChatMarkdown(m.content)}</div>` : ''}
+                    ${taskResult ? `<div data-agent-review-result="${escapeHtml(m.backgroundReviewId)}" data-agent-review-message="${escapeHtml(m.id)}" hidden></div>` : ''}
                     ${tools ? `<div class="qin-agent-tools">${tools}</div>` : ''}
                     ${cacheUsage ? `<span class="qin-meta-dim">${escapeHtml(cacheUsage)}</span>` : ''}
                     ${requestUsage ? `<details class="qin-agent-tool" data-tc="usage:${escapeHtml(m.id)}">
@@ -534,6 +781,7 @@ export function createAgentChat(opts) {
                             ${icon(ctl.showSessions ? 'chevronUp' : 'chevronDown', 12)}
                         </button>
                         <div class="qin-btn-group">
+                            <button type="button" class="qin-btn-xs qin-agent-permission-trigger" data-agent-permission-open title="${tr('AI 操作权限', 'AI action permissions')}">${tr('权限', 'Permissions')}</button>
                             <button type="button" class="qin-icon-btn is-sm" data-agent-act="new" title="${tr("新建会话", "New session")}">${icon('plus', 13)}</button>
                             <button type="button" class="qin-icon-btn is-sm" data-agent-act="skills" title="${tr("技能包", "Skill packs")}">${icon('package', 13)}</button>
                         </div>
@@ -558,7 +806,18 @@ export function createAgentChat(opts) {
                     </div>
                 </div>
                 <div class="qin-agent-transcript">
-                    <div class="qin-agent-log" tabindex="0" role="region" aria-label="${tr('聊天记录', 'Chat history')}"><div class="qin-agent-log-messages">${ctl.loading ? `<div class="qin-skeleton-lines" role="status" aria-label="${tr("正在加载会话", "Loading session")}"><span></span><span></span><span></span></div>` : renderMessages()}</div></div>
+                    <div class="qin-agent-log" tabindex="0" role="region" aria-label="${tr('聊天记录', 'Chat history')}">
+                        <div class="qin-agent-log-messages">${ctl.loading ? `<div class="qin-skeleton-lines" role="status" aria-label="${tr("正在加载会话", "Loading session")}"><span></span><span></span><span></span></div>` : renderMessages()}</div>
+                        <section class="qin-agent-task-section" data-agent-tasks hidden>
+                            <h3>${tr('后台任务', 'Background tasks')}</h3>
+                            <div data-agent-task-list></div>
+                            <details class="qin-agent-task-archive" data-agent-task-archive hidden>
+                                <summary></summary>
+                                <div data-agent-task-archive-list></div>
+                            </details>
+                            <span class="qin-agent-task-announcement" data-agent-task-announcement role="status"></span>
+                        </section>
+                    </div>
                     <button type="button" class="qin-btn-xs qin-agent-jump-latest" data-agent-act="latest" hidden>${icon('chevronDown', 14)} ${tr('回到最新', 'Jump to latest')}</button>
                 </div>
                 <div class="qin-agent-status">
@@ -573,7 +832,6 @@ export function createAgentChat(opts) {
                     }
                 </div>
                 <div class="qin-agent-input">
-                    <div class="qin-meta-dim">${tr("工具进度实时更新，模型每步完成后显示该步正文。", "Tool progress updates in real time. The model's response appears after each step.")}</div>
                     <div class="qin-agent-chat-options">
                         <label class="qin-inline-row" title="${tr("仅显示服务商提供的摘要，刷新后清除。", "Shows provider-supplied summaries only, cleared on refresh.")}">
                             <input type="checkbox" data-agent-reasoning ${ctl.showReasoning ? 'checked' : ''} ${ctl.running ? 'disabled' : ''}><span>${tr("显示 API 思考摘要", "Show API reasoning summary")}</span>
@@ -601,17 +859,27 @@ export function createAgentChat(opts) {
             }
             const nextLog = nextPanel.querySelector('.qin-agent-log');
             prevLog.setAttribute('aria-label', nextLog.getAttribute('aria-label'));
-            prevMessages.replaceChildren(...nextLog.firstElementChild.childNodes);
+            const nextMessages = nextLog.firstElementChild;
+            const previousResults = new Map(Array.from(prevMessages.querySelectorAll('[data-agent-review-message]'),
+                target => [target.dataset.agentReviewMessage, target]));
+            for (const target of nextMessages.querySelectorAll('[data-agent-review-message]')) {
+                const previous = previousResults.get(target.dataset.agentReviewMessage);
+                if (previous) target.replaceWith(previous);
+            }
+            prevMessages.replaceChildren(...nextMessages.childNodes);
             input.querySelector('.qin-agent-input-bar').replaceWith(nextInput.querySelector('.qin-agent-input-bar'));
             input.querySelector('.qin-agent-chat-options').replaceWith(nextInput.querySelector('.qin-agent-chat-options'));
             oldTa.placeholder = nextInput.querySelector('textarea').placeholder;
-            input.querySelector('.qin-meta-dim').textContent = nextInput.querySelector('.qin-meta-dim').textContent;
         } else {
             el.replaceChildren(template.content);
         }
 
         const log = el.querySelector('.qin-agent-log');
         const messages = log.firstElementChild;
+        const taskSection = log.querySelector('[data-agent-tasks]');
+        taskSection.querySelector('h3').textContent = tr('后台任务', 'Background tasks');
+        attachTasks(taskSection);
+        mountAgentPermissions(el, opts.getComfyUrl?.() || store.getAgentComfyUrl());
         if (openTools.size) el.querySelectorAll('details.qin-agent-tool').forEach(d => openTools.has(d.dataset.tc) && (d.open = true));
         if (followLatest) ctl.scrollToLatest();
         else {
@@ -624,6 +892,7 @@ export function createAgentChat(opts) {
         }
         rememberLogSize(log);
         if (!prevLog) {
+            bindChatMarkdownCopy(log);
             log.addEventListener('scroll', () => {
                 if (!logSizeChanged(log)) followingLatest = isNearLatest(log);
                 updateJumpToLatest(log);
@@ -640,6 +909,7 @@ export function createAgentChat(opts) {
                 observer.observe(log);
                 // 图片加载和工具详情展开可以改变内容高度，而滚动区自身不变。
                 observer.observe(messages);
+                observer.observe(taskSection);
             }
         }
         el.querySelector('[data-agent-act="latest"]').addEventListener('click', event => {

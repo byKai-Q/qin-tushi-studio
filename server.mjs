@@ -27,7 +27,7 @@ import { normalizeDurationSource, normalizeGenerationDurationMs } from './public
 import { generateCloudImage, generateCloudVideo } from './server/cloud-media-proxy.mjs';
 import { createOutboundPolicy, fetchUpstream as fetch, withCloudProfile } from './server/outbound-policy.mjs';
 import { createWorkspaceStore } from './server/workspace-store.mjs';
-import { createAgentGlobals, handleAgentRoutes, handleMcp } from './server/agent-routes.mjs';
+import { createAgentActionStore, createAgentGlobals, handleAgentRoutes, handleMcp } from './server/agent-routes.mjs';
 import { comfyPromptBase, createTelaWorkspace, submitComfyWithTela, withTelaHandoff } from './server/tela-workspace.mjs';
 import { createMupixartReceiptStore } from './server/mupixart-receipts.mjs';
 import { API_PREFIX as COMFY_PRIVATE_API, createComfyPrivate } from './server/comfy-private.mjs';
@@ -296,6 +296,7 @@ export function createStudioServer(options = {}) {
     const withOutboundPolicy = createOutboundPolicy(options.upstreamOrigins);
     const workspace = createWorkspaceStore(storage);
     const agentGlobals = createAgentGlobals(dataDir, withOutboundPolicy);
+    const agentActions = createAgentActionStore(storage);
     const requireHostAdmin = action => req => {
         if (req.user?.role !== 'admin' || !req.studioHostAdmin) {
             throw Object.assign(new Error(`请通过工作室主机直连并使用管理员账号${action}`), { statusCode: 403 });
@@ -465,7 +466,7 @@ export function createStudioServer(options = {}) {
             if (pathname === '/api/mcp') {
                 req.setTimeout(0);
                 res.setTimeout(0);
-                await handleMcp({ req, res, method, storage, ws: workspace, globals: agentGlobals, appVersion: APP_VERSION, readJsonBody, sendJson });
+                await handleMcp({ req, res, method, storage, ws: workspace, globals: agentGlobals, actions: agentActions, appVersion: APP_VERSION, readJsonBody, sendJson });
                 return;
             }
 
@@ -661,7 +662,7 @@ export function createStudioServer(options = {}) {
 
             if (pathname.startsWith('/api/studio/agent') || pathname.startsWith('/api/studio/comfy/')) {
                 const handled = await handleAgentRoutes({
-                    req, res, pathname, method, uid, user: req.user, storage, ws: workspace, globals: agentGlobals,
+                    req, res, pathname, method, uid, user: req.user, storage, ws: workspace, globals: agentGlobals, actions: agentActions,
                     readJsonBody, sendJson, canAdmin: req.user?.role === 'admin' || sysMode === 'local_single',
                 });
                 if (handled) return;

@@ -299,6 +299,14 @@ test('局部重绘按画布类型决定输出：图片画布出图，视频画�
     assert.equal(serve.log.submitted[0].frames, 0);
     assert.equal(saved[1].meta.mediaType, 'video');
     assert.equal(saved[1].ext, 'mp4');
+
+    const [movingMask, audio] = [await upload('mask.mp4'), await upload('audio.wav')];
+    const trial = await finish((await call('/jobs', 'POST', { ...base, canvas: clip.id, mask: movingMask.id, frames: 22, refs: [audio.id], audio: 'forced' })).job.id);
+    assert.equal(trial.status, 'completed', trial.error);
+    assert.equal(serve.log.submitted[1].frames, 22);
+    assert.equal(serve.log.submitted[1].audio, 'forced');
+    assert.ok(serve.log.submitted[1].refs[0].endsWith('.wav'));
+    assert.ok(serve.log.submitted[1].options.some(option => /^mask=.*\.mp4:grow=8:feather=4$/.test(option)));
 });
 
 test('Viggle Remake 经预设下发，引导视频排在角色图之前，成品按视频入库', { timeout: 20_000 }, async t => {

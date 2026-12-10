@@ -147,6 +147,7 @@ test('精修查看图片后连接重置只重发当前模型步骤，并保留�
     await request(base, '/api/studio/config', 'PUT', { config: {
         llm: { activeProfileId: 'mock', profiles: [{ id: 'mock', provider: 'openai_compat', baseUrl: llmUrl, model: 'gpt-6.2-sol' }] },
     } });
+    assert.ok((await request(base, '/api/studio/agent/permissions', 'POST', { mode: 3, confirmHigh: true })).ok);
     const { session } = await (await request(base, SESSIONS, 'POST', { kind: 'edit' })).json();
     const route = `${SESSIONS}/${session.id}`;
     const { attachment } = await (await request(base, `${route}/attachments`, 'POST', {

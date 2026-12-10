@@ -270,7 +270,7 @@ export async function pipeSseStream(readable, relayEvent) {
 }
 
 /** 收集完整的 Chat Completions 步骤，供工具循环和需要完整 JSON 的视觉编译复用。 */
-export async function readOpenAiChat(response) {
+export async function readOpenAiChat(response, { onDelta } = {}) {
     const responses = isConvertedResponse(response);
     if (!response.headers.get('content-type')?.includes('text/event-stream')) {
         const data = await response.json();
@@ -293,7 +293,9 @@ export async function readOpenAiChat(response) {
         const delta = choice.delta || choice.message;
         if (!delta) return;
         if (responses && delta.responsesReplay) message.responsesReplay = delta.responsesReplay;
-        message.content += Array.isArray(delta.content) ? delta.content.map(part => part.text || '').join('') : delta.content || '';
+        const content = Array.isArray(delta.content) ? delta.content.map(part => part.text || '').join('') : delta.content || '';
+        message.content += content;
+        if (content) onDelta?.(content);
         if (typeof delta.reasoning_content === 'string') message.reasoning_content += delta.reasoning_content;
         for (const [fallbackIndex, call] of (delta.tool_calls || []).entries()) {
             const index = call.index ?? fallbackIndex;
@@ -418,10 +420,93 @@ export function decodeAnthropicMessage(data, { showReasoning = false } = {}) {
     };
 }
 
+export async function readAnthropicMessage(response, { onDelta } = {}) {
+    if (!response.headers.get('content-type')?.includes('text/event-stream')) return response.json();
+
+    const message = {};
+    const blocks = new Map();
+    let complete = false;
+    await pipeSseStream(response.body, event => {
+        switch (event.type) {
+            case 'message_start':
+                Object.assign(message, event.message);
+                break;
+            case 'content_block_start': {
+                const block = { ...event.content_block };
+                blocks.set(event.index, { block, json: '', closed: false });
+                if (block.type === 'text' && block.text) onDelta?.(block.text);
+                break;
+            }
+            case 'content_block_delta': {
+                const state = blocks.get(event.index);
+                if (!state || state.closed) throw new Error('Anthropic 内容块顺序异常');
+                const { delta } = event;
+                const { block } = state;
+                if (delta.type === 'text_delta' && block.type === 'text') {
+                    block.text = (block.text || '') + delta.text;
+                    if (delta.text) onDelta?.(delta.text);
+                } else if (delta.type === 'thinking_delta' && block.type === 'thinking') {
+                    block.thinking = (block.thinking || '') + delta.thinking;
+                } else if (delta.type === 'signature_delta' && block.type === 'thinking') {
+                    block.signature = (block.signature || '') + delta.signature;
+                } else if (delta.type === 'input_json_delta' && block.type === 'tool_use') {
+                    state.json += delta.partial_json;
+                } else if (delta.type === 'citations_delta' && block.type === 'text') {
+                    (block.citations ||= []).push(delta.citation);
+                }
+                break;
+            }
+            case 'content_block_stop': {
+                const state = blocks.get(event.index);
+                if (!state || state.closed) throw new Error('Anthropic 内容块顺序异常');
+                if (state.json) state.block.input = JSON.parse(state.json);
+                state.closed = true;
+                break;
+            }
+            case 'message_delta':
+                Object.assign(message, event.delta);
+                message.usage = mergeLlmUsageFields(message.usage, event.usage);
+                break;
+            case 'message_stop':
+                complete = true;
+                return true;
+            case 'error':
+                throw new Error(event.error?.message || 'Anthropic 上游流异常');
+        }
+        return false;
+    });
+    if (!complete || [...blocks.values()].some(state => !state.closed)) throw new Error('Anthropic 连接已结束，未收到完整消息');
+    if (blocks.size) message.content = [...blocks.entries()].sort(([left], [right]) => left - right).map(([, state]) => state.block);
+    return message;
+}
+
 export function fetchGeminiContent(profile, body, { stream = false, signal, limits } = {}) {
     const action = stream ? 'streamGenerateContent' : 'generateContent';
     const endpoint = geminiEndpoint(profile.baseUrl, `models/${encodeURIComponent(profile.model)}:${action}`, profile.apiKey);
     if (stream) endpoint.searchParams.set('alt', 'sse');
     const { contents, ...staticFields } = body;
     return sendJson(endpoint, { ...staticFields, contents }, {}, signal, limits);
+}
+
+export async function readGeminiContent(response, { onDelta } = {}) {
+    if (!response.headers.get('content-type')?.includes('text/event-stream')) return response.json();
+
+    const parts = [];
+    let finishReason;
+    let usageMetadata;
+    let promptFeedback;
+    const done = await pipeSseStream(response.body, event => {
+        if (event.error) throw new Error(event.error.message || 'Gemini 上游流异常');
+        const candidate = event.candidates?.[0];
+        if (candidate?.finishReason && candidate.finishReason !== 'FINISH_REASON_UNSPECIFIED') finishReason = candidate.finishReason;
+        usageMetadata = mergeLlmUsageFields(usageMetadata, event.usageMetadata);
+        promptFeedback = event.promptFeedback || promptFeedback;
+        // 保留签名所在的原始 Part，后续原样回传给模型。
+        for (const part of candidate?.content?.parts || []) {
+            parts.push(part);
+            if (part.text && !part.thought) onDelta?.(part.text);
+        }
+    });
+    if (!done && !finishReason && !promptFeedback?.blockReason) throw new Error('Gemini 连接已结束，未收到模型结束原因');
+    return { candidates: [{ content: { parts }, finishReason }], usageMetadata, promptFeedback };
 }

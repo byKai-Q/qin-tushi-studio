@@ -225,9 +225,11 @@ export function buildH3EditWorkflow(params) {
     let finalImageRef = ['40', 0];
     if (params.lockOutsideMask && params.maskFilename) {
         graph['50'] = { class_type: 'LoadImage', inputs: { image: params.maskFilename } };
-        graph['51'] = { class_type: 'ImageBlur', inputs: { image: ['50', 0], blur_radius: 19, sigma: 6.5 } };
-        graph['52'] = { class_type: 'ImageToMask', inputs: { image: ['51', 0], channel: 'red' } };
-        graph['53'] = { class_type: 'GrowMask', inputs: { mask: ['52', 0], expand: 10, tapered_corners: true } };
+        if (!params.maskPreprocessed) {
+            graph['51'] = { class_type: 'ImageBlur', inputs: { image: ['50', 0], blur_radius: 19, sigma: 6.5 } };
+            graph['53'] = { class_type: 'GrowMask', inputs: { mask: ['52', 0], expand: 10, tapered_corners: true } };
+        }
+        graph['52'] = { class_type: 'ImageToMask', inputs: { image: [params.maskPreprocessed ? '50' : '51', 0], channel: 'red' } };
         graph['54'] = {
             class_type: 'ImageCompositeMasked',
             inputs: {
@@ -236,7 +238,7 @@ export function buildH3EditWorkflow(params) {
                 x: 0,
                 y: 0,
                 resize_source: true,
-                mask: ['53', 0],
+                mask: [params.maskPreprocessed ? '52' : '53', 0],
             },
         };
         finalImageRef = ['54', 0];
@@ -391,14 +393,16 @@ export function buildMossRefineWorkflow(params) {
             class_type: 'ImageScale',
             inputs: { image: ['50', 0], upscale_method: 'bilinear', width: alignedW, height: alignedH, crop: 'disabled' },
         };
-        graph['52'] = { class_type: 'ImageBlur', inputs: { image: ['51', 0], blur_radius: 19, sigma: 6.5 } };
-        graph['53'] = { class_type: 'ImageToMask', inputs: { image: ['52', 0], channel: 'red' } };
-        graph['54'] = { class_type: 'GrowMask', inputs: { mask: ['53', 0], expand: 8, tapered_corners: true } };
-        graph['55'] = { class_type: 'SetLatentNoiseMask', inputs: { samples: ['42', 0], mask: ['54', 0] } };
+        if (!params.maskPreprocessed) {
+            graph['52'] = { class_type: 'ImageBlur', inputs: { image: ['51', 0], blur_radius: 19, sigma: 6.5 } };
+            graph['54'] = { class_type: 'GrowMask', inputs: { mask: ['53', 0], expand: 8, tapered_corners: true } };
+        }
+        graph['53'] = { class_type: 'ImageToMask', inputs: { image: [params.maskPreprocessed ? '51' : '52', 0], channel: 'red' } };
+        featheredMaskRef = [params.maskPreprocessed ? '53' : '54', 0];
+        graph['55'] = { class_type: 'SetLatentNoiseMask', inputs: { samples: ['42', 0], mask: featheredMaskRef } };
         graph['56'] = { class_type: 'DifferentialDiffusion', inputs: { model: curModel, strength: 1.0 } };
         curModel = ['56', 0];
         latentRef = ['55', 0];
-        featheredMaskRef = ['54', 0];
     }
 
     graph['60'] = {

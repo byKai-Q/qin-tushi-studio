@@ -88,6 +88,7 @@ test('节点工坊通过 Responses 执行流式工具，下一步和跨轮续聊
     const { seen, request, profile } = await studioWithUpstream(t, (_request, i) => i === 0
         ? responseFrames(call, 2000, 0) : responseFrames(textItem('已记录。'), 2400, 2048));
     await request('/api/studio/config', { config: { llm: { activeProfileId: profile.id, profiles: [profile] } } }, 'PUT');
+    await request('/api/studio/agent/permissions', { mode: 3, confirmHigh: true });
     const { session } = await request('/api/studio/agent/sessions', { kind: 'workshop', skillIds: [] });
     const chat = text => request(`/api/studio/agent/sessions/${session.id}/chat`, { profileId: profile.id, text });
     const firstTurn = await chat('记住使用柔光');

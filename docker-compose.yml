@@ -13,6 +13,7 @@ services:
       STUDIO_HOST_ADMIN_CIDRS: ${STUDIO_HOST_ADMIN_CIDRS:-}
       # 需要连接自定义 ComfyUI / 模型服务时，填完整来源（英文逗号分隔）：
       # STUDIO_UPSTREAM_ORIGINS: http://comfyui.example.com:8188
+      STUDIO_COMFY_MANAGED_TARGETS: ${STUDIO_COMFY_MANAGED_TARGETS:-}
     ports:
       # 默认只绑定本机。要让局域网设备访问，改成 "3888:3888"（务必保持多账号保护）
       - "127.0.0.1:3888:3888"

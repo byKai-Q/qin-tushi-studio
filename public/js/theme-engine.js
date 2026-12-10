@@ -469,6 +469,7 @@ export function pairedThemeFor(profile) {
 const SCENE_LAYER_ID = 'qin_scene';
 const SCENE_LONG_EDGE = 320;
 const SCENE_FRAME_MS = 84; // ~12fps：34~53s 缓慢呼吸光斑每帧位移仅 1~2px，肉眼顺滑且彻底告别 240Hz 全屏空转
+const sceneMotionPreference = globalThis.matchMedia?.('(prefers-reduced-motion: reduce)');
 
 const SCENE_PALETTES = {
     aurora: {
@@ -650,13 +651,15 @@ function syncSceneCanvasSize() {
     const ratio = SCENE_LONG_EDGE / Math.max(vw, vh);
     const cw = Math.max(120, Math.round(vw * ratio));
     const ch = Math.max(120, Math.round(vh * ratio));
-    if (cw !== sceneEngine.cw || ch !== sceneEngine.ch) {
+    if (cw !== sceneEngine.canvas.width || ch !== sceneEngine.canvas.height) {
         sceneEngine.cw = cw;
         sceneEngine.ch = ch;
         sceneEngine.canvas.width = cw;
         sceneEngine.canvas.height = ch;
         return true;
     }
+    sceneEngine.cw = cw;
+    sceneEngine.ch = ch;
     return false;
 }
 
@@ -740,16 +743,10 @@ function isCoveredByOverlay() {
     return Boolean(document.querySelector('body > .qin-auth-gate, body > .qin-modal-backdrop, dialog[open]'));
 }
 
-function prefersReducedMotion() {
-    return typeof window !== 'undefined' && typeof window.matchMedia === 'function'
-        ? window.matchMedia('(prefers-reduced-motion: reduce)').matches
-        : false;
-}
-
 function shouldAnimateScene() {
     if (typeof document === 'undefined') return false;
     if (!sceneEngine.layer || !sceneEngine.layer.isConnected || !sceneEngine.ctx) return false;
-    if (!sceneEngine.motion || document.hidden || prefersReducedMotion() || isCoveredByOverlay()) return false;
+    if (document.hidden || isCoveredByOverlay()) return false;
     return true;
 }
 
@@ -760,6 +757,56 @@ function stopSceneLoop() {
     }
 }
 
+function resetSceneCache() {
+    sceneEngine.cacheKey = '';
+    sceneEngine.baseCanvas = null;
+    sceneEngine.blobSprites = [];
+    sceneEngine.ribbonSprite = null;
+    sceneEngine.vignetteCanvas = null;
+}
+
+function setSceneCanvasReady(ready) {
+    sceneEngine.canvas?.classList.toggle('is-ready', ready);
+    document.documentElement.classList.toggle('qin-scene-static', Boolean(sceneEngine.canvas) && !ready);
+}
+
+function useStaticScene() {
+    stopSceneLoop();
+    sceneEngine.ctx = null;
+    resetSceneCache();
+    setSceneCanvasReady(false);
+}
+
+function paintScene() {
+    try {
+        if (!sceneEngine.ctx || sceneEngine.ctx.isContextLost?.()) {
+            useStaticScene();
+            return;
+        }
+        renderSceneFrame(performance.now());
+        setSceneCanvasReady(true);
+    } catch {
+        // 2D Canvas 资源分配失败时，用静态主题背景接管，避免不完整的画布盖住底图。
+        useStaticScene();
+    }
+}
+
+function startSceneCanvas() {
+    if (!sceneEngine.canvas) return;
+    if (!sceneEngine.motion || sceneMotionPreference?.matches) {
+        useStaticScene();
+        return;
+    }
+    try {
+        sceneEngine.ctx = sceneEngine.canvas.getContext('2d');
+    } catch {
+        useStaticScene();
+        return;
+    }
+    paintScene();
+    syncScenePlayback();
+}
+
 function syncScenePlayback() {
     if (shouldAnimateScene()) {
         if (!sceneEngine.timer) {
@@ -768,7 +815,7 @@ function syncScenePlayback() {
                     stopSceneLoop();
                     return;
                 }
-                renderSceneFrame(performance.now());
+                paintScene();
             }, SCENE_FRAME_MS);
         }
     } else {
@@ -808,6 +855,7 @@ function attachSceneObservers() {
 
 function destroySceneLayer() {
     stopSceneLoop();
+    clearTimeout(sceneEngine.resizeTimer);
     if (sceneEngine.bodyObserver) {
         sceneEngine.bodyObserver.disconnect();
         sceneEngine.bodyObserver = null;
@@ -819,11 +867,11 @@ function destroySceneLayer() {
     sceneEngine.canvas = null;
     sceneEngine.ctx = null;
     sceneEngine.kind = '';
-    sceneEngine.cacheKey = '';
-    sceneEngine.baseCanvas = null;
-    sceneEngine.blobSprites = [];
-    sceneEngine.ribbonSprite = null;
-    sceneEngine.vignetteCanvas = null;
+    sceneEngine.cw = 0;
+    sceneEngine.ch = 0;
+    sceneEngine.startTime = 0;
+    resetSceneCache();
+    setSceneCanvasReady(false);
 }
 
 /** 标签页切到后台时给 <html> 挂上 qin-page-hidden，并立即停掉氛围 Canvas 定时渲染省下 GPU */
@@ -835,13 +883,14 @@ function syncPageVisibility() {
 if (typeof document !== 'undefined') {
     syncPageVisibility();
     document.addEventListener('visibilitychange', syncPageVisibility);
+    sceneMotionPreference?.addEventListener('change', startSceneCanvas);
 }
 if (typeof window !== 'undefined') {
     window.addEventListener('resize', () => {
         if (!sceneEngine.canvas) return;
         clearTimeout(sceneEngine.resizeTimer);
         sceneEngine.resizeTimer = setTimeout(() => {
-            if (syncSceneCanvasSize()) renderSceneFrame(performance.now());
+            if (sceneEngine.ctx) paintScene();
         }, 160);
     }, { passive: true });
 }
@@ -860,16 +909,24 @@ function ensureSceneLayer(kind, motion, intensity) {
     }
     layer.dataset.kind = kind;
     const canvas = layer.querySelector('.qin-scene-canvas');
+    if (sceneEngine.canvas !== canvas) {
+        canvas.addEventListener('contextlost', () => {
+            if (sceneEngine.canvas === canvas) useStaticScene();
+        });
+        canvas.addEventListener('contextrestored', () => {
+            if (sceneEngine.canvas !== canvas) return;
+            resetSceneCache();
+            startSceneCanvas();
+        });
+    }
     sceneEngine.layer = layer;
     sceneEngine.canvas = canvas;
-    sceneEngine.ctx = canvas.getContext('2d', { alpha: false });
     sceneEngine.kind = kind;
     sceneEngine.motion = Boolean(motion);
     sceneEngine.intensity = Number.isFinite(Number(intensity)) ? Number(intensity) : 1;
     if (!sceneEngine.startTime) sceneEngine.startTime = performance.now();
     attachSceneObservers();
-    renderSceneFrame(performance.now());
-    syncScenePlayback();
+    startSceneCanvas();
     return layer;
 }
 

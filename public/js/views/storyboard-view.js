@@ -48,6 +48,7 @@ import { renderModelPicker, bindModelPicker } from '../model-picker.js';
 import { resolveActiveWorldBooks } from '../core/world-info.js';
 import { openWorldBookManager } from './world-book-modal.js';
 import { dismissElement } from '../motion.js';
+import { bindChatMarkdownCopy, preserveChatMarkdownScroll, renderChatMarkdown } from '../chat-markdown.js';
 
 const rpRuntime = {
     isSubmitting: false,
@@ -398,22 +399,22 @@ function sliceMessageWithTags(content, matches) {
     for (let i = 0; i < matches.length; i++) {
         const m = matches[i];
         if (m.startOffset > cursor) {
-            const seg = text.slice(cursor, m.startOffset).trim();
-            if (seg) parts.push({ type: 'text', text: seg });
+            const seg = text.slice(cursor, m.startOffset);
+            if (seg.trim()) parts.push({ type: 'text', text: seg });
         }
         parts.push({ type: 'tag', match: m, slotIdx: m.index });
         cursor = m.endOffset;
     }
     if (cursor < text.length) {
-        const tail = text.slice(cursor).trim();
-        if (tail) parts.push({ type: 'text', text: tail });
+        const tail = text.slice(cursor);
+        if (tail.trim()) parts.push({ type: 'text', text: tail });
     }
     return parts;
 }
 
 function renderMessageBody(msg, character, snap, renderCard) {
     const text = msg.content || '';
-    const prose = value => `<div class="qin-rp-prose">${formatNarrativeText(value)}</div>`;
+    const prose = value => `<div class="qin-rp-prose qin-chat-markdown">${renderChatMarkdown(value, { narrative: true })}</div>`;
     if (msg.role === 'user') return prose(text);
     if (!text.trim()) {
         // 等首个字之前：三行流光骨架占位正文，读屏仍能读到状态
@@ -452,19 +453,6 @@ function renderReplyReasoning(msg) {
     const text = replyReasoning.get(msg)?.[msg.activeSwipe || 0];
     if (!text && rpRuntime.streamingMsgId !== msg.id) return '';
     return `<details data-rp-reasoning ${text ? '' : 'hidden'}><summary style="cursor:pointer">${tr("查看模型思考文本", "View model reasoning")}</summary><pre style="white-space:pre-wrap;overflow-wrap:anywhere">${escapeHtml(text)}</pre></details>`;
-}
-
-/**
- * 富文本叙事格式化：支持 ST 同款「对话引号染色」与「斜体/粗体渲染」
- */
-function formatNarrativeText(raw) {
-    const formatted = escapeHtml(raw).replace(/\r\n?/g, '\n')
-        .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
-        .replace(/(?<!\*)\*(?!\*)([^*\n]+?)\*(?!\*)/g, '<em class="qin-rp-italic">$1</em>')
-        .replace(/(“[^”\n]+”|「[^」\n]+」|&quot;[^&\n]+?&quot;)/g, '<span class="qin-rp-quote">$1</span>');
-    return formatted.trim().split(/\n(?:[^\S\n]*\n)+/)
-        .map(paragraph => `<p>${paragraph.replace(/\n/g, '<br />')}</p>`)
-        .join('');
 }
 
 function buildEffectiveImagePrompt(rawPrompt, character) {
@@ -2298,6 +2286,7 @@ function bindRpEvents(root, ctx, activePreset, activeChar) {
         scheduleStoryboardPromptSave(e.target);
     });
     msgBox?.addEventListener('change', e => scheduleStoryboardPromptSave(e.target, { immediate: true }));
+    bindChatMarkdownCopy(msgBox);
 
     msgBox?.addEventListener('click', async e => {
         const toggleEdit = e.target.closest('[data-rp-toggle-edit]');
@@ -2923,7 +2912,7 @@ async function runLlmIntoMessage(targetMsg, historyBeforeTarget) {
                     ? `<div data-rp-card="${escapeHtml(key)}" data-rp-keep-card></div>`
                     : renderInlineMediaCard(targetMsg, match, slot, character, snap);
             });
-            patchReplyBody(body, replyTemplate.content, true);
+            preserveChatMarkdownScroll(body, () => patchReplyBody(body, replyTemplate.content, true));
             followStreamIfSticky();
         }
     };

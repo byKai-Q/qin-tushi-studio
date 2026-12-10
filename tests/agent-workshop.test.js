@@ -4,6 +4,8 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
+import { createInterface } from 'node:readline';
+import { Readable } from 'node:stream';
 import { createStudioServer } from '../server.mjs';
 import { createAgentGlobals } from '../server/agent-routes.mjs';
 import { createOutboundPolicy } from '../server/outbound-policy.mjs';
@@ -170,6 +172,7 @@ test('AI 伙伴端到端：工具调用修复报错 → 运行 → 成品落盘�
         method: 'PUT',
         body: JSON.stringify({ config: { ...cfg, comfyUrl, llm: { activeProfileId: 'p1', profiles: [{ id: 'p1', provider: 'openai_compat', baseUrl: llmUrl, apiKey: 'k', model: 'mock' }] } } }),
     });
+    assert.equal((await api('/api/studio/agent/permissions')).data.settings.mode, 2);
 
     // 技能：内置 + 导入
     const skills = (await api('/api/studio/agent/skills')).data.skills;
@@ -193,11 +196,26 @@ test('AI 伙伴端到端：工具调用修复报错 → 运行 → 成品落盘�
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ text: '生成时报错了，帮我修一下', graph: brokenGraph(), attachmentIds: [att.data.attachment.id], profileId: 'p1', model: 'workshop-model', showReasoning: true }),
+        signal: AbortSignal.timeout(12_000),
     });
-    const sse = await resp.text();
-    const events = sse.split('\n\n').filter(l => l.startsWith('data:')).map(l => JSON.parse(l.slice(5)));
+    assert.equal(resp.status, 200);
+    const events = [];
+    const approvals = [];
+    const lines = createInterface({ input: Readable.fromWeb(resp.body), crlfDelay: Infinity });
+    for await (const line of lines) {
+        if (!line.startsWith('data:')) continue;
+        const event = JSON.parse(line.slice(5));
+        events.push(event);
+        if (event.type !== 'action' || event.action.status !== 'approval_required') continue;
+        approvals.push(event.action.name);
+        const result = await api(`/api/studio/agent/actions/${event.action.action_id}/decision`, {
+            method: 'POST', body: JSON.stringify({ decision: 'approve' }),
+        });
+        assert.equal(result.status, 200, JSON.stringify(result.data));
+    }
+    assert.deepEqual(approvals, ['workflow_run']);
     const done = events.find(e => e.type === 'done');
-    assert.ok(done, `未收到 done 事件：${sse.slice(0, 800)}`);
+    assert.ok(done, `未收到 done 事件：${JSON.stringify(events.at(-1))}`);
     assert.equal(done.session.messages.at(-1).usage, null, '上游未提供用量时仍标记本轮缓存统计未上报');
     assert.ok(events.some(e => e.message?.role === 'assistant' && e.reasoning === 'test-provider-summary-1'));
     assert.ok(!JSON.stringify(done.session).includes('test-provider-summary'));

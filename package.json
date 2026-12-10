@@ -1,6 +1,6 @@
 {
   "name": "qin-tushi-studio",
-  "version": "3.5.7",
+  "version": "3.5.8",
   "description": "Qin图视工作室（Qin Vision Studio）——以 ComfyUI 为核心、支持云端中转与 Tela 视频引擎的独立 AI 图像与视频创作 Web 工作台",
   "type": "module",
   "main": "server.mjs",

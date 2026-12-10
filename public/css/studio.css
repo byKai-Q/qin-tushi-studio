@@ -2540,6 +2540,49 @@ code {
 }
 .qin-media-picker::backdrop { background: rgba(0, 0, 0, 0.55); backdrop-filter: blur(8px); }
 .qin-media-picker .qin-modal-header { align-items: center; margin-bottom: 8px; }
+.qin-mask-editor {
+    width: min(850px, calc(100vw - 24px));
+}
+.qin-mask-controls {
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-block: 8px;
+}
+.qin-mask-controls label {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+}
+.qin-mask-controls input[type="number"] {
+    width: 76px;
+}
+.qin-mask-controls button[aria-pressed="true"] {
+    outline: 1px solid currentColor;
+}
+.qin-mask-stage {
+    display: grid;
+    place-items: center;
+    overflow: hidden;
+    background: #17191e;
+    min-height: 160px;
+}
+.qin-mask-stage canvas {
+    display: block;
+    max-width: 100%;
+    max-height: 52dvh;
+    width: auto;
+    height: auto;
+    touch-action: none;
+    cursor: crosshair;
+}
+.qin-mask-stage video {
+    display: block;
+    max-width: 100%;
+    max-height: 52dvh;
+}
+.qin-mask-stage video[hidden] {
+    display: none;
+}
 .qin-media-picker [data-media-picker-more] { margin-top: 10px; }
 .qin-media-picker-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(108px, 1fr)); gap: 8px; }
 .qin-media-picker-item {
@@ -3817,6 +3860,16 @@ html.qin-hide-avatars .qin-rp-msg-av {
     background: var(--bg-surface);
 }
 .qin-agent-heading, .qin-agent-status { display: contents; }
+.qin-agent-permission-trigger { white-space: nowrap; }
+.qin-agent-permission-dialog .qin-agent-permission-form { display: grid; gap: 10px; margin-block: 12px; }
+.qin-agent-permission-form label { display: grid; gap: 4px; }
+.qin-agent-permission-buttons { display: flex; justify-content: flex-end; gap: 8px; margin-block: 10px; }
+.qin-agent-action-summary { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 5px 12px; }
+.qin-agent-action-summary dd { margin: 0; overflow-wrap: anywhere; }
+.qin-agent-permission-dialog pre { max-height: 180px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+.qin-agent-permission-dialog details { padding: 7px 0; border-bottom: 1px solid var(--border-subtle); }
+.qin-agent-action-previews { display: grid; gap: 6px; grid-template-columns: repeat(auto-fit, minmax(100px, 1fr)); }
+.qin-agent-action-previews :is(img, video) { max-width: 100%; max-height: 220px; }
 .qin-agent-head {
     display: flex;
     align-items: center;
@@ -3899,10 +3952,63 @@ html.qin-hide-avatars .qin-rp-msg-av {
     padding: 10px;
 }
 .qin-agent-log-messages {
-    min-height: 100%;
     display: flex;
     flex-direction: column;
     gap: 10px;
+}
+.qin-agent-log:has(> .qin-agent-log-messages > .qin-agent-empty) { display: flex; flex-direction: column; }
+.qin-agent-log-messages:has(> .qin-agent-empty) { flex: 1 0 auto; }
+.qin-agent-task-section {
+    margin-top: 10px;
+    display: grid;
+    gap: 6px;
+}
+.qin-agent-task-section[hidden] { display: none; }
+.qin-agent-task-section h3 {
+    margin: 0;
+    font-size: 12px;
+    font-weight: 650;
+    color: var(--text-secondary);
+}
+[data-agent-task-list], [data-agent-task-archive-list] { display: grid; gap: 6px; }
+[data-agent-task-list][hidden] { display: none; }
+.qin-agent-task-archive { font-size: 12px; color: var(--text-secondary); }
+.qin-agent-task-archive > summary { padding-block: 4px; cursor: pointer; }
+.qin-agent-task-archive[open] > summary { margin-bottom: 4px; }
+[data-agent-review-result] .qin-agent-action-previews :is(img, video) { max-height: 144px; }
+.qin-agent-task-card {
+    min-width: 0;
+    display: grid;
+    gap: 6px;
+    padding: 8px;
+    border: 1px solid var(--border-subtle);
+    border-radius: 8px;
+    background: var(--bg-surface);
+    overflow-wrap: anywhere;
+}
+.qin-agent-task-title,
+.qin-agent-task-controls {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+.qin-agent-task-title { justify-content: space-between; }
+.qin-agent-task-title strong { font-size: 12px; }
+.qin-agent-task-state { color: var(--accent); font-size: 11px; }
+.qin-agent-task-card.is-failed .qin-agent-task-state { color: var(--danger); }
+.qin-agent-task-card[data-status="completed"] .qin-agent-task-state { color: var(--ok); }
+.qin-agent-task-progress { display: grid; gap: 3px; }
+.qin-agent-task-progress:empty { display: none; }
+.qin-agent-task-progress progress { width: 100%; height: 7px; accent-color: var(--accent); }
+.qin-agent-task-note { margin: 0; color: var(--text-secondary); font-size: 12px; }
+.qin-agent-task-announcement {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
 }
 .qin-agent-jump-latest {
     position: absolute;
@@ -3953,6 +4059,133 @@ html.qin-hide-avatars .qin-rp-msg-av {
     padding: 1px 4px;
     border-radius: var(--radius-xs);
 }
+
+/* 三个聊天窗共用 Markdown 排版。宽表和长代码只在各自区域横向滚动。 */
+.qin-chat-markdown {
+    min-width: 0;
+    max-width: 100%;
+    overflow-wrap: anywhere;
+    --md-keyword: #8b1754;
+    --md-string: #125d3a;
+    --md-number: #004d91;
+    --md-title: #53349c;
+    --md-comment: #555b63;
+}
+[data-theme="dark"] .qin-chat-markdown {
+    --md-keyword: #ffa1bc;
+    --md-string: #a1dfad;
+    --md-number: #a3cefd;
+    --md-title: #d5bbff;
+    --md-comment: #a6adb9;
+}
+.qin-chat-markdown > * + :not(p) { margin-block-start: 0.75em; }
+.qin-chat-markdown > :not(p) + p { margin-block-start: 0.75em; }
+.qin-chat-markdown > :first-child { margin-block-start: 0; }
+.qin-chat-markdown > :last-child { margin-block-end: 0; }
+.qin-chat-markdown :is(h1, h2, h3, h4, h5, h6) { margin-block-end: 0.35em; line-height: 1.35; }
+.qin-chat-markdown h1 { font-size: 1.4em; }
+.qin-chat-markdown h2 { font-size: 1.25em; }
+.qin-chat-markdown :is(h3, h4, h5, h6) { font-size: 1.1em; }
+.qin-chat-markdown :is(ul, ol) { margin-block-end: 0; padding-inline-start: 1.5em; }
+.qin-chat-markdown .qin-md-task { list-style: none; }
+.qin-md-task > input { margin-inline: -1.3em 0.35em; vertical-align: middle; }
+.qin-chat-markdown blockquote {
+    margin-inline: 0;
+    margin-block-end: 0;
+    padding-inline-start: 0.85em;
+    border-inline-start: 2px solid var(--border-strong);
+}
+.qin-chat-markdown a { color: inherit; text-decoration: underline; }
+.qin-chat-markdown img { max-width: 100%; height: auto; }
+.qin-md-table-wrap {
+    max-width: 100%;
+    overflow-x: auto;
+    border: 1px solid var(--border-default);
+    border-radius: var(--radius-sm);
+    background: var(--bg-surface);
+    color: var(--text-primary);
+}
+.qin-md-table-wrap table { width: 100%; border-collapse: collapse; font-size: inherit; }
+.qin-md-table-wrap :is(th, td) {
+    min-width: 7ch;
+    max-width: 35ch;
+    padding: 6px 10px;
+    border-inline-end: 1px solid var(--border-default);
+    border-block-end: 1px solid var(--border-default);
+    text-align: start;
+    vertical-align: top;
+    overflow-wrap: anywhere;
+}
+.qin-md-table-wrap :is(th, td):last-child { border-inline-end: 0; }
+.qin-md-table-wrap tbody tr:last-child td { border-block-end: 0; }
+.qin-md-table-wrap th { background: var(--bg-surface-2); font-weight: 650; }
+.qin-md-code {
+    max-width: 100%;
+    border: 1px solid var(--border-default);
+    border-radius: var(--radius-sm);
+    background: var(--bg-code);
+    color: var(--text-primary);
+}
+.qin-md-code-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+    padding: 4px 8px 4px 10px;
+    border-block-end: 1px solid var(--border-default);
+    background: var(--bg-surface-2);
+    border-radius: var(--radius-sm) var(--radius-sm) 0 0;
+    font-size: 0.9em;
+}
+.qin-md-code-label {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--text-secondary);
+    font-family: var(--font-mono);
+}
+.qin-md-code-head button {
+    flex-shrink: 0;
+    padding: 3px 7px;
+    border: 1px solid var(--border-default);
+    border-radius: var(--radius-xs);
+    background: var(--control-bg);
+    color: var(--text-primary);
+    font: inherit;
+    cursor: pointer;
+}
+.qin-md-code-head button:hover:not(:disabled) { background: var(--control-bg-hover); }
+.qin-md-code-head button:disabled { opacity: 0.55; cursor: default; }
+.qin-md-code pre {
+    max-width: 100%;
+    margin: 0;
+    padding: 9px 10px;
+    overflow-x: auto;
+    tab-size: 4;
+    white-space: pre;
+    word-break: normal;
+    overflow-wrap: normal;
+    font-family: var(--font-mono);
+    font-size: 0.92em;
+    line-height: 1.55;
+}
+.qin-chat-markdown .qin-md-code pre > code {
+    padding: 0;
+    border: 0;
+    background: none;
+    color: inherit;
+    font: inherit;
+}
+.qin-md-code :is(.hljs-keyword, .hljs-selector-tag, .hljs-tag, .hljs-name, .hljs-meta) { color: var(--md-keyword); }
+.qin-md-code :is(.hljs-string, .hljs-regexp, .hljs-addition, .hljs-attr) { color: var(--md-string); }
+.qin-md-code :is(.hljs-number, .hljs-literal, .hljs-variable, .hljs-symbol, .hljs-attribute) { color: var(--md-number); }
+.qin-md-code :is(.hljs-title, .hljs-type, .hljs-built_in, .hljs-section) { color: var(--md-title); }
+.qin-md-code :is(.hljs-comment, .hljs-quote) { color: var(--md-comment); }
+.qin-md-code .hljs-deletion { color: var(--md-keyword); }
+.qin-md-code .hljs-emphasis { font-style: italic; }
+.qin-md-code .hljs-strong { font-weight: 700; }
+
 .qin-agent-atts { display: flex; gap: 4px; flex-wrap: wrap; justify-content: flex-end; }
 .qin-agent-atts img {
     width: 44px;

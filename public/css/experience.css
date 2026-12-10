@@ -61,14 +61,25 @@
 }
 /* 主界面氛围画布：由 theme-engine.js 在约 320px 宽低分辨率 Canvas 上按 12fps 合成全部光斑、光带与暗角，
    再由 GPU 硬件双线性放大铺满全屏，彻底消除 240Hz 全屏多图层重绘与显存带宽开销 */
+.qin-scene:has(> .qin-scene-canvas) {
+    /* 首帧前和画布故障时使用同色系底图。只绘制静态渐变，关闭光斑流动也保留主题。 */
+    --static-glow: clamp(0%, calc(var(--scene-intensity, 1) * 70%), 100%);
+    background-image: radial-gradient(48vmax 39vmax at 10% 11%, color-mix(in srgb, var(--b1) var(--static-glow), transparent), transparent 75%),
+        radial-gradient(47vmax 38vmax at 95% 18%, color-mix(in srgb, var(--b2) var(--static-glow), transparent), transparent 75%),
+        radial-gradient(45vmax 34vmax at 83% 98%, color-mix(in srgb, var(--b3) var(--static-glow), transparent), transparent 75%),
+        radial-gradient(37vmax 32vmax at 9% 98%, color-mix(in srgb, var(--b4) var(--static-glow), transparent), transparent 75%),
+        var(--scene-base, none);
+}
 .qin-scene-canvas {
     position: absolute;
     inset: 0;
     width: 100%;
     height: 100%;
     display: block;
+    visibility: hidden;
     pointer-events: none;
 }
+.qin-scene-canvas.is-ready { visibility: visible; }
 /* 兼容登录门禁背景（auth-ui.js 使用纯 DOM 光斑节点）：同步对齐 8fps 步进，同样压低高刷屏 GPU 占用 */
 .qin-scene > .qin-scene-blob {
     position: absolute;
@@ -187,7 +198,7 @@ html[data-material][data-theme="light"] {
 }
 /* 分层玻璃材质：大面积主面板（.qin-panel/.qin-sidebar/.qin-wk-left/right/center/.qin-dir-col）只透出半透明底色与高光描边，取消实时卷积；
    仅在紧凑悬浮层保留 backdrop-filter，并将模糊半径封顶在 10px，大幅压低高刷屏 GPU 负载 */
-html[data-material="glass"] :is(.qin-topbar, .qin-tabbar, .qin-more-sheet, .qin-rp-dock, .qin-rp-slim-composer,
+html[data-material="glass"]:not(.qin-scene-static) :is(.qin-topbar, .qin-tabbar, .qin-more-sheet, .qin-rp-dock, .qin-rp-slim-composer,
     .qin-rp-float-drawer, .qin-rp-popover, .qin-wk-toolbar, .qin-dir-toolbar, .qin-queue-drawer) {
     -webkit-backdrop-filter: blur(min(var(--glass-blur, 24px), 10px)) saturate(var(--glass-sat));
     backdrop-filter: blur(min(var(--glass-blur, 24px), 10px)) saturate(var(--glass-sat));
@@ -219,6 +230,10 @@ html[data-material] :is(.qin-onboarding-dialog, .qin-cloud-protocol-dialog, .qin
     background-color: color-mix(in srgb, var(--bg-surface-solid) 90%, transparent);
     -webkit-backdrop-filter: blur(24px) saturate(1.4);
     backdrop-filter: blur(24px) saturate(1.4);
+}
+html.qin-scene-static :is(.qin-modal-backdrop, .qin-onboarding-dialog, .qin-cloud-protocol-dialog, .qin-tela-gallery-dialog, .qin-rp-backdrop) {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
 }
 /* AI 面板嵌在玻璃侧栏里：自己不再叠一层底色 */
 html[data-material] .qin-agent-panel { background: transparent; }
@@ -776,17 +791,111 @@ html[data-material] .qin-nav-thumb {
     .qin-input, .qin-select, .qin-textarea { font-size: 16px; }
 }
 
+/* 局部精修和节点工坊：分隔线复用画布与聊天栏之间的间隙。 */
+.qin-dir-workspace, .qin-wk-body {
+    --qin-agent-panel-canvas: 260px;
+    --qin-agent-panel-width: clamp(var(--qin-agent-panel-min),
+        var(--qin-agent-panel-preferred, var(--qin-agent-panel-default)),
+        calc(100% - var(--qin-agent-panel-left) - var(--qin-agent-panel-gaps) - var(--qin-agent-panel-canvas)));
+}
+.qin-agent-panel-separator {
+    display: none;
+    position: relative;
+    z-index: 2;
+    cursor: col-resize;
+    touch-action: none;
+    user-select: none;
+}
+.qin-agent-panel-separator::before {
+    content: '';
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    width: 4px;
+    height: 36px;
+    border-radius: 4px;
+    background: var(--border-strong, var(--border-subtle));
+    translate: -50% -50%;
+}
+.qin-agent-panel-separator:is(:hover, :focus-visible)::before,
+.is-agent-panel-resizing > .qin-agent-panel-separator::before { background: var(--accent); }
+.qin-agent-panel-separator:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.is-agent-panel-resizing { cursor: col-resize; user-select: none; }
+
 /* ---------- 6. 节点工坊：两侧面板可收起，窄屏变抽屉 / 底部面板，触控接线 ---------- */
 .qin-wk-shell { position: relative; }
-.qin-wk-body { position: relative; display: flex; gap: 8px; }
-.qin-wk-left { flex: 0 0 236px; }
-.qin-wk-right { flex: 0 0 370px; }
+.qin-wk-body {
+    --qin-agent-panel-left: 236px;
+    --qin-agent-panel-default: 370px;
+    --qin-agent-panel-min: 312px;
+    --qin-agent-panel-gaps: 16px;
+    position: relative;
+    display: flex;
+    gap: 8px;
+}
+.qin-wk-left { flex: 0 0 var(--qin-agent-panel-left); }
+.qin-wk-right { flex: 0 0 var(--qin-agent-panel-width); }
 .qin-wk-center { flex: 1 1 0; min-width: 0; position: relative; }
 .qin-wk-panel-body { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.qin-wk-agent { container: workshop-chat / size; }
+/* 消息与历史共用中间的可滚动区，发送区固定在右栏底部。 */
+.qin-wk-agent .qin-agent-panel {
+    display: grid;
+    grid-template: auto auto minmax(0, 1fr) auto auto / minmax(0, 1fr);
+    overflow: clip;
+}
+.qin-wk-agent .qin-agent-head { grid-area: 1 / 1; }
+.qin-wk-agent .qin-agent-skillbar { grid-area: 2 / 1; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+.qin-wk-agent .qin-agent-skill-chip { flex-shrink: 0; }
+.qin-wk-agent :is(.qin-agent-transcript, .qin-agent-sessions) { grid-area: 3 / 1; min-height: 0; }
+.qin-wk-agent .qin-agent-sessions { max-height: none; }
+.qin-wk-agent .qin-agent-panel:has(.qin-agent-sessions) .qin-agent-transcript { visibility: hidden; }
+.qin-wk-agent .qin-agent-log { overscroll-behavior-y: contain; }
+.qin-wk-agent .qin-agent-live { grid-area: 4 / 1; }
+.qin-wk-agent .qin-agent-input { grid-area: 5 / 1; }
+
+@container workshop-chat (max-height: 400px) {
+    .qin-wk-agent .qin-agent-input { padding: 6px 8px; gap: 4px; }
+    .qin-wk-agent .qin-agent-input textarea { height: 44px; min-height: 34px; max-height: min(100px, 30cqh); }
+    .qin-agent-jump-latest { right: 8px; left: auto; bottom: 4px; transform: none; min-height: 28px; padding-inline: 8px; }
+    /* 覆写选择器行内尺寸，让档案、协议和模型在矮窗口共用一排。 */
+    .qin-agent-input-bar [data-model-picker] {
+        display: grid !important;
+        grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.4fr);
+    }
+    .qin-agent-input-bar [data-model-picker] > :is(select, div) { min-width: 0 !important; }
+    .qin-agent-input-bar [data-model-picker]:not(:has([data-model-protocol])) [data-model-profile] { grid-column: 1 / -1; }
+    .qin-agent-input-bar [data-model-protocol-tip] { display: none; }
+}
+@container workshop-chat (max-height: 220px) {
+    .qin-wk-agent .qin-agent-head { padding-block: 3px; }
+    .qin-wk-agent .qin-agent-skillbar { display: none; }
+    .qin-wk-agent .qin-agent-input { padding-block: 4px; gap: 2px; }
+    .qin-wk-agent .qin-agent-input textarea { height: 32px; min-height: 30px; max-height: 32px; resize: none; }
+    .qin-agent-chat-options { gap: 0 8px; font-size: 11px; }
+    .qin-agent-log { padding-block: 5px; }
+    .qin-wk-agent .qin-agent-sessions { padding: 0 4px; }
+    .qin-agent-sess { padding-block: 2px; }
+    .qin-agent-sess .qin-meta-dim { display: none; }
+    /* 运行中将停止键放在发送键的位置，给流式正文留出高度。 */
+    .qin-agent-panel:has(.qin-agent-live) [data-agent-act="send"] { visibility: hidden; }
+    .qin-wk-agent .qin-agent-live {
+        grid-area: 5 / 1;
+        place-self: end;
+        z-index: 1;
+        margin: 0 8px 6px 0;
+        padding: 0;
+        gap: 2px;
+        border: 0;
+        background: none;
+    }
+    .qin-agent-live .qin-agent-spinner { width: 8px; height: 8px; }
+    .qin-agent-live-text { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); }
+}
+
 .qin-wk-sheet-grab, .qin-wk-scrim { display: none; }
 @media (max-width: 1280px) {
-    .qin-wk-left { flex-basis: 210px; }
-    .qin-wk-right { flex-basis: 330px; }
+    .qin-wk-body { --qin-agent-panel-left: 210px; --qin-agent-panel-default: 330px; }
 }
 /* 工具栏：左边是面板开关 + 名称 + 编辑操作，右边固定是连接 / 校验 / 运行，窄了只折叠左边 */
 .qin-wk-toolbar { flex-wrap: nowrap; padding: 6px 8px; }
@@ -823,6 +932,10 @@ html[data-material] .qin-nav-thumb {
     }
     .qin-wk-left > * { min-width: 200px; }
     .qin-wk-right > * { min-width: 310px; }
+    .qin-wk-body > .qin-agent-panel-separator { display: block; flex: 0 0 8px; margin-inline: -8px; }
+    .qin-wk-body.is-agent-panel-resizing > .qin-wk-right { transition: none; }
+    .qin-wk-shell.is-left-collapsed .qin-wk-body { --qin-agent-panel-left: 0px; --qin-agent-panel-gaps: 8px; }
+    .qin-wk-shell.is-right-collapsed .qin-agent-panel-separator { display: none; }
     .qin-wk-shell.is-left-collapsed .qin-wk-left,
     .qin-wk-shell.is-right-collapsed .qin-wk-right {
         flex-basis: 0;
@@ -912,6 +1025,11 @@ html[data-material] .qin-nav-thumb {
     }
     .qin-wk-palette .qin-input { height: 42px; font-size: 16px; }
     .qin-wk-palette-list { max-height: min(44vh, 340px); }
+}
+
+@media (max-width: 640px) and (max-height: 460px) {
+    .qin-wk-right { height: 100%; }
+    .qin-wk-sheet-grab[data-wk-grab="right"] { height: 14px; }
 }
 
 /* 画布上的「添加节点」按钮：桌面是左下角的小胶囊，触屏 / 手机变成右下角的大圆角方块 */
@@ -1396,6 +1514,24 @@ html[data-material] .qin-nav-thumb {
 .qin-agent-quick .qin-btn-xs:hover:not(:disabled)::after { translate: 2px 0; opacity: 1; color: var(--accent); }
 @media (pointer: coarse) {
     .qin-agent-quick .qin-btn-xs { min-height: 42px; }
+}
+
+.qin-dir-workspace {
+    --qin-agent-panel-left: 220px;
+    --qin-agent-panel-default: 380px;
+    --qin-agent-panel-min: 300px;
+    --qin-agent-panel-gaps: 20px;
+}
+@media (max-width: 1280px) {
+    .qin-dir-workspace { --qin-agent-panel-left: 200px; --qin-agent-panel-default: 330px; }
+}
+@media (min-width: 1025px) {
+    .qin-dir-workspace:has(> .qin-agent-panel-separator) {
+        grid-template-columns: calc(var(--qin-agent-panel-left) + 10px) minmax(0, 1fr) 10px var(--qin-agent-panel-width);
+        column-gap: 0;
+    }
+    .qin-dir-workspace:has(> .qin-agent-panel-separator) > .qin-dir-col:first-child { margin-inline-end: 10px; }
+    .qin-dir-workspace > .qin-agent-panel-separator { display: block; }
 }
 
 /* 局部精修（平板竖屏 / 手机）：原来三栏叠成一列后去平分剩余高度，画布只剩 80px、对话框只剩一行。

@@ -23,6 +23,10 @@ import { escapeHtml, readFileAsDataUrl, inspectAndResizeImage } from '../canvas-
 import { icon } from '../icons.js';
 import { showToast, openCompareModal, openLightbox } from '../ui-kit.js';
 import { createAgentChat } from '../agent-chat.js';
+import { bindAgentPanelResize, renderAgentPanelSeparator } from '../agent-panel-resize.js';
+import { openMaskEditor } from '../mask-editor.js';
+import { openDirectorVideoEdit } from '../director-video-edit.js';
+import { stageDirectorInpaint } from './tela-view.js';
 import {
     compileCloudEditPrompt,
     listCloudEditProfiles,
@@ -41,6 +45,7 @@ const LORA_LABELS_EN = {
 const MARKER_COLORS = ['#ef4444', '#2563eb', '#10b981', '#d97706', '#7c3aed', '#0891b2'];
 
 let activeCanvas = null;
+let latestVideoVersions = [];
 
 // 导演台内存会话态（切换视图不丢失当前画布标注、参考图与版本链）
 export const directorState = {
@@ -50,6 +55,7 @@ export const directorState = {
     baseLabel: '',
     references: [], // [{ id, dataUrl, role, note, name }]
     annotations: [], // [{ id, index, kind, color, comment, x, y, w, h, points, strokes, pinRadius, visible }]
+    customMask: null,
     selectedAnnId: null,
     tool: 'box', // 'select' | 'pin' | 'box' | 'lasso' | 'brush'
     brushSizeNorm: 0.03,
@@ -76,6 +82,7 @@ export async function loadImageIntoDirectorBase(sourceUrl, label = '画布底图
     directorState.baseHeight = info.naturalHeight || meta.height || 1024;
     directorState.baseLabel = label;
     directorState.annotations = [];
+    directorState.customMask = null;
     directorState.selectedAnnId = null;
     directorState.versions = [
         {
@@ -179,6 +186,7 @@ function captureDirectorRun() {
         baseLabel: directorState.baseLabel,
         references: directorState.references.map(ref => ({ ...ref })),
         annotations: structuredClone(directorState.annotations),
+        customMask: directorState.customMask,
         globalNote: directorState.globalNote,
         manualCompiledPrompt: directorState.manualCompiledPrompt,
         versions: directorState.versions.slice(),
@@ -363,7 +371,7 @@ function drawAnnotationsOnCanvas(ctx2d, w, h, annotations, selectedId = null, pr
  * 1) 带彩色 #1/#2 标记的标注合成图（给视觉大模型审片定位）
  * 2) 纯黑白精确 Alpha Mask（给 ComfyUI 锁区合成）
  */
-async function renderDirectorOverlayAndMask(baseDataUrl, width, height, annotations) {
+async function renderDirectorOverlayAndMask(baseDataUrl, width, height, annotations, customMask) {
     const active = annotations.filter(a => a.visible !== false);
     const img = await new Promise((resolve, reject) => {
         const el = new Image();
@@ -431,11 +439,12 @@ async function renderDirectorOverlayAndMask(baseDataUrl, width, height, annotati
 
     return {
         overlayDataUrl: ovCanvas.toDataURL('image/jpeg', 0.86),
-        maskDataUrl,
+        maskDataUrl: customMask?.dataUrl || maskDataUrl,
     };
 }
 
 export function renderDirectorView(root, ctx) {
+    const restoreSeparatorFocus = document.activeElement?.matches('.qin-agent-panel-separator') && root.contains(document.activeElement);
     const cfg = store.config;
     const dcfg = cfg.director;
     const snap = queueEngine.getSnapshot();
@@ -452,6 +461,24 @@ export function renderDirectorView(root, ctx) {
     const cloudChoice = resolveCloudEditProfile(cfg, dcfg.cloudEditProfileId);
     const cloudBlocked = cloudRefine && (!cloudChoice || Boolean(cloudChoice.problem));
     const compiledPreview = compileDirectorPreview();
+    const workspaceId = store.auth.user?.userId;
+    const videoVersions = latestVideoVersions.filter(version => version.workspaceId === workspaceId);
+    const editVideo = options => openDirectorVideoEdit({
+        ...options,
+        onReady: draft => {
+            stageDirectorInpaint({
+                ...draft,
+                onResult: item => {
+                    if (store.auth.user?.userId !== workspaceId || item.mediaType !== 'video') return;
+                    if (!latestVideoVersions.some(version => version.workspaceId === workspaceId && version.item.id === item.id)) {
+                        latestVideoVersions = [{ workspaceId, item, title: draft.title }, ...latestVideoVersions].slice(0, 20);
+                        store.emit('director');
+                    }
+                },
+            });
+            ctx.navigate('tela');
+        },
+    });
 
     root.innerHTML = `
         <div class="qin-director-shell">
@@ -522,7 +549,7 @@ export function renderDirectorView(root, ctx) {
                     <div class="qin-dir-col-head">
                         <span>${t("素材与参考图栈", "Assets and references")}</span>
                         <button type="button" class="qin-btn-xs" id="dir_upload_base_btn">${icon('upload', 12)} ${t("换底图", "Change base")}</button>
-                        <input type="file" id="dir_base_file" accept="image/*" hidden />
+                        <input type="file" id="dir_base_file" accept="image/*,.mp4,.mov,.webm,.mkv,.avi" hidden />
                     </div>
                     <div class="qin-dir-col-body">
                         <div class="qin-field">
@@ -539,6 +566,14 @@ export function renderDirectorView(root, ctx) {
                                     : `<div class="qin-empty-mini">${t("拖入图片或从下方图库选取底图", "Drop an image or select a base image below")}</div>`
                             }
                         </div>
+                        <button type="button" class="qin-btn-xs" id="dir_edit_video">${icon('film', 13)} ${t('视频精修', 'Video retouch')}</button>
+                        ${videoVersions.length ? `<div class="qin-field">
+                            <span>${t('本次会话的视频成片', 'Videos from this session')}</span>
+                            ${videoVersions.map(({ item, title }, index) => `<div class="qin-inline-row">
+                                <button type="button" class="qin-btn-xs" data-dir-view-video="${index}" title="${escapeHtml(item.filename || title)}">${icon('play', 12)} ${t('播放', 'Play')} ${escapeHtml(title)}</button>
+                                <button type="button" class="qin-btn-xs" data-dir-edit-video="${index}">${t('继续精修', 'Retouch again')}</button>
+                            </div>`).join('')}
+                        </div>` : ''}
 
                         <div class="qin-divider" style="margin:4px 0;"></div>
 
@@ -624,6 +659,9 @@ export function renderDirectorView(root, ctx) {
                         <div class="qin-btn-group">
                             <button type="button" class="qin-btn-xs" id="dir_undo_btn" ${directorState.annotations.length ? '' : 'disabled'}>${icon('undo', 13)} ${t("撤销", "Undo")}</button>
                             <button type="button" class="qin-btn-xs" id="dir_clear_ann_btn" ${directorState.annotations.length ? '' : 'disabled'}>${icon('trash', 13)} ${t("清空圈选", "Clear regions")}</button>
+                            <button type="button" class="qin-btn-xs" id="dir_edit_mask" ${directorState.baseDataUrl && !cloudRefine ? '' : 'disabled'}>${icon('brush', 13)} ${directorState.customMask ? t('已应用自定义蒙版', 'Custom mask applied') : t('编辑蒙版', 'Edit mask')}</button>
+                            ${directorState.customMask ? `<button type="button" class="qin-btn-xs" id="dir_reset_mask">${t('恢复圈选蒙版', 'Use marked regions as mask')}</button>` : ''}
+                            ${cloudRefine && directorState.customMask ? `<span class="qin-meta-dim">${t('当前云端档案未接收像素蒙版', 'This cloud profile does not accept pixel masks')}</span>` : ''}
                             ${
                                 directorState.versions.length >= 2
                                     ? `<button type="button" class="qin-btn-xs qin-btn-accent" id="dir_compare_btn">${icon('compare', 13)} ${t("前后对比", "Compare")}</button>`
@@ -818,13 +856,29 @@ ${dirMode === 'agent' ? renderAgentRightColumn(anchors) : `                <!-- 
         if (!btn) return;
         store.updateConfig(c => (c.director.uiMode = btn.dataset.dmode), { immediate: true });
     });
-    if (dirMode === 'agent') bindAgentRightColumn(root, ctx);
+    if (dirMode === 'agent') {
+        bindAgentRightColumn(root, ctx);
+        if (restoreSeparatorFocus) root.querySelector('.qin-agent-panel-separator').focus({ preventScroll: true });
+    }
     root.querySelector('#dir_stop_job')?.addEventListener('click', () => {
         if (runningDir) queueEngine.cancelTask(runningDir.id);
     });
 
     // 上传底图 / 拖放底图 / 添加参考图
+    root.querySelector('#dir_edit_video')?.addEventListener('click', () => editVideo({}));
+    root.querySelectorAll('[data-dir-view-video]').forEach(button => button.addEventListener('click', () => {
+        const version = videoVersions[Number(button.dataset.dirViewVideo)];
+        if (version) openLightbox(version.item);
+    }));
+    root.querySelectorAll('[data-dir-edit-video]').forEach(button => button.addEventListener('click', () => {
+        const version = videoVersions[Number(button.dataset.dirEditVideo)];
+        if (version) editVideo({ initialItem: version.item });
+    }));
     const handleBaseFile = async file => {
+        if (file && (/\.(mp4|mov|webm|mkv|avi)$/i.test(file.name) || file.type.startsWith('video/'))) {
+            editVideo({ initialFile: file });
+            return;
+        }
         if (!file || !file.type.startsWith('image/')) return;
         try {
             const url = await readFileAsDataUrl(file);
@@ -908,6 +962,32 @@ ${dirMode === 'agent' ? renderAgentRightColumn(anchors) : `                <!-- 
         store.emit('director');
     });
 
+    root.querySelector('#dir_edit_mask')?.addEventListener('click', async () => {
+        try {
+            const run = captureDirectorRun();
+            const { maskDataUrl } = await renderDirectorOverlayAndMask(run.baseDataUrl, run.baseWidth, run.baseHeight, run.annotations, run.customMask);
+            if (activeCanvas !== run.canvas || directorState.baseDataUrl !== run.baseDataUrl || run.canvas.workspaceId !== store.auth.user?.userId) return;
+            openMaskEditor({
+                sourceUrl: run.baseDataUrl,
+                maskUrl: run.customMask?.draftUrl || maskDataUrl,
+                feather: run.customMask?.feather,
+                onApply: (dataUrl, _file, { draftUrl, feather }) => {
+                    if (activeCanvas !== run.canvas || directorState.baseDataUrl !== run.baseDataUrl || run.canvas.workspaceId !== store.auth.user?.userId) {
+                        throw new Error(t('底图已换，请重新编辑蒙版。', 'The base image changed. Open the mask editor again.'));
+                    }
+                    directorState.customMask = { dataUrl, draftUrl, feather };
+                    store.emit('director');
+                },
+            });
+        } catch (error) {
+            showToast(error.message, 'error');
+        }
+    });
+    root.querySelector('#dir_reset_mask')?.addEventListener('click', () => {
+        directorState.customMask = null;
+        store.emit('director');
+    });
+
     root.querySelector('#dir_compare_btn')?.addEventListener('click', () => {
         const v0 = directorState.versions[0];
         const cur = directorState.versions[directorState.activeVersionIdx];
@@ -926,6 +1006,7 @@ ${dirMode === 'agent' ? renderAgentRightColumn(anchors) : `                <!-- 
         directorState.baseHeight = activeVer.height || directorState.baseHeight;
         directorState.baseLabel = `${activeVer.label} (接力底图)`;
         directorState.annotations = [];
+        directorState.customMask = null;
         directorState.selectedAnnId = null;
         store.emit('director');
         showToast(t(`已将 ${activeVer.label} 设为新一轮干净底图，可继续圈选精修！`, t.format`Set ${versionDisplayLabel(activeVer)} as the new clean base. Select regions to continue retouching.`), 'success');
@@ -1070,6 +1151,7 @@ ${dirMode === 'agent' ? renderAgentRightColumn(anchors) : `                <!-- 
                 run.baseWidth,
                 run.baseHeight,
                 run.annotations,
+                run.customMask,
             );
 
             let finalPrompt =
@@ -1135,7 +1217,8 @@ ${dirMode === 'agent' ? renderAgentRightColumn(anchors) : `                <!-- 
                 mossRefinePrompt,
                 pipelineMode: vision.pipelineMode,
                 loraPreset: vision.loraPreset,
-                lockOutsideMask: vision.lockOutsideMask,
+                lockOutsideMask: vision.lockOutsideMask || Boolean(run.customMask),
+                maskPreprocessed: Boolean(run.customMask),
                 mossDenoise: vision.mossDenoise,
                 mossSpeedMode: vision.mossSpeedMode,
                 baseDataUrl: run.baseDataUrl,
@@ -1195,6 +1278,7 @@ function getDirectorAgentChat(ctx) {
                 run.baseWidth,
                 run.baseHeight,
                 run.annotations,
+                run.customMask,
             );
             const refs = run.references;
             if (directorAttachmentSession !== session.id) {
@@ -1234,7 +1318,7 @@ function getDirectorAgentChat(ctx) {
             const lines = [
                 `底图 <Picture 1>：attachment:${baseAtt.id}（${run.baseWidth}×${run.baseHeight}，${run.baseLabel || ''}）`,
                 ...refAtts.map((a, i) => `参考图 <Picture ${i + 2}>：attachment:${a.id}（用途：${refs[i].note || '未注明'}）`),
-                maskAtt ? `蒙版：attachment:${maskAtt.id}（白色=全部圈选区域的并集）` : '蒙版：无（用户未圈选，按全图理解）',
+                maskAtt ? `蒙版：attachment:${maskAtt.id}（${run.customMask ? '已处理的自定义蒙版，应锁圈外，白色修改、灰色羽化，直接使用，请勿再次扩张或羽化' : '白色=全部圈选区域的并集'}）` : '蒙版：无（用户未圈选，按全图理解）',
                 `标注预览图（仅供理解，已附给你看）：attachment:${overlayAtt.id}`,
                 annLines.length ? `圈选批注：\n${annLines.join('\n')}` : '圈选批注：无',
                 run.globalNote.trim() ? `整体补充意图：${run.globalNote.trim()}` : '',
@@ -1269,13 +1353,15 @@ function renderAgentRightColumn(anchors) {
               .join('')
         : `<div class="qin-meta-dim" style="font-size:11.5px;">${t("可选：用工具坞圈选区域并写批注，AI 会结合编号与位置理解；不圈选则按全图处理。", "Optional: select regions with the toolbar and write notes. The AI uses their numbers and locations. With no selections, it edits the whole image.")}</div>`;
     return `
-        <aside class="qin-dir-col qin-dir-agent-col">
+        ${renderAgentPanelSeparator('dir_agent_panel')}
+        <aside class="qin-dir-col qin-dir-agent-col" id="dir_agent_panel">
             <div class="qin-dir-ann-strip">${annHtml}</div>
             <div id="dir_agent_chat" class="qin-dir-agent-chat"></div>
         </aside>`;
 }
 
 function bindAgentRightColumn(root, ctx) {
+    bindAgentPanelResize(root, 'director');
     const chat = getDirectorAgentChat(ctx);
     chat.render();
     chat.ensureLoaded();

@@ -183,10 +183,25 @@ export async function uploadImageBuffer(baseUrl, buffer, filename, { mimeType = 
 
 export async function interruptComfy(baseUrl, promptId = '') {
     const base = normalizeComfyBase(baseUrl);
-    if (promptId) {
-        await fetch(`${base}/queue`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ delete: [promptId] }) }).catch(() => null);
+    const post = (endpoint, body) => fetch(`${base}${endpoint}`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    }, { timeoutMs: 3000, maxBytes: 256 * 1024 }).catch(() => null);
+    if (!promptId) {
+        const response = await post('/interrupt', {});
+        await response?.body?.cancel().catch(() => {});
+        return;
     }
-    await fetch(`${base}/interrupt`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: promptId ? JSON.stringify({ prompt_id: promptId }) : '{}' }).catch(() => null);
+    // 老版本 /interrupt 会忽略 prompt_id。共享算力上只使用明确的单任务接口，或按 ID 移除排队项。
+    const scoped = await post(`/api/jobs/${encodeURIComponent(promptId)}/cancel`, {});
+    if (scoped?.ok) {
+        const result = await scoped.json().catch(() => null);
+        if (typeof result?.cancelled === 'boolean') return;
+    } else {
+        await scoped?.body?.cancel().catch(() => {});
+        if (scoped && ![404, 405, 501].includes(scoped.status)) return;
+    }
+    const queued = await post('/queue', { delete: [promptId] });
+    await queued?.body?.cancel().catch(() => {});
 }
 
 export async function getComfyHistory(baseUrl, maxItems = 10) {
@@ -221,13 +236,102 @@ function extOf(name = '') {
     return m ? m[1].toLowerCase() : 'png';
 }
 
+function observeBenchmark(base) {
+    const controller = new AbortController();
+    const starts = new Map();
+    let stopped = false;
+    let timer;
+    let readingQueue = false;
+    let readingDevice = false;
+    let devicePeakVramUsedBytes = null;
+    let deviceVramTotalBytes = null;
+    let deviceVramSamples = 0;
+    let submittedAt;
+    let deviceKey;
+
+    async function requestSample(endpoint) {
+        const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(1200)]);
+        return comfyJson(base, endpoint, { signal }, { maxBytes: 4 * MiB }).catch(() => null);
+    }
+
+    async function sampleDevice() {
+        if (stopped || readingDevice) return;
+        readingDevice = true;
+        try {
+            const stats = await requestSample('/system_stats');
+            const device = stats?.devices?.[0];
+            if (stopped || !device || ['cpu', 'mps'].includes(device.type)) return;
+            const total = device.vram_total;
+            const free = device.vram_free;
+            if (!Number.isSafeInteger(total) || !Number.isSafeInteger(free) || total <= 0 || free < 0 || free > total) return;
+            const key = JSON.stringify([device.name, device.type, device.index, total]);
+            if (deviceKey && deviceKey !== key) return;
+            deviceKey = key;
+            deviceVramTotalBytes = total;
+            devicePeakVramUsedBytes = Math.max(devicePeakVramUsedBytes ?? 0, total - free);
+            deviceVramSamples++;
+        } finally {
+            readingDevice = false;
+        }
+    }
+
+    function startSampling() {
+        if (stopped || timer) return;
+        void sampleDevice();
+        timer = setInterval(() => void sampleDevice(), 1000);
+        timer.unref?.();
+    }
+
+    function stop() {
+        stopped = true;
+        clearInterval(timer);
+        controller.abort();
+    }
+
+    return {
+        markSubmitted() { submittedAt = performance.now(); },
+        observeStart(id, currentId) {
+            if (!id || starts.has(id)) return;
+            if (starts.size >= 32) starts.delete(starts.keys().next().value);
+            starts.set(id, performance.now());
+            if (id === currentId) startSampling();
+        },
+        checkCurrent(id) {
+            if (stopped || timer || readingQueue) return;
+            if (starts.has(id)) {
+                startSampling();
+                return;
+            }
+            readingQueue = true;
+            void requestSample('/queue').then(queue => {
+                const running = queue?.queue_running;
+                if (Array.isArray(running) && running.some(item => item?.[1] === id || item?.prompt_id === id)) startSampling();
+            }).finally(() => { readingQueue = false; });
+        },
+        stop,
+        finish(history, id, downloadMs) {
+            const created = history?.prompt?.[3]?.create_time;
+            const messages = history?.status?.messages;
+            const started = Array.isArray(messages) ? messages.find(item => item?.[0] === 'execution_start')?.[1]?.timestamp : null;
+            const observed = starts.get(id);
+            const serverWait = Number.isSafeInteger(created) && created > 0 && Number.isSafeInteger(started) && started >= created;
+            const observedWait = Number.isFinite(observed) && Number.isFinite(submittedAt) && observed >= submittedAt;
+            return {
+                queueWaitMs: serverWait ? started - created : observedWait ? Math.round(observed - submittedAt) : null,
+                queueWaitSource: serverWait ? 'comfy-history' : observedWait ? 'comfy-websocket-observed' : null,
+                downloadMs, devicePeakVramUsedBytes, deviceVramTotalBytes, deviceVramSamples,
+            };
+        },
+    };
+}
+
 /**
  * 提交并等待 ComfyUI 执行完成，返回下载好的输出文件 Buffer
  * @param {string} baseUrl
  * @param {object} graph API Prompt
- * @param {{ onEvent?: Function, signal?: AbortSignal, timeoutMs?: number }} opts
+ * @param {{ onEvent?: Function, signal?: AbortSignal, timeoutMs?: number, benchmarkTelemetry?: boolean }} opts
  */
-export async function executeGraph(baseUrl, graph, { onEvent = () => {}, signal, timeoutMs = 30 * 60 * 1000 } = {}) {
+export async function executeGraph(baseUrl, graph, { onEvent = () => {}, signal, timeoutMs = 30 * 60 * 1000, benchmarkTelemetry = false } = {}) {
     const base = normalizeComfyBase(baseUrl);
     const prompt = toSubmittablePrompt(graph);
     const clientId = `qin_agent_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
@@ -237,6 +341,7 @@ export async function executeGraph(baseUrl, graph, { onEvent = () => {}, signal,
     let promptId = '';
     const startedAt = Date.now();
     const timing = createComfyExecutionTiming();
+    const benchmark = benchmarkTelemetry ? observeBenchmark(base) : null;
 
     try {
         const wsUrl = `${base.replace(/^http/i, 'ws')}/ws?clientId=${encodeURIComponent(clientId)}`;
@@ -254,6 +359,9 @@ export async function executeGraph(baseUrl, graph, { onEvent = () => {}, signal,
                 const d = msg.data || {};
                 if (promptId && d.prompt_id && d.prompt_id !== promptId) return;
                 timing.observe(msg);
+                if (msg.type === 'execution_start') benchmark?.observeStart(d.prompt_id, promptId);
+                if (promptId && d.prompt_id === promptId && (['execution_success', 'execution_error', 'execution_interrupted'].includes(msg.type) ||
+                    msg.type === 'executing' && d.node === null)) benchmark?.stop();
                 if (msg.type === 'executing') {
                     if (d.node === null || d.node === undefined) {
                         if (promptId && d.prompt_id === promptId) wsDone = true;
@@ -283,18 +391,24 @@ export async function executeGraph(baseUrl, graph, { onEvent = () => {}, signal,
         ws = null;
     }
 
-    const onAbort = () => interruptComfy(base, promptId).catch(() => {});
+    let cancellation;
+    const cancelPrompt = () => {
+        if (promptId) cancellation ||= interruptComfy(base, promptId).catch(() => {});
+        return cancellation;
+    };
+    const onAbort = () => { void cancelPrompt(); };
     signal?.addEventListener('abort', onAbort, { once: true });
 
     try {
         onEvent({ type: 'status', text: '提交工作流到 ComfyUI...' });
         timing.markSubmitted();
-        const resp = await submitComfyWithTela(base, () => fetch(`${base}/prompt`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ prompt, client_id: clientId }),
-            signal,
-        }));
+        const resp = await submitComfyWithTela(base, () => {
+            benchmark?.markSubmitted();
+            return fetch(`${base}/prompt`, {
+                method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ prompt, client_id: clientId }), signal,
+            });
+        });
         const text = await resp.text();
         let data = null;
         try {
@@ -306,7 +420,7 @@ export async function executeGraph(baseUrl, graph, { onEvent = () => {}, signal,
             const issues = issuesFromComfyError(data || { error: text });
             throw new ComfyRunError(`ComfyUI 拒绝了工作流（参数校验失败，共 ${issues.length} 处问题）`, { issues, raw: data || text });
         }
-        promptId = data?.prompt_id || '';
+        promptId = typeof data?.prompt_id === 'string' ? data.prompt_id : '';
         if (!promptId) throw new ComfyRunError('ComfyUI 未返回 prompt_id', { raw: data });
         onEvent({ type: 'queued', promptId, number: data.number });
 
@@ -324,9 +438,10 @@ export async function executeGraph(baseUrl, graph, { onEvent = () => {}, signal,
                 });
             }
             if (timeoutMs > 0 && Date.now() - startedAt > timeoutMs) {
-                await interruptComfy(base, promptId);
+                await cancelPrompt();
                 throw new ComfyRunError(`执行超时（${Math.round(timeoutMs / 60000)} 分钟）`, { promptId });
             }
+            benchmark?.checkCurrent(promptId);
             const hist = await comfyJson(base, `/history/${encodeURIComponent(promptId)}`, { signal }, { maxBytes: 32 * MiB }).catch(err => {
                 if (signal?.aborted) throw err;
                 return null;
@@ -350,6 +465,7 @@ export async function executeGraph(baseUrl, graph, { onEvent = () => {}, signal,
             await new Promise(r => setTimeout(r, wsDone ? 200 : 1200));
         }
 
+        benchmark?.stop();
         const generationTiming = timing.finish(history, promptId);
         onEvent({ type: 'status', text: '执行完成，正在下载输出到本地...' });
         const metas = [];
@@ -366,6 +482,7 @@ export async function executeGraph(baseUrl, graph, { onEvent = () => {}, signal,
         const outputs = metas.filter(m => m.type === 'output');
         const selected = (outputs.length ? outputs : metas).filter(m => m.mediaType !== 'audio').slice(0, 24);
         const files = [];
+        const downloadStarted = benchmark ? performance.now() : null;
         for (const m of selected) {
             signal?.throwIfAborted();
             const q = new URLSearchParams({ filename: m.filename, subfolder: m.subfolder || '', type: m.type || 'output' });
@@ -373,9 +490,12 @@ export async function executeGraph(baseUrl, graph, { onEvent = () => {}, signal,
             if (!r.ok) continue;
             files.push({ buffer: Buffer.from(await r.arrayBuffer()), ext: m.ext, mediaType: m.mediaType, nodeId: m.nodeId, filename: m.filename });
         }
-        return { promptId, files, ...generationTiming };
+        const downloadMs = benchmark && files.length ? Math.round(performance.now() - downloadStarted) : null;
+        return { promptId, files, ...generationTiming, ...(benchmark ? { benchmarkTelemetry: benchmark.finish(history, promptId, downloadMs) } : {}) };
     } finally {
+        benchmark?.stop();
         signal?.removeEventListener('abort', onAbort);
+        if (signal?.aborted) await cancelPrompt();
         try {
             ws?.close();
         } catch {

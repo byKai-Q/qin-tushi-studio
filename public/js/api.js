@@ -304,8 +304,11 @@ export const studioApi = {
     agentCreateSession(payload) {
         return requestJson('/api/studio/agent/sessions', { method: 'POST', body: JSON.stringify(payload || {}) });
     },
-    agentGetSession(id, { signal } = {}) {
-        return requestJson(`/api/studio/agent/sessions/${encodeURIComponent(id)}`, { method: 'GET', signal });
+    agentGetSession(id, { signal, workspaceId } = {}) {
+        return requestJson(`/api/studio/agent/sessions/${encodeURIComponent(id)}`, { method: 'GET', signal, workspaceId });
+    },
+    agentSessionActions(id, { signal, workspaceId } = {}) {
+        return requestJson(`/api/studio/agent/sessions/${encodeURIComponent(id)}/actions`, { method: 'GET', cache: 'no-store', signal, workspaceId });
     },
     agentPatchSession(id, patch) {
         return requestJson(`/api/studio/agent/sessions/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(patch) });
@@ -315,6 +318,21 @@ export const studioApi = {
     },
     agentStopSession(id) {
         return requestJson(`/api/studio/agent/sessions/${encodeURIComponent(id)}/stop`, { method: 'POST', body: '{}' });
+    },
+    agentPermissions(workspaceId) {
+        return requestJson('/api/studio/agent/permissions', { method: 'GET', workspaceId });
+    },
+    agentSetPermissions(settings, workspaceId) {
+        return requestJson('/api/studio/agent/permissions', { method: 'POST', body: JSON.stringify(settings), workspaceId });
+    },
+    agentActions(workspaceId, { pending = false } = {}) {
+        return requestJson(`/api/studio/agent/actions${pending ? '?pending=1' : ''}`, { method: 'GET', workspaceId });
+    },
+    agentDecideAction(id, decision, workspaceId) {
+        return requestJson(`/api/studio/agent/actions/${encodeURIComponent(id)}/decision`, { method: 'POST', body: JSON.stringify({ decision }), workspaceId });
+    },
+    agentCancelAction(id, workspaceId) {
+        return requestJson(`/api/studio/agent/actions/${encodeURIComponent(id)}/cancel`, { method: 'POST', body: '{}', workspaceId });
     },
     agentUploadAttachment(id, payload) {
         return requestJson(`/api/studio/agent/sessions/${encodeURIComponent(id)}/attachments`, { method: 'POST', body: JSON.stringify(payload) });
