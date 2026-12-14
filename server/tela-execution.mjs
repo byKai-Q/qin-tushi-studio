@@ -426,6 +426,14 @@ export async function deleteTelaVideo(runner, id) {
     catch { /* 服务端会在任务数超限时自行淘汰最早的记录 */ }
 }
 
+export async function fetchTelaRefMods(runner) {
+    try {
+        const { ok, result } = await telaApi(runner, 'GET', '/v1/refmods', undefined, 5_000);
+        if (!ok || !Array.isArray(result?.data)) return null;
+        return result.data.map(item => String(item?.id || '').trim()).filter(Boolean).sort();
+    } catch { return null; }
+}
+
 export async function telaHealth(runner) {
     try {
         const data = await telaRequest(runner, '/health');

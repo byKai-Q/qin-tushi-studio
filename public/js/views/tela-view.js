@@ -7,7 +7,10 @@ import { showToast } from '../ui-kit.js';
 import { removeAfterExit } from '../motion.js';
 import { requestTela, telaWorkspaceMediaPath, uploadTelaAsset } from '../core/tela-client.js';
 import { computeTelaFrameSize, normalizeTelaFrameScale, telaStoryboardSizeSettings } from '../core/tela-frame-size.js';
-import { TELA_OPTIONAL_PARAMS, parseTelaOptionalParamValue, telaParamAvailable } from '../core/tela-optional-params.js';
+import {
+    TELA_CUSTOM_PARAM_MAX, TELA_OPTIONAL_PARAMS, parseTelaCustomParamKey, parseTelaCustomParamValue,
+    parseTelaOptionalParamValue, telaParamAvailable,
+} from '../core/tela-optional-params.js';
 
 const DEFAULT_FRONTEND_PORT = 8289;
 const DEFAULT_SERVE_PORT = 8765;
@@ -38,7 +41,7 @@ const RENDER_FIELDS = [...NUMERIC_RENDER_FIELDS, 'audio', 'sampler', 'steps', 's
 const RENDER_DEFAULTS = {
     width: 768, height: 448, frames: 73, seed: -1, cfg: 1, windowFrames: 0, crf: 16,
     audio: 'generate', sampler: 'lcm', steps: '', shift: '', spark: 'auto', quant: 'auto',
-    attentionQuant: 'auto', refCache: 'off', checkpoint: '', loras: [], extraParams: [],
+    attentionQuant: 'auto', refCache: 'off', checkpoint: '', loras: [], extraParams: [], customParams: [],
     remakeKind: 'swap', pins: '', keyframeUntil: '', denoise: 1, diffDiffusion: 'auto', maskGrow: 0, maskFeather: 0,
     autoSize: true, samplingOverride: false, facefix: false, maskInvert: false,
 };
@@ -84,6 +87,19 @@ const EXTRA_PARAM_EN = {
     refmod: ['RefMod reference modules', 'Reuse pre-encoded reference modules. Separate multiple modules with commas, in the format name[:strength[:copies]]. Strength is 0–1, copies 1–10; use none to clear preset modules.', 'dama:1.0:1 or hero,scene:0.8'],
     'gpu-limit': ['GPU usage limit', 'Limit GPU duty cycle as a percentage for sharing with ComfyUI or other programs. 100 is unlimited. Available since Tela v0.4.35.'],
     'pix-fmt': ['MP4 pixel format', 'yuv420p has broader compatibility; yuv444p retains more chroma information.'],
+    guidance: ['Composable guidance', 'Active when CFG > 1. Comma-separated stages: linear, zero-star[:zero-init], apg, tcfg, norm=<val>[:pre|:post]. Tela v0.5.21+.', 'zero-star,tcfg,norm=1.0 or apg'],
+    slg: ['Skip-layer guidance (SLG)', 'Skip DiT blocks (0..49) with optional :scale=<v>, :range=<a..b>, :rescale=<0..1>. Use off to disable. Tela v0.5.21+.', '7,8,9:scale=3.0:range=0.01..0.15'],
+    dial: ['Steering vectors (Dial)', 'Training-free steering vectors separated by commas: name[:strength[:hold]]. Use none to clear. Names only, no paths. Tela v0.5.20+.', 'cinematic:0.8 or style_a:1.0:hold'],
+    'latent-upscaler': ['Latent upscaler / SelfLift', 'Native two-stage latent upscaler for H3 (off, on, split, refine). split cannot combine with sliding windows. Tela v0.5.20+.', 'off, on, split or refine'],
+    upscaler: ['Video/image upscaler', 'Built-in post upscaler such as relayvsr, relayvsr:x4, or seedvr2. Use off to disable. Tela v0.5.19+.', 'off, relayvsr, relayvsr:x4 or seedvr2'],
+    'spark-reblock-reuse': ['Spark block-order reuse', 'Reuse previous sparse step block ordering. Turn off on 4-step distilled windowed runs to avoid losing the subject. Tela v0.5.20+.'],
+    'swiglu-quant': ['Fused SwiGLU quantization', 'Turn off to keep SwiGLU activations in BF16 before quantizing for finer INT8 texture detail. Tela v0.5.19+.'],
+    'refiner-residency': ['Text refiner residency', 'Set to host to keep the text refiner in ~1.5 GiB system RAM and free VRAM for :branch LoRAs. Tela v0.5.21+.'],
+    'ram-budget': ['Host RAM budget (CLI)', 'Host RAM ceiling for residency planning (auto, 16gb, 24576mb). Applies to CLI/private runs; skipped on serve HTTP requests. Tela v0.5.21+.', 'auto, 16gb or 24576mb'],
+    'plato-key': ['Plato Key projection file', 'Linear projection filename inside plato_keys/ for smaller Qwen3-VL encoders (filename only, no path). Tela v0.5.19+.', 'qwen3vl_4b_to_h3_32b.safetensors'],
+    metadata: ['Output metadata mode', 'embed writes replayable spec into output, sidecar writes a .json file alongside output, none writes clean media. Tela v0.5.21+.'],
+    snapback: ['Background pixel lock (Snapback)', 'Locks unchanged background pixels on Ideogram 4.6 single-ref edits. Turn off for full restyles. Tela v0.5.21+.'],
+    preset: ['Tela preset name', 'Built-in Tela preset name (e.g. anyflow2-ref2va, anyflow2-t2va, ideogram4.6), without paths.', 'anyflow2-ref2va or ideogram4.6'],
 };
 const EXTRA_CHOICE_EN = {
     '关闭': 'Off', '开启': 'On', '自动': 'Auto', '平均融合': 'Average blend', '固定衔接帧': 'Pin join frames',
@@ -91,6 +107,7 @@ const EXTRA_CHOICE_EN = {
     '局部': 'Local', '全局': 'Global', 'FP4（Blackwell）': 'FP4 (Blackwell)',
     'INT8 + BF16 关键层': 'INT8 + BF16 key layers', 'INT4（sm_86/89）': 'INT4 (sm_86/89)',
     'W4A8（INT4 权重）': 'W4A8 (INT4 weights)', 'NVFP4（Blackwell）': 'NVFP4 (Blackwell)', 'NVFP4 A8（Blackwell）': 'NVFP4 A8 (Blackwell)',
+    '驻留系统内存': 'Host RAM', '内嵌文件': 'Embed in file', '旁写 JSON': 'Sidecar JSON', '不写入': 'None',
 };
 
 function localizedExtraParam(param) {
@@ -312,7 +329,12 @@ function viewMarkup() {
                     ${field(tr('主模型', "Base model"), '<select class="qin-select" name="checkpointSelect"></select>')}
                     <div data-el="checkpoint-manual" hidden>${field(tr('主模型路径', "Base model path"), textInput('checkpoint', tr('placeholder="相对于模型目录的 .safetensors 路径"', "placeholder=\"Relative .safetensors path in models directory\"")))}</div>
                     <div class="qin-tela-fields qin-tela-fields-wide">
-                        ${field(tr('采样器', "Sampler"), choiceInput('sampler', [['lcm', 'LCM'], ['euler', 'Euler'], ['piflow', 'PiFlow']]))}
+                        ${field(tr('采样器', "Sampler"), choiceInput('sampler', [
+                            ['lcm', 'LCM'], ['euler', 'Euler'], ['piflow', 'PiFlow'],
+                            ['res_2s', 'RES-2S'], ['euler_ancestral', 'Euler Ancestral'],
+                            ['res_multistep', 'RES Multistep'], ['dpmpp_2m', 'DPM++ 2M'],
+                            ['dpmpp_2m_sde', 'DPM++ 2M SDE'], ['er_sde', 'ER-SDE'], ['dpmpp_3m_sde', 'DPM++ 3M SDE'],
+                        ]))}
                         ${field(tr('步数', "Steps"), numberInput('steps', '', tr('min="1" max="10000" placeholder="自动"', "min=\"1\" max=\"10000\" placeholder=\"Auto\"")))}
                         ${field('CFG', numberInput('cfg', 1, 'min="0" max="100" step="any" required'))}
                         ${field('Shift', textInput('shift', tr('placeholder="自动，可填 12/3"', "placeholder=\"Auto, e.g. 12/3\"")))}
@@ -344,6 +366,14 @@ function viewMarkup() {
                             <div class="qin-tela-extra-add">
                                 ${field(tr('可选参数', "Optional parameter"), '<select class="qin-select" data-el="extra-param-picker"></select>')}
                                 ${action('add-extra-param', tr('添加参数', "Add parameter"), 'plus', 'qin-btn-xs', 'disabled')}
+                            </div>
+                            <div class="qin-tela-custom-section">
+                                <div class="qin-tela-heading">
+                                    <h3>${tr("自定义参数", "Custom parameters")}</h3>
+                                    ${action('add-custom-param', tr('添加自定义参数', "Add custom parameter"), 'plus')}
+                                </div>
+                                <p class="qin-tela-note">${tr("可直接填写 Tela 新增或未收录的 CLI/Serve 参数（如 spark-tau、guidance、slg），同时支持 CLI 与 HTTP 透传；路径、端口、鉴权等受保护参数不可在此覆盖。", "Pass any new or unlisted Tela CLI/Serve flag (e.g. spark-tau, guidance, slg). Protected path, port, and auth flags cannot be overridden here.")}</p>
+                                <div class="qin-tela-settings" data-el="custom-params"></div>
                             </div>
                         </div>
                     </details>
@@ -1192,6 +1222,27 @@ export function createTelaView({ workspaceId = '', comfyUrl = '', renderPresets 
         }
     }
 
+    function addCustomParam(existing = null, focus = false) {
+        if (el('custom-params').children.length >= TELA_CUSTOM_PARAM_MAX) {
+            showToast(tr(`自定义参数最多添加 ${TELA_CUSTOM_PARAM_MAX} 项。`, tr.format`Up to ${TELA_CUSTOM_PARAM_MAX} custom parameters are allowed.`), 'warn');
+            return;
+        }
+        const row = document.createElement('div');
+        row.className = 'qin-tela-custom-row';
+        row.innerHTML = `
+            ${field(tr('参数名', "Flag name"), textInput('customParamKey', tr('placeholder="如 spark-tau 或 --guidance" spellcheck="false"', 'placeholder="e.g. spark-tau or --guidance" spellcheck="false"')))}
+            ${field(tr('参数值', "Value"), textInput('customParamValue', tr('placeholder="留空则按开关传递" spellcheck="false"', 'placeholder="Leave blank for switch flag" spellcheck="false"')))}
+            ${action('remove-custom-param', '', 'x', 'qin-btn-xs', tr('aria-label="删除自定义参数"', 'aria-label="Remove custom parameter"'))}`;
+        el('custom-params').append(row);
+        if (existing) {
+            row.querySelector('[name="customParamKey"]').value = existing.key || '';
+            row.querySelector('[name="customParamValue"]').value = existing.value ?? '';
+        } else if (focus) {
+            clearPreview();
+            row.querySelector('[name="customParamKey"]').focus();
+        }
+    }
+
     function captureRenderDraft() {
         const draft = Object.fromEntries(RENDER_FIELDS.map(name => [name, fieldFor(name).value.trim()]));
         for (const name of MODE_CHECK_FIELDS) draft[name] = fieldFor(name).checked;
@@ -1205,6 +1256,10 @@ export function createTelaView({ workspaceId = '', comfyUrl = '', renderPresets 
         draft.extraParams = [...el('extra-params').children].map(row => ({
             key: row.dataset.extraParamKey,
             value: row.querySelector('[data-extra-param-value]').value.trim(),
+        }));
+        draft.customParams = [...el('custom-params').children].map(row => ({
+            key: row.querySelector('[name="customParamKey"]').value.trim(),
+            value: row.querySelector('[name="customParamValue"]').value.trim(),
         }));
         return draft;
     }
@@ -1230,6 +1285,12 @@ export function createTelaView({ workspaceId = '', comfyUrl = '', renderPresets 
         if (Array.isArray(values.extraParams)) {
             for (const param of values.extraParams) {
                 if (param && typeof param === 'object') addExtraParam(param.key, param.value);
+            }
+        }
+        el('custom-params').replaceChildren();
+        if (Array.isArray(values.customParams)) {
+            for (const param of values.customParams.slice(0, TELA_CUSTOM_PARAM_MAX)) {
+                if (param && typeof param === 'object') addCustomParam(param);
             }
         }
         updateExtraParamPicker();
@@ -1263,6 +1324,28 @@ export function createTelaView({ workspaceId = '', comfyUrl = '', renderPresets 
                 input.setCustomValidity(error.message);
             }
         }
+        const customParams = [];
+        for (const row of el('custom-params').children) {
+            const keyInput = row.querySelector('[name="customParamKey"]');
+            const valueInput = row.querySelector('[name="customParamValue"]');
+            keyInput.setCustomValidity('');
+            valueInput.setCustomValidity('');
+            const rawKey = keyInput.value.trim();
+            const rawValue = valueInput.value.trim();
+            if (!rawKey && !rawValue) continue;
+            let key = '';
+            try {
+                key = parseTelaCustomParamKey(rawKey);
+            } catch (error) {
+                keyInput.setCustomValidity(error.message);
+                continue;
+            }
+            try {
+                customParams.push({ key, value: parseTelaCustomParamValue(rawValue, `--${key}`) });
+            } catch (error) {
+                valueInput.setCustomValidity(error.message);
+            }
+        }
         for (const control of form.elements) {
             if (control.name === 'prompt' || !control.willValidate || control.validity.valid) continue;
             const details = control.closest('details');
@@ -1278,7 +1361,7 @@ export function createTelaView({ workspaceId = '', comfyUrl = '', renderPresets 
         }
         const common = Object.fromEntries(Object.entries(draft).filter(([name]) => !MODE_ONLY_FIELDS.includes(name)));
         return { ...common, ...Object.fromEntries(NUMERIC_RENDER_FIELDS.map(name => [name, Number(draft[name])])),
-            loras, extraParams, steps: draft.steps ? Number(draft.steps) : null };
+            loras, extraParams, customParams, steps: draft.steps ? Number(draft.steps) : null };
     }
 
     async function saveRenderPreset() {
@@ -1753,6 +1836,13 @@ export function createTelaView({ workspaceId = '', comfyUrl = '', renderPresets 
                 clearPreview();
                 el('extra-param-picker').focus();
                 break;
+            case 'add-custom-param':
+                addCustomParam(null, true);
+                break;
+            case 'remove-custom-param':
+                target.closest('.qin-tela-custom-row').remove();
+                clearPreview();
+                break;
             case 'connect-settings':
                 el('connection-settings').open = true;
                 el('connection-settings').scrollIntoView({ block: 'nearest' });
@@ -1900,6 +1990,14 @@ export function createTelaView({ workspaceId = '', comfyUrl = '', renderPresets 
             const note = row.querySelector('.qin-tela-note');
             if (note) note.textContent = param.description;
             row.querySelector('[data-action="remove-extra-param"]').setAttribute('aria-label', tr(`移除 ${param.label}`, tr.format`Remove ${param.label}`));
+        });
+        view.querySelectorAll('.qin-tela-custom-row').forEach(row => {
+            const labels = row.querySelectorAll('label > span');
+            const translated = [tr('参数名', "Flag name"), tr('参数值', "Value")];
+            labels.forEach((label, index) => { label.textContent = translated[index]; });
+            row.querySelector('[name="customParamKey"]').placeholder = tr('如 spark-tau 或 --guidance', 'e.g. spark-tau or --guidance');
+            row.querySelector('[name="customParamValue"]').placeholder = tr('留空则按开关传递', 'Leave blank for switch flag');
+            row.querySelector('[data-action="remove-custom-param"]').setAttribute('aria-label', tr('删除自定义参数', 'Remove custom parameter'));
         });
         if (!connecting && !loading && el('connection').dataset.level !== 'error') {
             setStatus('connection', connected ? [tr('已连接', "Connected"), ...connectionSummary].join(' · ') : tr('尚未连接', "Disconnected"), connected ? 'ok' : '');

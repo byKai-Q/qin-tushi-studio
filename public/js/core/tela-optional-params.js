@@ -1,6 +1,11 @@
-// Tela v0.5.1 可选渲染参数，由画布与服务端共同使用。向下兼容 v0.4.x 的参数写法。
+// Tela v0.5.21 可选渲染参数与自定义参数校验，由画布与服务端共同使用。向下兼容 v0.4.x / v0.5.1 的参数写法。
 // modes：仅在这些模式显示；videoOnly：图像输出（H3 图像、静帧重绘）不使用，视频专属。
 // 判断入口见文件末尾的 telaParamAvailable。
+export const TELA_SAMPLERS = Object.freeze([
+    'lcm', 'euler', 'piflow', 'res_2s', 'euler_ancestral',
+    'res_multistep', 'dpmpp_2m', 'dpmpp_2m_sde', 'er_sde', 'dpmpp_3m_sde',
+]);
+
 export const TELA_OPTIONAL_PARAMS = Object.freeze([
     {
         key: 'prompt-neg', label: '负面提示词', type: 'textarea', defaultValue: '',
@@ -111,6 +116,71 @@ export const TELA_OPTIONAL_PARAMS = Object.freeze([
         videoOnly: true, key: 'pix-fmt', label: 'MP4 像素格式', type: 'select', defaultValue: 'yuv420p',
         description: 'yuv420p 兼容性更好，yuv444p 保留更多色度信息。',
         choices: [['yuv420p', 'YUV 4:2:0'], ['yuv444p', 'YUV 4:4:4']],
+    },
+    {
+        key: 'guidance', label: '可组合引导（Guidance）', type: 'text', defaultValue: 'linear',
+        description: 'CFG 大于 1 时生效，支持 comma 组合：linear、zero-star[:zero-init]、apg、tcfg、norm=<值>[:pre|:post]。Tela v0.5.21 起支持。',
+        placeholder: 'zero-star,tcfg,norm=1.0 或 apg',
+    },
+    {
+        key: 'slg', label: '跳层引导（SLG）', type: 'text', defaultValue: 'off',
+        description: '跳过指定 DiT 层（0..49）增强细节，支持 :scale=<值>、:range=<a..b>、:rescale=<0..1>，填 off 关闭。Tela v0.5.21 起支持。',
+        placeholder: '7,8,9:scale=3.0:range=0.01..0.15',
+    },
+    {
+        key: 'dial', label: '转向向量（Dial）', type: 'text', defaultValue: '',
+        description: '免训练风格/特征转向向量，多个用英文逗号分隔：名称[:强度[:hold]]，填 none 清除。仅填写 dials 目录内名称。Tela v0.5.20 起支持。',
+        placeholder: 'cinematic:0.8 或 style_a:1.0:hold,style_b:0.5',
+    },
+    {
+        key: 'latent-upscaler', label: '潜空间超分 / SelfLift', type: 'text', defaultValue: 'off',
+        description: 'H3 原生两阶段潜空间超分（如 on、split、refine，填 off 关闭）。split 模式不可与滑窗同时启用。Tela v0.5.20 起支持。',
+        placeholder: 'off、on、split 或 refine',
+    },
+    {
+        key: 'upscaler', label: '视频/图像超分器', type: 'text', defaultValue: 'off',
+        description: '内置后置超分模型，如 relayvsr、relayvsr:x4 或 seedvr2，填 off 关闭。Tela v0.5.19 起支持。',
+        placeholder: 'off、relayvsr、relayvsr:x4 或 seedvr2',
+    },
+    {
+        key: 'spark-reblock-reuse', label: 'Spark 分块排序复用', type: 'select', defaultValue: 'on',
+        description: '复用上一步稀疏注意力的分块排序；4 步蒸馏加滑窗时建议关闭以防后窗画面丢失主体。Tela v0.5.20 起支持。',
+        choices: [['on', '开启'], ['off', '关闭']],
+    },
+    {
+        key: 'swiglu-quant', label: 'SwiGLU 融合量化', type: 'select', defaultValue: 'on',
+        description: '关闭后以 BF16 计算 SwiGLU 激活再单独量化，INT8 下可保留更细皮肤与颗粒质感。Tela v0.5.19 起支持。',
+        choices: [['on', '开启'], ['off', '关闭']],
+    },
+    {
+        key: 'refiner-residency', label: '文本精炼器驻留', type: 'select', defaultValue: 'auto',
+        description: '设为 host 可将文本精炼器放到约 1.5 GiB 系统内存，为 :branch LoRA 腾出显存。Tela v0.5.21 起支持。',
+        choices: [['auto', '自动'], ['host', '驻留系统内存']],
+    },
+    {
+        key: 'ram-budget', label: '主机内存预算（CLI）', type: 'text', defaultValue: 'auto',
+        description: '限制 Tela 驻留规划使用的系统内存上限（如 auto、16gb、24576mb）。仅 CLI / 隐私运行生效，常驻 serve 请求会自动跳过。Tela v0.5.21 起支持。',
+        placeholder: 'auto、16gb 或 24576mb',
+    },
+    {
+        key: 'plato-key', label: 'Plato Key 投影文件', type: 'text', defaultValue: '',
+        description: '搭配小体积 Qwen3-VL 编码器使用的线性投影文件名（位于 plato_keys 目录内，不含路径）。Tela v0.5.19 起支持。',
+        placeholder: 'qwen3vl_4b_to_h3_32b.safetensors',
+    },
+    {
+        key: 'metadata', label: '输出元数据写入', type: 'select', defaultValue: 'embed',
+        description: 'embed 内嵌可复现参数，sidecar 旁写同名 JSON，none 生成无元数据干净文件。Tela v0.5.21 起支持。',
+        choices: [['embed', '内嵌文件'], ['sidecar', '旁写 JSON'], ['none', '不写入']],
+    },
+    {
+        modes: ['image'], key: 'snapback', label: '背景像素锁定（Snapback）', type: 'select', defaultValue: 'on',
+        description: 'Ideogram 4.6 单图编辑时默认锁定背景像素，全身重绘或风格大改时设为关闭。Tela v0.5.21 起支持。',
+        choices: [['on', '开启'], ['off', '关闭']],
+    },
+    {
+        key: 'preset', label: 'Tela 预设名', type: 'text', defaultValue: '',
+        description: '指定 Tela 内置预设名称（如 anyflow2-ref2va、anyflow2-t2va、ideogram4.6），不含路径。',
+        placeholder: 'anyflow2-ref2va 或 ideogram4.6',
     },
 ]);
 
@@ -238,8 +308,108 @@ export function parseTelaOptionalParamValue(key, rawValue) {
     if (!value) throw new Error(`${label}不能为空`);
     if (key === 'knots') return normalizeKnots(value);
     if (key === 'ref-tokens') return normalizeRefTokens(value);
-    if (key === 'vram-budget') return normalizeVramBudget(value);
+    if (key === 'vram-budget' || key === 'ram-budget') return normalizeVramBudget(value);
     if (key === 'qkv-chunk') return normalizeQkvChunk(value);
     if (key === 'refmod') return normalizeRefMod(value);
+    if (key === 'dial') return normalizeDial(value);
+    if (key === 'plato-key') return normalizeBareFileName(value, 'Plato Key 文件名');
+    if (key === 'preset') return normalizePresetName(value);
+    if (key === 'guidance' || key === 'slg' || key === 'latent-upscaler' || key === 'upscaler') {
+        return parseTelaCustomParamValue(value, label);
+    }
     return value;
+}
+
+const DIAL_ITEM = /^([\p{L}\p{N}][\p{L}\p{N}._-]{0,127})(?::([^:]*))?(?::([^:]*))?$/u;
+
+function normalizeDial(value) {
+    const low = value.toLowerCase();
+    if (low === 'none' || low === 'off') return 'none';
+    const items = value.split(',').map(piece => piece.trim()).filter(Boolean);
+    if (!items.length || items.length > 16) throw new Error('转向向量最多填写 16 项');
+    return items.map(item => {
+        const match = DIAL_ITEM.exec(item);
+        if (!match || ['none', 'off'].includes(match[1].toLowerCase())) {
+            throw new Error('转向向量须为 名称[:强度[:hold]]，不能包含路径');
+        }
+        const [, name, strength, hold] = match;
+        if (strength !== undefined && strength !== '' && strength !== 'hold') {
+            const parsed = Number(strength);
+            if (!Number.isFinite(parsed) || parsed < -10 || parsed > 10) throw new Error('转向向量强度须在 -10 到 10 之间');
+        }
+        if (hold !== undefined && hold !== '' && hold !== 'hold') {
+            throw new Error('转向向量第三段仅支持 hold');
+        }
+        return [name, strength, hold].filter(part => part !== undefined && part !== '').join(':');
+    }).join(',');
+}
+
+function normalizeBareFileName(value, label) {
+    if (!/^[\p{L}\p{N}][\p{L}\p{N}._-]{0,255}$/u.test(value) || value.includes('..')) {
+        throw new Error(`${label}只能填写目录内的文件名，不能包含路径`);
+    }
+    return value;
+}
+
+function normalizePresetName(value) {
+    if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/.test(value) || value.includes('..')) {
+        throw new Error('Tela 预设名仅支持字母、数字、点、下划线和连字符，不能包含路径');
+    }
+    return value;
+}
+
+// 自定义参数安全护栏：禁止覆盖服务监听、鉴权、宿主机路径、输出路径或主媒体槽位，其余新老 Tela 参数均可自由透传。
+export const TELA_CUSTOM_PARAM_MAX = 32;
+export const TELA_CUSTOM_BLOCKED_KEYS = Object.freeze(new Set([
+    'models', 'device', 'reset', 'listen', 'port', 'work-dir', 'spill-dir',
+    'api-key', 'api-key-file', 'cors-origin', 'allow-local-paths', 'allow-legacy-render',
+    'log-format', 'job-ttl-s', 'max-work-mb', 'max-body-mb', 'max-queue',
+    'o', 'out', 'output', 'name', 'prompt', 'from', 'request', 'shots', 'guides',
+    'capture-hessians', 'hessians', 'act-scales', 'text-encoder', 'tokenizer',
+    'vae', 'image-vae', 'dwd-adapter', 'ref-mask', 'controlnet', 'control',
+    'canvas', 'mask', 'first-frame', 'last-frame', 'ref', 'dub', 'extend',
+]));
+
+export function parseTelaCustomParamKey(rawKey) {
+    if (typeof rawKey !== 'string') throw new Error('自定义参数名无效');
+    const normalized = rawKey.trim().replace(/^--+/, '').toLowerCase().replaceAll('_', '-');
+    if (!/^[a-z][a-z0-9-]{0,63}$/.test(normalized)) {
+        throw new Error('自定义参数名须以英文字母开头，仅含字母、数字和连字符（例如 spark-tau 或 guidance）');
+    }
+    if (TELA_CUSTOM_BLOCKED_KEYS.has(normalized)) {
+        throw new Error(`自定义参数 --${normalized} 属于受保护的系统、路径或媒体槽位参数，不能在这里覆盖`);
+    }
+    return normalized;
+}
+
+export function parseTelaCustomParamValue(rawValue, label = '自定义参数值') {
+    if (rawValue == null) return '';
+    if (typeof rawValue !== 'string' && typeof rawValue !== 'number' && typeof rawValue !== 'boolean') {
+        throw new Error(`${label}格式无效`);
+    }
+    const value = String(rawValue).trim();
+    if (!value) return '';
+    if (value.length > 1024 || /[\x00-\x1f\x7f]/.test(value)) {
+        throw new Error(`${label}过长或包含非法控制字符`);
+    }
+    if (value.startsWith('@') || value.startsWith('/') || value.startsWith('\\') || value.startsWith('~') ||
+        /^[a-z]:[/\\]/i.test(value) || /(?:^|[/\\])\.\.(?:[/\\]|$)/.test(value)) {
+        throw new Error(`${label}不能以 @、/、\\、~ 或盘符开头，也不能包含上级路径穿越`);
+    }
+    return value;
+}
+
+export function parseTelaCustomParams(raw) {
+    if (raw == null) return [];
+    if (!Array.isArray(raw) || raw.length > TELA_CUSTOM_PARAM_MAX) {
+        throw new Error(`自定义参数最多添加 ${TELA_CUSTOM_PARAM_MAX} 项`);
+    }
+    const items = [];
+    for (const entry of raw) {
+        if (!entry || typeof entry !== 'object') throw new Error('自定义参数项格式无效');
+        const key = parseTelaCustomParamKey(entry.key);
+        const value = parseTelaCustomParamValue(entry.value, `自定义参数 --${key}`);
+        items.push({ key, value });
+    }
+    return items;
 }

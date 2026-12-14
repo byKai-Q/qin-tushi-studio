@@ -6,7 +6,7 @@ import os from 'node:os';
 import fs from 'node:fs/promises';
 import { createTelaWorkspace } from '../server/tela-workspace.mjs';
 import { createStorageManager } from '../server/storage.mjs';
-import { parseTelaRender, telaOutputKind } from '../server/tela-protocol.mjs';
+import { buildTelaRender, parseTelaRender, telaOutputKind, telaVersionAtLeast } from '../server/tela-protocol.mjs';
 import {
     deleteTelaVideo, downloadTelaVideo, submitTelaVideo, waitForTelaVideo,
 } from '../server/tela-execution.mjs';
@@ -476,4 +476,130 @@ test('隐私文生图和静帧重绘在远端 tmpfs 运行，并把 PNG 持久�
     const freshStorage = createStorageManager(dataDir);
     assert.deepEqual((await freshStorage.getGallery('owner')).map(item => item.id), [retouch.result.id, original.result.id]);
     assert.deepEqual(await fs.readFile(freshStorage.resolveMediaFile('owner', retouch.result.filename)), png);
+});
+
+test('Tela v0.5.21 新采样器、进阶参数与自定义参数同时映射到 CLI 和 HTTP，并阻断危险参数', () => {
+    assert.equal(telaVersionAtLeast('tela 0.5.21', 0, 5, 21), true);
+    assert.equal(telaVersionAtLeast('tela 0.5.20', 0, 5, 21), false);
+    assert.equal(telaVersionAtLeast('tela 0.5.1', 0, 5, 21), false);
+
+    const form = parseTelaRender({
+        mode: 'fl2va',
+        prompt: 'rainy neon street',
+        sampler: 'res_2s',
+        cfg: 4.5,
+        extraParams: [
+            { key: 'guidance', value: 'zero-star,tcfg,norm=1.0' },
+            { key: 'slg', value: '7,8,9:scale=3.0:range=0.01..0.15' },
+            { key: 'dial', value: 'film:0.8:hold,neon:0.4' },
+            { key: 'latent-upscaler', value: 'refine' },
+            { key: 'upscaler', value: 'relayvsr:x4' },
+            { key: 'spark-reblock-reuse', value: 'off' },
+            { key: 'swiglu-quant', value: 'off' },
+            { key: 'refiner-residency', value: 'host' },
+            { key: 'ram-budget', value: '16gb' },
+            { key: 'plato-key', value: 'qwen3vl_4b_to_h3_32b.safetensors' },
+            { key: 'metadata', value: 'none' },
+            { key: 'preset', value: 'anyflow2-t2va' },
+        ],
+        customParams: [
+            { key: '--spark_tau', value: '0.75' },
+            { key: 'future-flag', value: '7..9:mode=fast' },
+            { key: 'offline', value: '' },
+        ],
+    });
+    const built = buildTelaRender(form, { mode: 'local', executable: 'tela' }, {
+        models: '/models',
+        join: path.posix.join,
+        asset: id => `/tmp/${id}`,
+        out: '/tmp/out.mp4',
+        prompt: '/tmp/prompt.txt',
+        negativePrompt: '/tmp/neg.txt',
+    });
+
+    assert.equal(built.data.sampler, 'res_2s');
+    assert.equal(built.data.preset, 'anyflow2-t2va');
+    assert.ok(built.data.options.includes('guidance=zero-star,tcfg,norm=1.0'));
+    assert.ok(built.data.options.includes('slg=7,8,9:scale=3.0:range=0.01..0.15'));
+    assert.ok(built.data.options.includes('dial=film:0.8:hold'));
+    assert.ok(built.data.options.includes('dial=neon:0.4'));
+    assert.ok(built.data.options.includes('spark-tau=0.75'));
+    assert.ok(built.data.options.includes('future-flag=7..9:mode=fast'));
+    assert.ok(built.data.options.includes('offline=on'));
+    // ram-budget 属于 Tela v0.5.21 serve 启动期选项，必须从 HTTP options 过滤，但保留在 CLI 参数中。
+    assert.ok(!built.data.options.some(opt => opt.startsWith('ram-budget=') || opt.startsWith('ram_budget=')));
+    assert.ok(built.args.includes('--ram-budget') && built.args.includes('16gb'));
+    assert.ok(built.args.includes('--spark-tau') && built.args.includes('0.75'));
+    assert.ok(built.args.includes('--offline'));
+
+    for (const bad of [
+        { key: 'models', value: '/etc' },
+        { key: 'api-key', value: 'secret' },
+        { key: 'spill-dir', value: '/tmp/x' },
+        { key: 'out', value: 'x.mp4' },
+        { key: 'spark-tau', value: '../evil' },
+        { key: 'spark-tau', value: '/etc/passwd' },
+        { key: 'spark-tau', value: '@secret.txt' },
+        { key: 'bad key!', value: '1' },
+    ]) {
+        assert.throws(() => parseTelaRender({ mode: 'fl2va', prompt: 'ok', customParams: [bad] }));
+    }
+});
+
+test('Tela v0.5.21 serve 启动自动附加 --allow-local-paths 并合并 /v1/refmods，旧版 v0.5.1 不附加', async t => {
+    const runWithVersion = async version => {
+        const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'qin-tela-v0521-'));
+        t.after(() => fs.rm(dataDir, { recursive: true, force: true }));
+        let startedArgs = null;
+        let ready = false;
+        const serveUrl = await listen(t, (req, res) => {
+            if (req.url === '/health') return json(res, ready ? 200 : 503, ready ? { ok: true, ready: true, version, abi_version: 4 } : { ok: false, ready: false });
+            if (req.url === '/v1/refmods') {
+                if (version === '0.5.21') return json(res, 200, { object: 'list', data: [{ id: 'serve_hero' }] });
+                return json(res, 404, apiError(404, 'not found'));
+            }
+            json(res, 404, apiError(404, 'not found'));
+        });
+        const workspace = createTelaWorkspace({
+            dataDir,
+            storage: createStorageManager(dataDir),
+            readJsonBody: async req => JSON.parse(await readBody(req) || '{}'),
+            sendJson: (res, status, data) => json(res, status, data),
+            serveStaticFile: async () => {},
+            authority: () => {},
+            frontendEnabled: false,
+            frontendDefaultPort: 0,
+            runnerFactory: async () => ({
+                join: path.posix.join,
+                url: serveUrl,
+                version: async () => `tela ${version}`,
+                info: async () => ({ modelsDir: '/models', models: { checkpoints: ['minimax-h3-fl2va-int4.safetensors'], loras: [], refmods: ['disk_char'] } }),
+                start: async args => { startedArgs = args; ready = true; },
+                startupError: () => null,
+                stop: async () => {},
+                isManaged: async () => true,
+                close() {},
+            }),
+        });
+        t.after(() => workspace.close());
+        const app = await listen(t, async (req, res) => {
+            try { await workspace.routes(req, res, new URL(req.url, 'http://localhost').pathname, req.method, 'owner'); }
+            catch (err) { json(res, err.statusCode || 500, { error: err.message }); }
+        });
+        const resp = await fetch(app + prefix + '/connect', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ mode: 'local', executable: 'tela', modelsDir: '/models', servePort: 8765, shareGpu: false }),
+        });
+        assert.equal(resp.status, 200);
+        return { startedArgs, state: await resp.json() };
+    };
+
+    const v21 = await runWithVersion('0.5.21');
+    assert.ok(v21.startedArgs.includes('--allow-local-paths'));
+    assert.deepEqual(v21.state.models.refmods, ['disk_char', 'serve_hero']);
+
+    const v01 = await runWithVersion('0.5.1');
+    assert.ok(!v01.startedArgs.includes('--allow-local-paths'));
+    assert.deepEqual(v01.state.models.refmods, ['disk_char']);
 });

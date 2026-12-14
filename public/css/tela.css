@@ -138,7 +138,11 @@
 .qin-tela-extra-row .qin-btn-xs,
 .qin-tela-extra-add .qin-btn-xs { min-height: 30px; }
 .qin-tela-extra-row .qin-tela-note { grid-column: 1 / -1; }
-.qin-tela [data-el="extra-params"]:empty { display: none; }
+.qin-tela [data-el="extra-params"]:empty,
+.qin-tela [data-el="custom-params"]:empty { display: none; }
+.qin-tela-custom-section { display: grid; gap: 8px; padding-top: 8px; border-top: 1px solid var(--border-subtle); }
+.qin-tela-custom-row { display: grid; grid-template-columns: minmax(120px, .85fr) minmax(130px, 1.15fr) auto; gap: 7px; align-items: end; }
+.qin-tela-custom-row .qin-btn-xs { min-height: 30px; }
 /* 出片中加 .is-rendering：呼吸微光 + 流光，样式与工作室舞台共用（见 studio.css） */
 .qin-tela-stage {
     position: relative;
@@ -180,6 +184,8 @@
 @media (max-width: 420px) {
     .qin-tela-lora-row { grid-template-columns: minmax(60px, 1fr) minmax(82px, 1fr) auto; }
     .qin-tela-lora-row .qin-field:first-child { grid-column: 1 / -1; }
+    .qin-tela-custom-row { grid-template-columns: minmax(0, 1fr) auto; }
+    .qin-tela-custom-row .qin-field:first-child { grid-column: 1 / -1; }
 }
 
 /* 五种生成模式并排时允许换行；图片成品与视频共用预览舞台 */

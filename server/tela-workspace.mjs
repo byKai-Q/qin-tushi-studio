@@ -8,9 +8,9 @@ import { pipeline } from 'node:stream/promises';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { assertOriginAllowed, fetchUpstream } from './outbound-policy.mjs';
-import { assetTypes, assetIdPattern, parseTelaConfig, parseTelaRender, parseRefModBuild, buildRefModArgs, buildTelaRender, comfyTarget, telaError } from './tela-protocol.mjs';
+import { assetTypes, assetIdPattern, parseTelaConfig, parseTelaRender, parseRefModBuild, buildRefModArgs, buildTelaRender, comfyTarget, telaError, telaVersionAtLeast } from './tela-protocol.mjs';
 import {
-    createTelaRunner, deleteTelaVideo, downloadTelaVideo, renderTelaImage, submitTelaVideo, telaHealth, telaRequest, waitForTela, waitForTelaVideo,
+    createTelaRunner, deleteTelaVideo, downloadTelaVideo, fetchTelaRefMods, renderTelaImage, submitTelaVideo, telaHealth, telaRequest, waitForTela, waitForTelaVideo,
 } from './tela-execution.mjs';
 import { createPrivateMediaCache, privateLimits, privateMediaMaxBytes, privateResultMaxBytes, sendPrivateMedia } from './tela-private-media.mjs';
 
@@ -332,8 +332,9 @@ export function createTelaWorkspace({ dataDir, storage, readJsonBody, sendJson, 
             health = null;
         }
         if (health) return health;
+        const allowLocalPaths = telaVersionAtLeast(session.version, 0, 5, 21) ? ['--allow-local-paths'] : [];
         const startup = ['serve', ...(runner.modelsDir ? ['--models', runner.modelsDir] : []),
-            ...render.startupArgs, '--listen', `127.0.0.1:${config.servePort}`];
+            ...allowLocalPaths, ...render.startupArgs, '--listen', `127.0.0.1:${config.servePort}`];
         append(session, '启动 Tela 常驻服务，等待权重与解码器加载…');
         return waitForTela(runner, startup);
     }
@@ -395,6 +396,15 @@ export function createTelaWorkspace({ dataDir, storage, readJsonBody, sendJson, 
                     const tail = session.console.slice(-3).join(' · ');
                     session.warning = [err.message, tail].filter(Boolean).join(' · ');
                     if (body.restart) throw err;
+                }
+            }
+            if (session.health) {
+                const serveRefMods = await fetchTelaRefMods(runner);
+                if (serveRefMods?.length) {
+                    session.models = {
+                        ...session.models,
+                        refmods: [...new Set([...(session.models.refmods || []), ...serveRefMods])].sort(),
+                    };
                 }
             }
             return state(uid);

@@ -1,5 +1,21 @@
 import path from 'node:path';
-import { TELA_OPTIONAL_PARAMS, parseTelaOptionalParamValue, telaParamAvailable } from '../public/js/core/tela-optional-params.js';
+import {
+    TELA_OPTIONAL_PARAMS, TELA_SAMPLERS, parseTelaCustomParams, parseTelaOptionalParamValue, telaParamAvailable,
+} from '../public/js/core/tela-optional-params.js';
+
+export function parseTelaVersion(text) {
+    const match = /\bv?(\d+)\.(\d+)\.(\d+)\b/i.exec(String(text || ''));
+    return match ? [Number(match[1]), Number(match[2]), Number(match[3])] : null;
+}
+
+export function telaVersionAtLeast(text, major, minor = 0, patch = 0) {
+    const parsed = parseTelaVersion(text);
+    if (!parsed) return false;
+    const [a, b, c] = parsed;
+    if (a !== major) return a > major;
+    if (b !== minor) return b > minor;
+    return c >= patch;
+}
 
 export function telaError(message, statusCode = 400) {
     return Object.assign(new Error(message), { statusCode });
@@ -89,8 +105,13 @@ const MAX_PROMPT_BYTES = 120_000;
 // Tela v0.4.36 起单次 Ref2VA 渲染最多接收 16 段参考视频（引擎 k_max_guides），图片 5 张、音频 1 条沿用既有限制。
 const MAX_REF_VIDEOS = 16;
 const MAX_REF_ASSETS = 5 + MAX_REF_VIDEOS + 1;
-// 这些选项由 Tela serve 在常驻进程层面管理，v0.5 起请求里携带会被拒绝（HTTP 400）。
-const SERVE_STARTUP_ONLY_OPTIONS = Object.freeze(['reset', 'device', 'models']);
+// 这些选项由 Tela serve 在常驻进程层面管理，v0.5 / v0.5.21 起请求里携带会被拒绝（HTTP 400）。
+const SERVE_STARTUP_ONLY_OPTIONS = Object.freeze(['reset', 'device', 'models', 'spill_dir', 'ram_budget']);
+
+function parseCustomParams(raw) {
+    try { return parseTelaCustomParams(raw); }
+    catch (error) { throw telaError(error.message); }
+}
 
 function parseOptionalParams(raw, mode, imageOutput) {
     if (raw == null) return [];
@@ -182,7 +203,9 @@ export function parseTelaRender(body) {
     const frames = imageOutput ? 1 : number(body.frames, ['remake', 'inpaint'].includes(mode) ? 0 : 73, 0, 100000, '帧数');
     if (!imageOutput && frames > 0 && frames < 5) throw telaError('帧数须为 0（自动）或至少 5 帧');
     const extraParams = parseOptionalParams(body.extraParams, mode, imageOutput);
-    if (mode === 'remake' && !count('image') && !extraParams.some(param => param.key === 'refmod' && param.value !== 'none')) {
+    const customParams = parseCustomParams(body.customParams);
+    if (mode === 'remake' && !count('image') && !extraParams.some(param => param.key === 'refmod' && param.value !== 'none') &&
+        !customParams.some(param => param.key === 'refmod' && param.value && param.value !== 'none')) {
         throw telaError('Viggle Remake 需要至少一张角色图，或在进阶参数里填写 RefMod');
     }
     const pins = parsePins(body.pins);
@@ -196,7 +219,7 @@ export function parseTelaRender(body) {
         mode, prompt, width, height, autoSize, audio, firstFrame, lastFrame, refs, canvas, mask,
         frames,
         seed: number(body.seed, -1, -1, Number.MAX_SAFE_INTEGER, '种子'),
-        sampler: choose(body.sampler, ['euler', 'lcm', 'piflow'], mode === 'remake' ? 'euler' : 'lcm', '采样器'),
+        sampler: choose(body.sampler, TELA_SAMPLERS, mode === 'remake' ? 'euler' : 'lcm', '采样器'),
         cfg: number(body.cfg, 1, 0, 100, 'CFG', false),
         steps: body.steps === '' || body.steps == null ? null : number(body.steps, 6, 1, 10000, '步数'),
         // Remake 预设自带采样器与 CFG，只有明确勾选覆盖才会下发。
@@ -216,6 +239,7 @@ export function parseTelaRender(body) {
         maskGrow: number(body.maskGrow, 0, 0, 512, '蒙版扩张'),
         maskFeather: number(body.maskFeather, 0, 0, 512, '蒙版羽化'),
         extraParams,
+        customParams,
         checkpoint: modelFile(body.checkpoint, '主模型'),
         loras: loras.map(lora => ({
             path: modelFile(lora.path, 'LoRA'),
@@ -328,18 +352,31 @@ export function buildTelaRender(form, config, paths, models = {}) {
             const quant = `${key.slice('quant-'.length)}=${value}`;
             options.push(`quant=${quant}`);
             args.push('--quant', quant);
-        } else if (key === 'refmod') {
-            // RefMod 可重复传入，逐项转发。none 表示清除预设里的模块。
+        } else if (key === 'refmod' || key === 'dial') {
+            // RefMod 与 Dial 均可重复传入，逐项转发。none 表示清除预设里的模块。
             for (const item of value.split(',')) {
-                options.push(`refmod=${item}`);
-                args.push('--refmod', item);
+                options.push(`${key}=${item}`);
+                args.push(`--${key}`, item);
             }
+        } else if (key === 'preset') {
+            data.preset = value;
+            args.push('--preset', value);
         } else {
             if (['vram-budget', 'window-overlap', 'window-rope', 'window-blend', 'pix-fmt', 'gpu-limit'].includes(key)) {
                 data[key.replaceAll('-', '_')] = value;
             } else {
                 options.push(`${key}=${value}`);
             }
+            args.push(`--${key}`, value);
+        }
+    }
+    // 自定义参数：透传给 CLI 与 HTTP options，方便直接使用 Tela 新增或未收录的参数。
+    for (const { key, value } of form.customParams ?? []) {
+        if (value === '') {
+            options.push(`${key}=on`);
+            args.push(`--${key}`);
+        } else {
+            options.push(`${key}=${value}`);
             args.push(`--${key}`, value);
         }
     }
