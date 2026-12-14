@@ -117,12 +117,29 @@ export async function streamLlmChat(req, res, payload, { accountId } = {}) {
             return res.end(JSON.stringify({ error: '缺少 Gemini API Key' }));
         }
         const { system, conversation } = groupGeminiMessages(messages, { cacheFriendly });
-        const joinedText = list => list.map(message => String(message.content)).join('\n\n');
-        const contents = conversation.map(({ role, messages: group }) => ({
-            role,
-            parts: cacheFriendly || stableHistory === true
-                ? group.map(message => ({ text: String(message.content) })) : [{ text: joinedText(group) }],
-        }));
+        const toGeminiParts = content => {
+            if (!Array.isArray(content)) {
+                const text = String(content ?? '');
+                return text ? [{ text }] : [];
+            }
+            return content.flatMap(block => {
+                if (block?.type === 'text') return block.text ? [{ text: String(block.text) }] : [];
+                if (block?.type === 'image_url') {
+                    const url = block.image_url?.url || '';
+                    const match = /^data:(image\/[^;,]+);base64,([\s\S]+)$/i.exec(url);
+                    if (match) return [{ inlineData: { mimeType: match[1], data: match[2] } }];
+                }
+                return [];
+            });
+        };
+        const joinedText = list => list.map(message => toGeminiParts(message.content).map(p => p.text || '').filter(Boolean).join('\n')).filter(Boolean).join('\n\n');
+        const contents = conversation.map(({ role, messages: group }) => {
+            const hasMedia = group.some(message => Array.isArray(message.content));
+            if (hasMedia || cacheFriendly || stableHistory === true) {
+                return { role, parts: group.flatMap(message => toGeminiParts(message.content)) };
+            }
+            return { role, parts: [{ text: joinedText(group) }] };
+        }).filter(entry => entry.parts.length > 0);
         if (contents.length === 0) {
             contents.push({ role: 'user', parts: [{ text: GEMINI_EMPTY_CONVERSATION }] });
         }

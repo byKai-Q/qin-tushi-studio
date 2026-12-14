@@ -3137,6 +3137,149 @@ html.qin-hide-avatars .qin-rp-msg-av {
     padding-top: 6px;
     border-top: 1px dashed var(--border-subtle);
 }
+.qin-rp-pa-box {
+    margin-top: 8px;
+    padding: 8px 10px;
+    border: 1px solid var(--hairline-strong);
+    border-radius: var(--radius-md);
+    background: var(--fill-soft);
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+}
+.qin-rp-pa-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+.qin-rp-pa-title {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 11.5px;
+    color: var(--text-primary);
+    min-width: 0;
+}
+.qin-rp-pa-title svg { color: var(--accent); flex-shrink: 0; }
+.qin-rp-pa-model {
+    font-size: 10.5px;
+    max-width: 180px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.qin-rp-pa-controls {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+}
+.qin-rp-pa-attach { font-size: 11px; gap: 4px; }
+.qin-rp-pa-attach[hidden] { display: none; }
+.qin-rp-pa-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+}
+.qin-rp-pa-chip {
+    border: 1px solid var(--hairline-strong);
+    border-radius: 999px;
+    background: var(--control-bg, var(--bg-surface));
+    color: var(--text-secondary);
+    font: inherit;
+    font-size: 11px;
+    padding: 2px 8px;
+    cursor: pointer;
+    transition: border-color 140ms var(--ease-out), color 140ms var(--ease-out), background-color 140ms var(--ease-out);
+}
+.qin-rp-pa-chip:hover:not(:disabled) {
+    border-color: var(--accent-border);
+    color: var(--text-primary);
+    background: var(--accent-soft);
+}
+.qin-rp-pa-chip:disabled { opacity: 0.5; cursor: not-allowed; }
+.qin-rp-pa-input-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+.qin-rp-pa-input {
+    flex: 1 1 auto;
+    min-width: 0;
+    height: 30px;
+    font-size: 12px;
+}
+.qin-rp-pa-send {
+    flex-shrink: 0;
+    height: 30px;
+    padding-inline: 10px;
+}
+.qin-rp-pa-result {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding-top: 6px;
+    border-top: 1px dashed var(--border-subtle);
+    font-size: 11.5px;
+}
+.qin-rp-pa-status {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    color: var(--accent);
+    font-size: 11.5px;
+}
+.qin-rp-pa-notice {
+    padding: 4px 8px;
+    border-radius: var(--radius-sm);
+    background: var(--accent-soft);
+    color: var(--text-secondary);
+    font-size: 11px;
+}
+.qin-rp-pa-error {
+    padding: 5px 8px;
+    border-radius: var(--radius-sm);
+    background: var(--danger-soft);
+    border: 1px solid var(--danger-border);
+    color: var(--danger);
+    font-size: 11.5px;
+}
+.qin-rp-pa-block { display: flex; flex-direction: column; gap: 3px; }
+.qin-rp-pa-label {
+    font-size: 10.5px;
+    font-weight: 600;
+    color: var(--text-muted);
+    letter-spacing: 0.02em;
+}
+.qin-rp-pa-text { color: var(--text-primary); line-height: 1.55; white-space: pre-wrap; }
+.qin-rp-pa-list {
+    margin: 0;
+    padding-left: 16px;
+    color: var(--text-secondary);
+    line-height: 1.5;
+}
+.qin-rp-pa-pre {
+    margin: 0;
+    padding: 6px 8px;
+    border-radius: var(--radius-sm);
+    background: var(--bg-code);
+    border: 1px solid var(--border-subtle);
+    font-size: 11px;
+    line-height: 1.5;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    max-height: 160px;
+    overflow-y: auto;
+}
+.qin-rp-pa-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    padding-top: 2px;
+}
 
 /* 底部类 ST 单行自适应纤薄输入栏（~48px 总高，释放大片阅读空间） */
 .qin-rp-composer-wrap {

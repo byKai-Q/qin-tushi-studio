@@ -49,6 +49,12 @@ import { resolveActiveWorldBooks } from '../core/world-info.js';
 import { openWorldBookManager } from './world-book-modal.js';
 import { dismissElement } from '../motion.js';
 import { bindChatMarkdownCopy, preserveChatMarkdownScroll, renderChatMarkdown } from '../chat-markdown.js';
+import {
+    PROMPT_ASSISTANT_CHIPS,
+    buildPromptAssistantMessages,
+    normalizePromptAssistantTarget,
+    parsePromptAssistantReply,
+} from '../core/prompt-assistant.js';
 
 const rpRuntime = {
     isSubmitting: false,
@@ -70,6 +76,7 @@ const rpRuntime = {
     promptOverrides: new Map(), // 当前工作区、会话及候选分镜的待保存画面提示词
     videoPromptOverrides: new Map(), // 当前工作区、会话及候选分镜的待保存视频提示词
     pendingPromptSaves: new Map(),
+    promptAssistants: new Map(), // 每张分镜卡独立的「提示词修改小助手」运行态与多轮上下文
     referenceUploads: new Set(),
     telaConnection: null,
     privateVideoWorkspace: '',
@@ -557,6 +564,117 @@ function storyboardFramePairHint() {
     return tr('该段需要首尾帧。可绑定 ComfyUI 的首尾帧加载节点、选择支持上传首尾帧的云端档案，或使用 Tela FL2VA。', 'This shot needs both frames. Bind ComfyUI frame loaders, choose a cloud profile that accepts both frame uploads, or use Tela FL2VA.');
 }
 
+function getPromptAssistantState(scopedKey, { hasVideo = false } = {}) {
+    let state = rpRuntime.promptAssistants.get(scopedKey);
+    if (!state) {
+        state = {
+            target: hasVideo ? 'image' : 'image',
+            attachImage: true,
+            draftInput: '',
+            running: false,
+            abort: null,
+            error: '',
+            notice: '',
+            diagnosis: '',
+            changes: '',
+            proposedImagePrompt: '',
+            proposedVideoPrompt: '',
+            rawText: '',
+            history: [],
+            undoSnapshot: null,
+            applied: false,
+        };
+        rpRuntime.promptAssistants.set(scopedKey, state);
+    }
+    state.target = normalizePromptAssistantTarget(state.target, { hasVideo });
+    return state;
+}
+
+function resolvePromptAssistantLlm({ attachImage = false } = {}) {
+    if (attachImage) {
+        const vision = store.getLlmProfileFor('vision');
+        if (vision?.model) return vision;
+    }
+    return store.getLlmProfileFor('storyboard');
+}
+
+function renderPromptAssistantHtml(cardKey, msgId, slotIdx, { hasVideo = false, hasImage = false } = {}) {
+    const scopedKey = scopedStoryboardCardKey(cardKey);
+    const state = getPromptAssistantState(scopedKey, { hasVideo });
+    const llm = resolvePromptAssistantLlm({ attachImage: hasImage && state.attachImage });
+    const hasResult = Boolean(state.running || state.error || state.diagnosis || state.changes || state.proposedImagePrompt || state.proposedVideoPrompt);
+    const canApply = !state.running && Boolean(state.proposedImagePrompt || state.proposedVideoPrompt);
+    const targetOptions = hasVideo
+        ? [
+            ['image', tr('修画面', 'Image')],
+            ['video', tr('修视频', 'Video')],
+            ['both', tr('一起修', 'Both')],
+        ]
+        : [];
+    const changesLines = String(state.changes || '')
+        .split(/\r?\n/)
+        .map(line => line.replace(/^\s*[-*•]\s*/, '').trim())
+        .filter(Boolean);
+
+    return `
+        <div class="qin-rp-pa-box" data-rp-prompt-assistant="${escapeHtml(cardKey)}" data-msg-id="${escapeHtml(msgId)}" data-slot-idx="${slotIdx}" data-has-video="${hasVideo ? '1' : '0'}">
+            <div class="qin-rp-pa-head">
+                <div class="qin-rp-pa-title">
+                    ${icon('wand', 12)}
+                    <strong>${tr('提示词修改小助手', 'Prompt Fix Assistant')}</strong>
+                    ${llm?.model ? `<span class="qin-meta-dim mono qin-rp-pa-model" title="${escapeHtml(llm.model)}">${escapeHtml(llm.model)}</span>` : `<span class="qin-meta-dim">${tr('未配置模型', 'No model')}</span>`}
+                </div>
+                <div class="qin-rp-pa-controls">
+                    ${targetOptions.length ? `<div class="qin-seg-ctrl is-sm qin-rp-pa-target" role="group" aria-label="${tr('修改范围', 'Fix scope')}">
+                        ${targetOptions.map(([val, label]) => `<button type="button" class="${state.target === val ? 'is-active' : ''}" data-rp-pa-target="${val}" data-card-key="${escapeHtml(cardKey)}" ${state.running ? 'disabled' : ''}>${label}</button>`).join('')}
+                    </div>` : ''}
+                    <label class="qin-check-mini qin-rp-pa-attach" data-rp-pa-attach-wrap ${hasImage ? '' : 'hidden'} title="${tr('把当前生成的图片发给视觉模型一起诊断问题', 'Attach the generated image for visual diagnosis')}">
+                        <input type="checkbox" data-rp-pa-attach="${escapeHtml(cardKey)}" ${state.attachImage ? 'checked' : ''} ${state.running ? 'disabled' : ''} />
+                        <span>${tr('带当前成图', 'Attach image')}</span>
+                    </label>
+                    ${state.undoSnapshot ? `<button type="button" class="qin-btn-xs" data-rp-pa-undo="${escapeHtml(cardKey)}" ${state.running ? 'disabled' : ''}>${icon('undo', 11)} ${tr('撤销修改', 'Undo')}</button>` : ''}
+                    ${(state.history.length || hasResult) && !state.running ? `<button type="button" class="qin-btn-xs" data-rp-pa-reset="${escapeHtml(cardKey)}" title="${tr('清空小助手记录', 'Reset assistant')}">${icon('x', 11)}</button>` : ''}
+                </div>
+            </div>
+
+            <div class="qin-rp-pa-chips">
+                ${PROMPT_ASSISTANT_CHIPS.map(chip => {
+                    const label = tr(chip.zh, chip.en);
+                    const text = tr(chip.textZh, chip.textEn);
+                    return `<button type="button" class="qin-rp-pa-chip" data-rp-pa-chip="${escapeHtml(cardKey)}" data-chip-text="${escapeHtml(text)}" ${state.running ? 'disabled' : ''}>${escapeHtml(label)}</button>`;
+                }).join('')}
+            </div>
+
+            <div class="qin-rp-pa-input-row">
+                <input type="text" class="qin-input qin-rp-pa-input" data-rp-pa-input="${escapeHtml(cardKey)}" value="${escapeHtml(state.draftInput)}" placeholder="${escapeHtml(tr('描述图片或视频哪里不对（如：手多一根手指、杯子悬空、镜头太远、转身方向反了…）', 'Describe what went wrong in the image/video (e.g., extra finger, floating cup, wrong camera distance...)'))}" ${state.running ? 'disabled' : ''} />
+                ${
+                    state.running
+                        ? `<button type="button" class="qin-btn-xs is-danger qin-rp-pa-send" data-rp-pa-stop="${escapeHtml(cardKey)}">${icon('square', 11)} ${tr('停止', 'Stop')}</button>`
+                        : `<button type="button" class="qin-btn-xs qin-btn-accent qin-rp-pa-send" data-rp-pa-run="${escapeHtml(cardKey)}">${icon('sparkles', 11)} ${tr('分析并修改', 'Diagnose & fix')}</button>`
+                }
+            </div>
+
+            ${
+                hasResult
+                    ? `<div class="qin-rp-pa-result">
+                        ${state.running ? `<div class="qin-rp-pa-status">${icon('sparkles', 11)} ${tr('正在分析原提示词逻辑并生成修改方案…', 'Analyzing prompt logic and drafting fixes…')}</div>` : ''}
+                        ${state.notice ? `<div class="qin-rp-pa-notice">${escapeHtml(state.notice)}</div>` : ''}
+                        ${state.error ? `<div class="qin-rp-pa-error">${escapeHtml(state.error)}</div>` : ''}
+                        ${state.diagnosis ? `<div class="qin-rp-pa-block"><div class="qin-rp-pa-label">${tr('原因诊断', 'Diagnosis')}</div><div class="qin-rp-pa-text">${escapeHtml(state.diagnosis)}</div></div>` : ''}
+                        ${changesLines.length ? `<div class="qin-rp-pa-block"><div class="qin-rp-pa-label">${tr('修改要点', 'Key changes')}</div><ul class="qin-rp-pa-list">${changesLines.map(line => `<li>${escapeHtml(line)}</li>`).join('')}</ul></div>` : ''}
+                        ${state.proposedImagePrompt ? `<div class="qin-rp-pa-block"><div class="qin-rp-pa-label">${tr('建议画面提示词', 'Revised image prompt')}</div><pre class="qin-rp-pa-pre mono">${escapeHtml(state.proposedImagePrompt)}</pre></div>` : ''}
+                        ${state.proposedVideoPrompt ? `<div class="qin-rp-pa-block"><div class="qin-rp-pa-label">${tr('建议视频动态提示词', 'Revised video prompt')}</div><pre class="qin-rp-pa-pre mono">${escapeHtml(state.proposedVideoPrompt)}</pre></div>` : ''}
+                        ${canApply ? `<div class="qin-rp-pa-actions">
+                            <button type="button" class="qin-btn-xs qin-btn-accent" data-rp-pa-apply="${escapeHtml(cardKey)}">${icon('check', 11)} ${state.applied ? tr('已应用（再次应用）', 'Applied (re-apply)') : tr('一键应用到微调词', 'Apply to prompt')}</button>
+                            <button type="button" class="qin-btn-xs" data-rp-pa-apply-run="${escapeHtml(cardKey)}">${icon('play', 11)} ${state.target === 'video' ? tr('应用并重做视频', 'Apply & regenerate video') : tr('应用并重绘', 'Apply & regenerate')}</button>
+                        </div>` : ''}
+                    </div>`
+                    : ''
+            }
+        </div>
+    `;
+}
+
 function renderInlineMediaCard(msg, match, slotIdx, character, snap) {
     const cardKey = storyboardCardKey(msg, slotIdx);
     const scopedKey = scopedStoryboardCardKey(cardKey);
@@ -692,6 +810,7 @@ function renderInlineMediaCard(msg, match, slotIdx, character, snap) {
                                 </div>`
                                 : ''
                         }
+                        ${renderPromptAssistantHtml(cardKey, msg.id, slotIdx, { hasVideo: Boolean(match.hasVideo || activeImg || !usesStoryboardFrame), hasImage: Boolean(activeImg) })}
                     </div>`
                     : ''
             }
@@ -729,8 +848,20 @@ function patchStoryboardCard(card, next) {
         return;
     }
     const videoEditor = nextEditors.querySelector('[data-rp-video-editor]');
-    if (videoEditor && !editors.querySelector('[data-rp-video-editor]')) editors.append(videoEditor);
+    const existingAssistant = editors.querySelector('[data-rp-prompt-assistant]');
+    if (videoEditor && !editors.querySelector('[data-rp-video-editor]')) {
+        if (existingAssistant) editors.insertBefore(videoEditor, existingAssistant);
+        else editors.append(videoEditor);
+    }
     if (card.classList.contains('has-image')) editors.querySelector('[data-rp-image-needed]')?.remove();
+    const nextAssistant = nextEditors.querySelector('[data-rp-prompt-assistant]');
+    if (existingAssistant && nextAssistant) {
+        const attachWrap = existingAssistant.querySelector('[data-rp-pa-attach-wrap]');
+        const nextAttachWrap = nextAssistant.querySelector('[data-rp-pa-attach-wrap]');
+        if (attachWrap && nextAttachWrap) attachWrap.hidden = nextAttachWrap.hidden;
+    } else if (!existingAssistant && nextAssistant) {
+        editors.append(nextAssistant);
+    }
 }
 
 export function refreshStoryboardMedia(root, snap) {
@@ -2283,12 +2414,96 @@ function bindRpEvents(root, ctx, activePreset, activeChar) {
     // 消息流内嵌操作与生图/生视频卡片事件委托
     const msgBox = root.querySelector('#rp_messages_box');
     msgBox?.addEventListener('input', e => {
+        if (e.target.matches('[data-rp-pa-input]')) {
+            const cardKey = e.target.dataset.rpPaInput;
+            const state = getPromptAssistantState(scopedStoryboardCardKey(cardKey));
+            state.draftInput = e.target.value;
+            return;
+        }
         scheduleStoryboardPromptSave(e.target);
     });
-    msgBox?.addEventListener('change', e => scheduleStoryboardPromptSave(e.target, { immediate: true }));
+    msgBox?.addEventListener('change', e => {
+        if (e.target.matches('[data-rp-pa-attach]')) {
+            const cardKey = e.target.dataset.rpPaAttach;
+            const state = getPromptAssistantState(scopedStoryboardCardKey(cardKey));
+            state.attachImage = e.target.checked;
+            refreshPromptAssistantUi(root, cardKey);
+            return;
+        }
+        scheduleStoryboardPromptSave(e.target, { immediate: true });
+    });
+    msgBox?.addEventListener('keydown', e => {
+        if (!e.isComposing && e.target.matches('[data-rp-pa-input]') && e.key === 'Enter' && !e.shiftKey) {
+            e.preventDefault();
+            void runPromptAssistant(root, e.target.dataset.rpPaInput);
+        }
+    });
     bindChatMarkdownCopy(msgBox);
 
     msgBox?.addEventListener('click', async e => {
+        const paTarget = e.target.closest('[data-rp-pa-target]');
+        if (paTarget) {
+            const cardKey = paTarget.dataset.cardKey;
+            const state = getPromptAssistantState(scopedStoryboardCardKey(cardKey), { hasVideo: true });
+            state.target = paTarget.dataset.rpPaTarget;
+            refreshPromptAssistantUi(root, cardKey);
+            return;
+        }
+        const paChip = e.target.closest('[data-rp-pa-chip]');
+        if (paChip) {
+            const cardKey = paChip.dataset.rpPaChip;
+            const chipText = paChip.dataset.chipText || '';
+            const state = getPromptAssistantState(scopedStoryboardCardKey(cardKey));
+            const cur = state.draftInput.trim();
+            state.draftInput = cur ? (cur.includes(chipText) ? cur : `${cur}；${chipText}`) : chipText;
+            const input = msgBox.querySelector(`[data-rp-pa-input="${CSS.escape(cardKey)}"]`);
+            if (input) {
+                input.value = state.draftInput;
+                input.focus();
+            }
+            return;
+        }
+        const paRun = e.target.closest('[data-rp-pa-run]');
+        if (paRun) {
+            void runPromptAssistant(root, paRun.dataset.rpPaRun);
+            return;
+        }
+        const paStop = e.target.closest('[data-rp-pa-stop]');
+        if (paStop) {
+            const state = rpRuntime.promptAssistants.get(scopedStoryboardCardKey(paStop.dataset.rpPaStop));
+            state?.abort?.abort();
+            return;
+        }
+        const paApply = e.target.closest('[data-rp-pa-apply]');
+        if (paApply) {
+            await applyPromptAssistantResult(root, paApply.dataset.rpPaApply, { regenerate: false, activeChar });
+            return;
+        }
+        const paApplyRun = e.target.closest('[data-rp-pa-apply-run]');
+        if (paApplyRun) {
+            await applyPromptAssistantResult(root, paApplyRun.dataset.rpPaApplyRun, { regenerate: true, activeChar });
+            return;
+        }
+        const paUndo = e.target.closest('[data-rp-pa-undo]');
+        if (paUndo) {
+            await undoPromptAssistantApply(root, paUndo.dataset.rpPaUndo);
+            return;
+        }
+        const paReset = e.target.closest('[data-rp-pa-reset]');
+        if (paReset) {
+            const cardKey = paReset.dataset.rpPaReset;
+            const state = rpRuntime.promptAssistants.get(scopedStoryboardCardKey(cardKey));
+            if (state && !state.running) {
+                Object.assign(state, {
+                    error: '', notice: '', diagnosis: '', changes: '',
+                    proposedImagePrompt: '', proposedVideoPrompt: '', rawText: '',
+                    history: [], applied: false,
+                });
+                refreshPromptAssistantUi(root, cardKey);
+            }
+            return;
+        }
+
         const toggleEdit = e.target.closest('[data-rp-toggle-edit]');
         if (toggleEdit) {
             const key = scopedStoryboardCardKey(toggleEdit.dataset.rpToggleEdit);
@@ -2536,6 +2751,299 @@ function scheduleStoryboardPromptSave(control, { immediate = false } = {}) {
     };
     if (immediate) void flush();
     else rpRuntime.pendingPromptSaves.set(draftKey, { editedAt, timer: setTimeout(flush, 400), flush });
+}
+
+async function encodeShotImageForAssistant(url) {
+    if (!url) return '';
+    try {
+        const resp = await fetch(url, { credentials: 'same-origin' });
+        if (!resp.ok) return '';
+        const blob = await resp.blob();
+        const objUrl = URL.createObjectURL(blob);
+        try {
+            const img = await new Promise((resolve, reject) => {
+                const el = new Image();
+                el.onload = () => resolve(el);
+                el.onerror = reject;
+                el.src = objUrl;
+            });
+            const maxEdge = 1024;
+            const nw = img.naturalWidth || img.width || 0;
+            const nh = img.naturalHeight || img.height || 0;
+            if (!nw || !nh) return '';
+            const scale = Math.min(1, maxEdge / Math.max(nw, nh));
+            const canvas = document.createElement('canvas');
+            canvas.width = Math.max(1, Math.round(nw * scale));
+            canvas.height = Math.max(1, Math.round(nh * scale));
+            canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
+            return canvas.toDataURL('image/jpeg', 0.84);
+        } finally {
+            URL.revokeObjectURL(objUrl);
+        }
+    } catch {
+        return '';
+    }
+}
+
+function getPromptAssistantCardContext(cardKey) {
+    const [, msgId, , idxStr] = /^(.*):([0-9]+):([0-9]+)$/.exec(cardKey) || [];
+    const slotIdx = Number(idxStr);
+    const msg = store.activeRpChat?.messages.find(x => x.id === msgId);
+    if (!msg || cardKey !== storyboardCardKey(msg, slotIdx)) return null;
+    const hist = msg.mediaHistory?.[cardKey] || {};
+    const activeImg = hist.images?.[hist.activeImgIdx || 0] || null;
+    const match = getStoryboardCards(msg.content || '', getReplyTagConfig(msg)).find(card => card.index === slotIdx) || null;
+    const hasVideo = Boolean(match?.hasVideo || activeImg || !usesLocalStoryboardFrame());
+    return { msg, msgId, slotIdx, hist, activeImg, match, hasVideo };
+}
+
+function refreshPromptAssistantUi(root, cardKey) {
+    const box = root?.querySelector(`[data-rp-prompt-assistant="${CSS.escape(cardKey)}"]`);
+    if (!box) return;
+    const ctx = getPromptAssistantCardContext(cardKey);
+    if (!ctx) return;
+    const tmpl = document.createElement('template');
+    tmpl.innerHTML = renderPromptAssistantHtml(cardKey, ctx.msgId, ctx.slotIdx, {
+        hasVideo: ctx.hasVideo,
+        hasImage: Boolean(ctx.activeImg),
+    }).trim();
+    const next = tmpl.content.firstElementChild;
+    if (next) box.replaceWith(next);
+}
+
+async function runPromptAssistant(root, cardKey) {
+    const ctx = getPromptAssistantCardContext(cardKey);
+    if (!ctx) return;
+    const scopedKey = scopedStoryboardCardKey(cardKey);
+    const state = getPromptAssistantState(scopedKey, { hasVideo: ctx.hasVideo });
+    if (state.running) return;
+
+    const inputEl = root?.querySelector(`[data-rp-pa-input="${CSS.escape(cardKey)}"]`);
+    if (inputEl) state.draftInput = inputEl.value;
+    const issue = state.draftInput.trim();
+    if (!issue) {
+        showToast(tr('请先描述图片或视频出现了什么问题，或点击上方快捷标签', 'Describe the issue first or pick a quick chip above'), 'warn');
+        inputEl?.focus();
+        return;
+    }
+
+    const wantsImageAttachment = Boolean(ctx.activeImg && state.attachImage);
+    const llm = resolvePromptAssistantLlm({ attachImage: wantsImageAttachment });
+    if (!llm?.model) {
+        state.error = tr('未配置可用大模型，请在「设置 → 配置 Key」选择模型后再使用小助手', 'No LLM model configured. Configure a model in Settings first.');
+        refreshPromptAssistantUi(root, cardKey);
+        return;
+    }
+
+    const imgTa = root?.querySelector(`[data-rp-edit-img="${CSS.escape(cardKey)}"]`);
+    const vidTa = root?.querySelector(`[data-rp-edit-vid="${CSS.escape(cardKey)}"]`);
+    const currentImagePrompt = imgTa ? imgTa.value : getCardPromptText(cardKey, 'image', ctx.match);
+    const currentVideoPrompt = vidTa ? vidTa.value : getCardPromptText(cardKey, 'video', ctx.match);
+    const target = normalizePromptAssistantTarget(state.target, { hasVideo: ctx.hasVideo });
+
+    state.target = target;
+    state.running = true;
+    state.error = '';
+    state.notice = '';
+    state.diagnosis = '';
+    state.changes = '';
+    state.proposedImagePrompt = '';
+    state.proposedVideoPrompt = '';
+    state.rawText = '';
+    state.applied = false;
+    state.abort = new AbortController();
+    refreshPromptAssistantUi(root, cardKey);
+
+    const imageEngine = store.config.imageEngine || 'comfyui';
+    const videoEngine = getRpVideoEngine();
+
+    const invokeOnce = async imageDataUrl => {
+        const messages = buildPromptAssistantMessages({
+            target,
+            issue,
+            imagePrompt: currentImagePrompt,
+            videoPrompt: currentVideoPrompt,
+            storyExcerpt: ctx.msg.content || '',
+            imageEngine,
+            videoEngine,
+            imageDataUrl,
+            history: state.history,
+        });
+        let rafPending = false;
+        const schedulePaint = acc => {
+            const parsed = parsePromptAssistantReply(acc, {
+                target,
+                originalImagePrompt: currentImagePrompt,
+                originalVideoPrompt: currentVideoPrompt,
+            });
+            state.rawText = acc;
+            state.diagnosis = parsed.diagnosis;
+            state.changes = parsed.changes;
+            state.proposedImagePrompt = parsed.imagePrompt;
+            state.proposedVideoPrompt = parsed.videoPrompt;
+            if (!rafPending) {
+                rafPending = true;
+                requestAnimationFrame(() => {
+                    rafPending = false;
+                    refreshPromptAssistantUi(root, cardKey);
+                });
+            }
+        };
+        const fullText = await studioApi.streamLlmChat(
+            {
+                provider: llm.provider || 'openai_compat',
+                baseUrl: llm.baseUrl || '',
+                apiKey: llm.apiKey || '',
+                model: llm.model,
+                messages,
+                openAiApiMode: llm.openAiApiMode,
+                streamUsage: llm.streamUsage,
+                temperature: 0.35,
+                top_p: 0.9,
+                max_tokens: 2048,
+                stream: true,
+                showReasoning: false,
+            },
+            {
+                signal: state.abort.signal,
+                onDelta: (_delta, acc) => schedulePaint(acc),
+            },
+        );
+        return parsePromptAssistantReply(fullText, {
+            target,
+            originalImagePrompt: currentImagePrompt,
+            originalVideoPrompt: currentVideoPrompt,
+        });
+    };
+
+    try {
+        let imageDataUrl = wantsImageAttachment ? await encodeShotImageForAssistant(ctx.activeImg.url) : '';
+        let parsed;
+        try {
+            parsed = await invokeOnce(imageDataUrl);
+        } catch (err) {
+            if (err?.name === 'AbortError' || !imageDataUrl) throw err;
+            // 若当前模型拒绝图片输入，自动退回纯文本提示词诊断，避免卡死工作流
+            const msgText = String(err.message || '');
+            const looksVisionRejected = /image|vision|multimodal|media|content|400|422/i.test(msgText);
+            if (!looksVisionRejected) throw err;
+            state.notice = tr('当前模型暂不支持看图，已自动切换为纯原提示词文本诊断。', 'Current model rejected image input; fell back to text-only prompt diagnosis.');
+            imageDataUrl = '';
+            parsed = await invokeOnce('');
+        }
+        state.diagnosis = parsed.diagnosis;
+        state.changes = parsed.changes;
+        state.proposedImagePrompt = parsed.imagePrompt;
+        state.proposedVideoPrompt = parsed.videoPrompt;
+        state.rawText = parsed.rawText;
+        state.draftInput = '';
+        state.history = [
+            ...state.history.slice(-4),
+            { role: 'user', content: issue },
+            { role: 'assistant', content: parsed.rawText },
+        ];
+    } catch (err) {
+        if (err?.name !== 'AbortError') {
+            state.error = err?.message || tr('提示词诊断失败', 'Prompt diagnosis failed');
+        }
+    } finally {
+        state.running = false;
+        state.abort = null;
+        refreshPromptAssistantUi(root, cardKey);
+    }
+}
+
+async function applyPromptAssistantResult(root, cardKey, { regenerate = false, activeChar = null } = {}) {
+    const ctx = getPromptAssistantCardContext(cardKey);
+    if (!ctx) return;
+    const scopedKey = scopedStoryboardCardKey(cardKey);
+    const state = rpRuntime.promptAssistants.get(scopedKey);
+    if (!state || state.running) return;
+    const nextImg = state.proposedImagePrompt.trim();
+    const nextVid = state.proposedVideoPrompt.trim();
+    if (!nextImg && !nextVid) return;
+
+    const imgTa = root?.querySelector(`[data-rp-edit-img="${CSS.escape(cardKey)}"]`);
+    const vidTa = root?.querySelector(`[data-rp-edit-vid="${CSS.escape(cardKey)}"]`);
+    const prevImg = imgTa ? imgTa.value : getCardPromptText(cardKey, 'image', ctx.match);
+    const prevVid = vidTa ? vidTa.value : getCardPromptText(cardKey, 'video', ctx.match);
+    state.undoSnapshot = { imagePrompt: prevImg, videoPrompt: prevVid };
+
+    const prompts = {};
+    if (nextImg) {
+        prompts.imagePrompt = nextImg;
+        rpRuntime.promptOverrides.set(scopedKey, nextImg);
+        if (imgTa) imgTa.value = nextImg;
+    }
+    if (nextVid) {
+        prompts.videoPrompt = nextVid;
+        rpRuntime.videoPromptOverrides.set(scopedKey, nextVid);
+        if (vidTa) vidTa.value = nextVid;
+    }
+    const source = getStoryboardCardSource(cardKey, ctx.msgId);
+    if (source) {
+        try {
+            await saveStoryboardMediaChange(source, { kind: 'prompts', prompts, editedAt: Date.now() });
+            if (prompts.imagePrompt !== undefined && rpRuntime.promptOverrides.get(scopedKey) === prompts.imagePrompt) {
+                rpRuntime.promptOverrides.delete(scopedKey);
+            }
+            if (prompts.videoPrompt !== undefined && rpRuntime.videoPromptOverrides.get(scopedKey) === prompts.videoPrompt) {
+                rpRuntime.videoPromptOverrides.delete(scopedKey);
+            }
+        } catch (err) {
+            showToast(tr(`微调词保存失败：${err.message}`, tr.format`Failed to save edited prompt: ${err.message}`), 'error');
+            return;
+        }
+    }
+    state.applied = true;
+    refreshPromptAssistantUi(root, cardKey);
+    showToast(tr('已应用修改后的提示词', 'Applied revised prompt'), 'success');
+
+    if (regenerate) {
+        if (state.target === 'video' && nextVid) {
+            triggerRpCardVideo(ctx.msgId, ctx.slotIdx, cardKey);
+        } else {
+            triggerRpCardImage(ctx.msgId, ctx.slotIdx, cardKey, activeChar || getActiveCharacter());
+        }
+    }
+}
+
+async function undoPromptAssistantApply(root, cardKey) {
+    const ctx = getPromptAssistantCardContext(cardKey);
+    if (!ctx) return;
+    const scopedKey = scopedStoryboardCardKey(cardKey);
+    const state = rpRuntime.promptAssistants.get(scopedKey);
+    if (!state?.undoSnapshot) return;
+
+    const { imagePrompt, videoPrompt } = state.undoSnapshot;
+    const imgTa = root?.querySelector(`[data-rp-edit-img="${CSS.escape(cardKey)}"]`);
+    const vidTa = root?.querySelector(`[data-rp-edit-vid="${CSS.escape(cardKey)}"]`);
+    const prompts = {};
+    if (typeof imagePrompt === 'string') {
+        prompts.imagePrompt = imagePrompt;
+        rpRuntime.promptOverrides.set(scopedKey, imagePrompt);
+        if (imgTa) imgTa.value = imagePrompt;
+    }
+    if (typeof videoPrompt === 'string' && ctx.hasVideo) {
+        prompts.videoPrompt = videoPrompt;
+        rpRuntime.videoPromptOverrides.set(scopedKey, videoPrompt);
+        if (vidTa) vidTa.value = videoPrompt;
+    }
+    const source = getStoryboardCardSource(cardKey, ctx.msgId);
+    if (source) {
+        try {
+            await saveStoryboardMediaChange(source, { kind: 'prompts', prompts, editedAt: Date.now() });
+            rpRuntime.promptOverrides.delete(scopedKey);
+            rpRuntime.videoPromptOverrides.delete(scopedKey);
+        } catch (err) {
+            showToast(tr(`撤销保存失败：${err.message}`, tr.format`Failed to save undo: ${err.message}`), 'error');
+            return;
+        }
+    }
+    state.undoSnapshot = null;
+    state.applied = false;
+    refreshPromptAssistantUi(root, cardKey);
+    showToast(tr('已撤销并恢复原提示词', 'Restored original prompt'), 'info');
 }
 
 function saveRpMediaError(source, failure, finishedAt, completedRemoteTask) {

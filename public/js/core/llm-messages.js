@@ -22,7 +22,8 @@ export function groupGeminiMessages(messages, options) {
     const system = [];
     const conversation = [];
     for (const message of messages) {
-        if (!String(message?.content || '')) continue;
+        const hasContent = Array.isArray(message?.content) ? message.content.length > 0 : Boolean(String(message?.content || ''));
+        if (!hasContent) continue;
         if (isTopLevelSystemMessage(message, options)) {
             system.push(message);
             continue;
