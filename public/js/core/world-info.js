@@ -304,6 +304,7 @@ function stableProbability(sessionKey, bookId, entryId, text) {
  * - 概率：probability < 100 且 useProbability 不为 false 时抽样（constant 条目同样受概率控制）。
  *   启用稳定抽样时按会话、条目及扫描内容确定结果，缓存优先模式也会优先给常驻条目分配预算。
  * - 预算：按 order 从高到低占用字符预算，遇到第一个放不下的条目就停止（与酒馆一致，低优先级被舍弃）；budgetChars 为 0 表示不限。
+ *   未显式传入全局 budgetChars 时，按每本世界书各自的 book.budgetChars 计算（缺省为 WORLD_INFO_DEFAULT_BUDGET_CHARS）。
  * - 输出顺序：同一位置内按 order 升序，order 越大越靠近对话。
  * - 位置：before_char / after_char 注入角色设定前 / 后；depth 按 depth 与 role 插入聊天记录；an_top / an_bottom
  *   （作者注）和 em_*（示例消息）没有对应通道，分别按 depth 4 的 system 消息 / 角色设定前后处理。
@@ -349,19 +350,43 @@ export function activateWorldInfo({
         }
     }
 
-    const budget = budgetChars ?? WORLD_INFO_DEFAULT_BUDGET_CHARS;
+    const hasExplicitBudget = budgetChars != null;
+    const explicitBudget = hasExplicitBudget
+        ? (Number.isFinite(Number(budgetChars)) ? Math.max(0, Math.trunc(Number(budgetChars))) : WORLD_INFO_DEFAULT_BUDGET_CHARS)
+        : null;
+    const bookBudget = book => {
+        if (book?.budgetChars == null) return WORLD_INFO_DEFAULT_BUDGET_CHARS;
+        const numeric = Number(book.budgetChars);
+        return Number.isFinite(numeric) ? Math.max(0, Math.trunc(numeric)) : WORLD_INFO_DEFAULT_BUDGET_CHARS;
+    };
     const accepted = [];
     let used = 0;
+    const usedByBook = new Map();
     const byPriority = (a, b) => b.entry.order - a.entry.order || a.sequence - b.sequence;
     const pools = cacheFriendly
         ? [candidates.filter(item => item.entry.constant), candidates.filter(item => !item.entry.constant)]
         : [candidates];
     for (const pool of pools) {
+        const stoppedBooks = new Set();
         for (const item of pool.sort(byPriority)) {
             const length = item.entry.content.length;
-            if (budget > 0 && used + length > budget) break;
-            used += length;
-            accepted.push(item);
+            if (hasExplicitBudget) {
+                if (explicitBudget > 0 && used + length > explicitBudget) break;
+                used += length;
+                accepted.push(item);
+            } else {
+                const owner = item.book;
+                if (stoppedBooks.has(owner)) continue;
+                const limit = bookBudget(owner);
+                const bookUsed = usedByBook.get(owner) || 0;
+                if (limit > 0 && bookUsed + length > limit) {
+                    stoppedBooks.add(owner);
+                    continue;
+                }
+                usedByBook.set(owner, bookUsed + length);
+                used += length;
+                accepted.push(item);
+            }
         }
     }
     stats.overflow = candidates.length - accepted.length;

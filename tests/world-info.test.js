@@ -6,7 +6,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { createStudioServer } from '../server.mjs';
 import { createStorageManager } from '../server/storage.mjs';
-import { buildRpMessages, buildStoryboardContextPreview } from '../public/js/core/rp-engine.js';
+import { buildRpMessages, buildStoryboardContextPreview, moveStoryboardContextEntry } from '../public/js/core/rp-engine.js';
 import {
     WORLD_INFO_LIMITS, activateWorldInfo, matchesKey, normalizeImportedWorldBookJson, normalizeWorldBook,
     resolveActiveWorldBooks, worldBookToQin, worldBookToSillyTavern,
@@ -176,6 +176,31 @@ test('预算：按 order 从高到低占用，遇到放不下的条目即停止�
     assert.deepEqual(names(stop), [], '与酒馆一致：第一个放不下就停止，不会跳过去塞更小的');
 });
 
+test('预算：未传全局预算时按每本世界书各自的 budgetChars 生效（0 为不限且互不挤占）', () => {
+    const unlimitedBook = normalized([
+        entry({ name: '超大条目一', constant: true, order: 300, content: '甲'.repeat(10_000) }),
+        entry({ name: '超大条目二', constant: true, order: 200, content: '乙'.repeat(8_000) }),
+        entry({ name: '超大条目三', constant: true, order: 100, content: '丙'.repeat(7_000) }),
+    ], { id: 'wb_unlim', name: '无上限书', budgetChars: 0 });
+    const unlimitedRes = activateWorldInfo({ books: [unlimitedBook], messages: [''], random: () => 0 });
+    assert.deepEqual(names(unlimitedRes), ['超大条目三', '超大条目二', '超大条目一']);
+    assert.equal(unlimitedRes.overflow, 0);
+    assert.equal(unlimitedRes.usedChars, 25_000);
+
+    const limitedBook = normalized([
+        entry({ name: '受限高', constant: true, order: 200, content: 'a'.repeat(40) }),
+        entry({ name: '受限低', constant: true, order: 100, content: 'b'.repeat(40) }),
+    ], { id: 'wb_lim', name: '受限书', budgetChars: 50 });
+    const mixed = activateWorldInfo({ books: [limitedBook, unlimitedBook], messages: [''], random: () => 0 });
+    assert.deepEqual(names(mixed), ['超大条目三', '受限高', '超大条目二', '超大条目一'],
+        '受限书超出自身预算后只截断该书，不阻塞另一本不限预算的世界书');
+    assert.equal(mixed.overflow, 1);
+
+    const sent = buildRpMessages({ character: { name: '肃正' }, chatMessages: [], worldBooks: [unlimitedBook], random: () => 0 });
+    assert.equal(sent.filter(m => m.content.startsWith('甲') || m.content.startsWith('乙') || m.content.startsWith('丙')).length, 3,
+        'RP 组装应真正注入预算为 0 且超过默认 6000 字的常驻条目');
+});
+
 test('位置：前/后注入、按深度与角色插入；作者注按深度 4 的 system 处理；示例消息位置并入前后', () => {
     const result = run([
         entry({ name: '前', constant: true, position: 'before_char', order: 1 }),
@@ -231,14 +256,42 @@ test('RP 组装：前置、后置、深度三类世界书条目落在正确位�
     assert.equal(list[deep + 1], '说说龙的传说', '深度 1：插在最后一条聊天消息之前');
 });
 
-test('RP 组装：没有世界书、没触发或预览模式时输出与原来完全一致', () => {
+test('RP 组装：没有世界书或没触发时不变；预览模式无论是否缓存优先都展示已激活世界书且可跨块移动条例', () => {
     const baseline = buildRpMessages({ character, chatMessages: chat });
     assert.deepEqual(buildRpMessages({ character, chatMessages: chat, worldBooks: [] }), baseline);
     const miss = normalized([entry({ keys: ['凤凰'], content: 'x' })]);
     assert.deepEqual(buildRpMessages({ character, chatMessages: chat, worldBooks: [miss] }), baseline);
-    const always = normalized([entry({ constant: true, content: '常驻设定' })]);
-    const preview = buildStoryboardContextPreview({ character, chatMessages: chat, worldBooks: [always] });
-    assert.ok(!preview.sections.some(row => row.kind === 'worldinfo'), '上下文预览不含世界书（依赖当次聊天内容）');
+
+    const always = normalized([
+        entry({ name: '世界观', constant: true, position: 'before_char', content: '常驻前置设定', order: 20 }),
+        entry({ name: '补充', constant: true, position: 'after_char', content: '常驻后置设定', order: 10 }),
+        entry({ name: '插叙', keys: ['龙'], position: 'depth', depth: 1, role: 'assistant', content: '深度设定', order: 5 }),
+    ], { id: 'wb_preview', name: '主书', budgetChars: 0 });
+    const preset = {
+        entries: [
+            { id: 'top_rule', name: '顶层规则', role: 'system', position: 'top', enabled: true, content: '顶层内容' },
+            { id: 'after_rule', name: '角色后规则', role: 'system', position: 'after_char', enabled: true, content: '角色后内容' },
+        ],
+    };
+    const previewOpts = { preset, character, chatMessages: chat, worldBooks: [always], random: () => 0 };
+    const preview = buildStoryboardContextPreview(previewOpts);
+    const wiRows = preview.sections.filter(row => row.kind === 'worldinfo');
+    assert.equal(wiRows.length, 3, '非缓存优先预设的发送上下文预览也应显示已激活的世界书条目');
+    assert.deepEqual(wiRows.map(row => row.worldPosition), ['wi_before', 'wi_after', 'depth']);
+    assert.equal(new Set(wiRows.map(row => row.worldKey)).size, 3, '每个世界书条目应有独立展开键');
+    assert.ok(wiRows[0].label.includes('主书') && wiRows[0].label.includes('世界观'));
+    assert.deepEqual(
+        preview.sections.filter(row => row.included).map(({ role, content }) => ({ role, content })),
+        buildRpMessages(previewOpts),
+        '非缓存优先预览顺序与内容应与实际发送完全一致',
+    );
+
+    const movedDown = moveStoryboardContextEntry(previewOpts, 0, 1);
+    assert.ok(movedDown, '顶层条例应能跨过前置世界书与角色卡整体下移到角色后');
+    assert.equal(movedDown.find(e => e.id === 'top_rule').position, 'after_char');
+    const movedUp = moveStoryboardContextEntry({ ...previewOpts, preset: { ...preset, entries: movedDown } }, 0, -1);
+    assert.ok(movedUp, '角色后条例应能跨过世界书与角色卡整体上移回顶层');
+    assert.equal(movedUp.find(e => e.id === 'top_rule').position, 'top');
 });
 
 test('缓存优先 RP 把常驻设定保留在前缀，按确定顺序把关键词设定追加到对话尾部', () => {

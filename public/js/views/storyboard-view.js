@@ -1060,7 +1060,7 @@ function getDrawerContextOptions(preset) {
         draft: rpRuntime.draftInput,
         sessionKey: store.activeRpChat?.id,
         historyWindow: store.activeRpChat?.historyWindow,
-        worldBooks: preset?.params?.cache_friendly === true ? resolveActiveWorldBooks(store.worldBooks, character) : [],
+        worldBooks: resolveActiveWorldBooks(store.worldBooks, character),
     };
 }
 
@@ -1177,6 +1177,7 @@ function renderContextRows({ sections }, options) {
 
         const labels = [contextRequestLabel(part), part.kind === 'character' && part.included === false ? tr('尚未选择或填写', "Not selected or filled in yet") : '',
             part.label !== '角色卡' && part.kind === 'character' ? part.label : '',
+            part.kind === 'worldinfo' && part.depth != null ? tr(`深度 ${part.depth}`, tr.format`Depth ${part.depth}`) : '',
             part.floor ? tr(`第 ${part.floor} 楼`, tr.format`Message ${part.floor}`) : ''];
         const renderDetail = part.components?.length ? () => `<ul class="qin-rp-context-details" aria-label="${tr("角色卡组成", "Character card details")}">
             ${part.components.map(component => `<li><strong>${escapeHtml(component.label)}</strong>${contextTokenBadge(component.tokens)}<p>${escapeHtml(component.content)}</p></li>`).join('')}

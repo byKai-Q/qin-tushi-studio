@@ -276,27 +276,39 @@ function assembleRpContext({
 
     const source = Array.isArray(chatMessages) ? chatMessages : [];
     const nextMessage = preview ? String(draft || '').trim() : '';
-    // 旧预设的预览保留固定条例。缓存优先预设可用同样的确定性触发规则预览世界书。
-    if ((!preview || cacheFriendly) && Array.isArray(worldBooks) && worldBooks.length) {
+    // 发送与预览共用同一套世界书触发规则；预览时默认使用确定性抽样避免列表跳动。
+    if (Array.isArray(worldBooks) && worldBooks.length) {
         const messages = source.filter(m => ['user', 'assistant'].includes(m?.role) && (!cacheFriendly || String(m.content || '').trim()));
         if (nextMessage) messages.push({ role: 'user', content: nextMessage });
-        const wi = activateWorldInfo({ books: worldBooks, messages, random, cacheFriendly, stableSampling: stableHistory, sessionKey });
-        const toRow = item => ({
-            kind: 'worldinfo', label: `世界书 · ${item.bookName || ''}`.trim(), role: item.role || 'system',
-            content: expandRpMacros(item.content, vars), included: true, ...(item.placement === 'depth' ? { depth: item.depth } : {}),
-            ...(cacheFriendly ? { worldKey: JSON.stringify([item.bookId, item.entryId]) } : {}),
+        const wi = activateWorldInfo({
+            books: worldBooks, messages, random, cacheFriendly,
+            stableSampling: stableHistory || (preview && !random),
+            sessionKey,
         });
+        const toRow = (item, worldPosition) => {
+            const title = [item.bookName, item.name].filter(Boolean).join(' · ');
+            return {
+                kind: 'worldinfo',
+                label: title ? `世界书 · ${title}` : '世界书',
+                role: item.role || 'system',
+                content: expandRpMacros(item.content, vars),
+                included: true,
+                worldKey: JSON.stringify([item.bookId, item.entryId]),
+                worldPosition,
+                ...(item.placement === 'depth' ? { depth: item.depth } : {}),
+            };
+        };
         if (cacheFriendly) {
-            positioned.wi_before = wi.before_char.filter(item => item.reason === 'constant').map(item => ({ ...toRow(item), worldPosition: 'wi_before' }));
+            positioned.wi_before = wi.before_char.filter(item => item.reason === 'constant').map(item => toRow(item, 'wi_before'));
             positioned.wi_after = wi.activated.filter(item => item.reason === 'constant' && item.placement !== 'before_char')
-                .map(item => ({ ...toRow(item), worldPosition: 'wi_after' }));
+                .map(item => toRow(item, 'wi_after'));
             positioned.tail = wi.activated.filter(item => item.reason !== 'constant').map(item => ({
-                ...toRow(item), promptPlacement: 'conversation', worldPosition: 'tail',
+                ...toRow(item, 'tail'), promptPlacement: 'conversation',
             }));
         } else {
-            positioned.wi_before = wi.before_char.map(toRow);
-            positioned.wi_after = wi.after_char.map(toRow);
-            positioned.depth.push(...wi.depth.map(toRow));
+            positioned.wi_before = wi.before_char.map(item => toRow(item, 'wi_before'));
+            positioned.wi_after = wi.after_char.map(item => toRow(item, 'wi_after'));
+            positioned.depth.push(...wi.depth.map(item => toRow(item, 'depth')));
         }
     }
 
@@ -441,10 +453,14 @@ function withRowContent(part, { entryId, entryIndex, enabled, content, component
     } : {}) };
 }
 
+function isCharacterAnchorBlock(row) {
+    return Boolean(row && (row.kind === 'character' || row.worldPosition === 'wi_before' || row.worldPosition === 'wi_after'));
+}
+
 function movePlacements(neighbor, direction, history) {
     const top = { kind: 'top' };
     const afterCharacter = { kind: 'after_char' };
-    if (neighbor.kind === 'character') return [direction > 0 ? afterCharacter : top];
+    if (isCharacterAnchorBlock(neighbor)) return [direction > 0 ? afterCharacter : top];
 
     // 优先沿用邻接条例的设置，或用聊天块的真实消息边界算深度。
     const historyIndex = history.indexOf(neighbor);
@@ -471,6 +487,8 @@ export function moveStoryboardContextEntry(options, entryIndex, direction, secti
     if (options.provider === 'gemini' && isTopLevelSystemMessage(current, providerOptions) !== isTopLevelSystemMessage(neighbor, providerOptions)) return null;
     if (neighbor.kind === 'chat') {
         while (sections[to + direction]?.kind === 'chat') to += direction;
+    } else if (isCharacterAnchorBlock(neighbor)) {
+        while (isCharacterAnchorBlock(sections[to + direction])) to += direction;
     }
 
     const desired = sections.slice();
@@ -499,10 +517,15 @@ export function moveStoryboardContextEntry(options, entryIndex, direction, secti
             promptPlacement: providerOptions.cacheFriendly && placement.kind === 'depth' ? 'conversation' : undefined,
         };
         const positioned = { top: [], after_char: [], depth: [], wi_before: [], wi_after: [], tail: [] };
-        for (const row of worldRows) positioned[row.worldPosition].push(row);
+        for (const row of worldRows) {
+            if (row.worldPosition !== 'depth') positioned[row.worldPosition].push(row);
+        }
         for (const { index } of reordered) {
             const row = index === entryIndex ? placedRow : rowsByIndex.get(index);
             if (row) positioned[row.kind].push(row);
+        }
+        for (const row of worldRows) {
+            if (row.worldPosition === 'depth') positioned.depth.push(row);
         }
         const ordered = orderForProvider(orderRpContextRows(positioned, character, fixedHistory, emptyHistory), providerOptions);
         if (fallback) ordered.push(fallback);
