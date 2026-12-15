@@ -2,13 +2,77 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import {
+    buildPromptAssistantEdit,
     buildPromptAssistantMessages,
     normalizePromptAssistantTarget,
     parsePromptAssistantReply,
+    promptAssistantPatch,
 } from '../public/js/core/prompt-assistant.js';
 import { groupGeminiMessages } from '../public/js/core/llm-messages.js';
 import { streamLlmChat } from '../server/llm-proxy.mjs';
 import { createOutboundPolicy } from '../server/outbound-policy.mjs';
+
+test('选择修视频或一起修后，输入、快捷标签及切换附图不应重置范围', () => {
+    for (const target of ['video', 'both']) {
+        let scope = normalizePromptAssistantTarget(target, { hasVideo: true });
+        for (const event of [undefined, {}, { hasVideo: undefined }, { hasVideo: true }]) {
+            scope = normalizePromptAssistantTarget(scope, event);
+            assert.equal(scope, target);
+        }
+        assert.equal(normalizePromptAssistantTarget(scope, { hasVideo: false }), 'image');
+    }
+});
+
+test('只读尾帧用于视频衔接，纯文本诊断不混入相邻镜头旧词', () => {
+    const data = {
+        issue: '结尾瞬移', imagePrompt: '<Picture 1> 人物在门外', videoPrompt: '向前走',
+        lastFramePrompt: '人物到达窗前',
+        storyExcerpt: '雨夜。[image]旧画面[/image][video]旧动作[/video]<media>旧镜头</media>房内亮起灯。',
+    };
+    const [system, user] = buildPromptAssistantMessages({ ...data, target: 'video' });
+    assert.match(system.content, /只收到文字/);
+    assert.doesNotMatch(system.content, /<image_prompt>/);
+    assert.match(user.content, /雨夜。房内亮起灯/);
+    assert.doesNotMatch(user.content, /旧画面|旧动作|旧镜头/);
+    assert.match(user.content, /<Picture 1> 人物在门外/);
+    assert.match(user.content, /只读[\s\S]*人物到达窗前/);
+    assert.doesNotMatch(buildPromptAssistantMessages(data).at(-1).content, /人物到达窗前/);
+});
+
+test('半截、空白、串段和未得到完整双词的回复均不可应用', () => {
+    for (const [target, text] of [
+        ['video', '<video_prompt>转到右边'],
+        ['image', '<image_prompt>  </image_prompt>'],
+        ['image', '<image_prompt>构图<video_prompt>动作</video_prompt></image_prompt>'],
+        ['both', '<image_prompt>构图</image_prompt>'],
+        ['both', '<image_prompt>构图</image_prompt><video_prompt>向前走'],
+    ]) {
+        const reply = parsePromptAssistantReply(text, { target });
+        assert.equal(reply.complete, false);
+        assert.equal(buildPromptAssistantEdit(reply, {}), null);
+    }
+});
+
+test('修视频只写回视频，撤销不会丢掉另一个输入框里的新草稿', () => {
+    const original = { imagePrompt: '原图', videoPrompt: '  原动作  ' };
+    const reply = parsePromptAssistantReply('<image_prompt>越界改图</image_prompt><video_prompt>新动作</video_prompt>', { target: 'video' });
+    const edit = buildPromptAssistantEdit(reply, original);
+    assert.deepEqual(promptAssistantPatch(edit, original), { videoPrompt: '新动作' });
+    assert.deepEqual(promptAssistantPatch(edit, { imagePrompt: '手动画面', videoPrompt: '新动作' }, true), { videoPrompt: '  原动作  ' });
+    assert.equal(buildPromptAssistantEdit(reply, { ...original, videoPrompt: '新动作' }), null);
+});
+
+test('一起修阻止过期建议覆盖手改，撤销只回退仍等于建议值的字段', () => {
+    const original = { imagePrompt: '原图', videoPrompt: '' };
+    const reply = parsePromptAssistantReply('<image_prompt>新构图</image_prompt><video_prompt>新动作</video_prompt>', { target: 'both' });
+    const edit = buildPromptAssistantEdit(reply, original);
+    assert.equal(promptAssistantPatch(edit, { ...original, imagePrompt: '分析期间手改' }), null);
+    const applied = promptAssistantPatch(edit, original);
+    assert.deepEqual(applied, { imagePrompt: '新构图', videoPrompt: '新动作' });
+    assert.deepEqual(promptAssistantPatch(edit, applied, true), original);
+    assert.deepEqual(promptAssistantPatch(edit, { ...applied, imagePrompt: '应用后手改' }, true), { videoPrompt: '' });
+    assert.deepEqual(promptAssistantPatch(edit, { imagePrompt: '手改', videoPrompt: '也手改了' }, true), {});
+});
 
 test('提示词修改小助手：构造图文诊断与多轮消息，剔除剧情中的原始分镜标签', () => {
     assert.equal(normalizePromptAssistantTarget('video', { hasVideo: false }), 'image');
