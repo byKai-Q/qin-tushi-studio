@@ -3,7 +3,7 @@ import test from 'node:test';
 import { StudioQueueEngine } from '../public/js/queue-engine.js';
 import { store } from '../public/js/state.js';
 import { buildTelaRender, parseTelaRender } from '../server/tela-protocol.mjs';
-import { parseTelaOptionalParamValue } from '../public/js/core/tela-optional-params.js';
+import { hasTelaRefMod, parseTelaCustomParams, parseTelaOptionalParamValue } from '../public/js/core/tela-optional-params.js';
 
 test('Tela 量化与参考缓存参数兼容旧版请求并传递到 HTTP 和 CLI', () => {
     const paths = {
@@ -109,6 +109,88 @@ const v05Paths = {
 };
 const v05Config = { mode: 'ssh', executable: 'tela' };
 
+test('Tela 手填已收录参数沿用 CLI、HTTP 与专用字段映射，支持下拉列表外的组合', () => {
+    const body = { prompt: '测试', mode: 'ref2va', refs: ['11111111-1111-1111-1111-111111111111.png'] };
+    const extras = [
+        { key: 'dial', value: 'film:0.5,soft:0.2' },
+        { key: 'refmod', value: 'hero,room:0.3' },
+        { key: 'window-overlap', value: 0 },
+        { key: 'quant-vae-video-dec', value: 'int8:tile' },
+        { key: 'preset', value: 'anyflow2-ref2va' },
+        { key: 'prompt-neg', value: '不要眨眼' },
+    ];
+    const render = opts => buildTelaRender(parseTelaRender({ ...body, ...opts }), v05Config, v05Paths);
+    assert.deepEqual(render({ customParams: extras }), render({ extraParams: extras }));
+    const { data, args, command } = render({ customParams: [
+        ...extras,
+        { key: '--window_blend', value: 'warmup:6:9' },
+        { key: 'ref_cache', value: 'dna:8' },
+        { key: 'gpu-limit', value: '60%' },
+    ] });
+    assert.equal(data.window_blend, 'warmup:6:9');
+    assert.equal(data.ref_cache, 'dna:8');
+    assert.equal(data.gpu_limit, 60);
+    assert.ok(args.includes('@' + v05Paths.negativePrompt));
+    assert.ok(!command.includes('不要眨眼'));
+    for (const value of ['warmup:6', 'pin:9']) {
+        assert.equal(render({ customParams: [{ key: 'window-blend', value }] }).data.window_blend, value);
+    }
+    for (const value of ['auto', 'off']) {
+        assert.equal(render({ customParams: [{ key: 'gpu-limit', value }] }).data.gpu_limit, value);
+    }
+    assert.throws(() => render({ refCache: 'auto', customParams: [{ key: 'ref-cache', value: 'dna:8' }] }), /已在画布/);
+});
+
+test('Tela 未收录参数保留输入顺序、重复键、开关和零值，固定字段与受保护选项不可覆盖', () => {
+    const parse = (customParams, overrides) => parseTelaRender({ prompt: '测试', customParams, ...overrides });
+    const { args, data } = buildTelaRender(parse([
+        { key: '--preload_codecs', value: 'on' },
+        { key: 'future', value: 0 },
+        { key: '--switch', value: '' },
+        { key: 'future', value: '-0.15' },
+        { key: 'quant-new-part', value: 'int4' },
+    ]), v05Config, v05Paths);
+    assert.deepEqual(data.options.slice(-5), ['preload-codecs=on', 'future=0', 'switch=on', 'future=-0.15', 'quant-new-part=int4']);
+    assert.deepEqual(args.slice(args.indexOf('--preload-codecs'), args.indexOf('--prompt')), [
+        '--preload-codecs', 'on', '--future', '0', '--switch', '--future', '-0.15', '--quant-new-part', 'int4',
+    ]);
+    const sampler = { key: '--sampler', value: 'next_sampler_v2' };
+    const override = buildTelaRender(parse([sampler], { sampler: 'euler' }), v05Config, v05Paths);
+    assert.equal(override.data.sampler, sampler.value);
+    assert.equal(override.args.filter(arg => arg === '--sampler').length, 1);
+    assert.equal(override.args[override.args.indexOf('--sampler') + 1], sampler.value);
+    assert.ok(!override.data.options.some(item => item.startsWith('sampler=')));
+    assert.throws(() => parse([sampler, sampler]), /重复/);
+    assert.throws(() => parse([{ key: 'sampler', value: '--reset' }]), /采样器/);
+    for (const key of ['--input', 'checkpoint', 'lora', 'audio', 'width', 'size', '--first_frame', '--api_key']) {
+        assert.throws(() => parse([{ key, value: 'copy' }]), /受保护|独立控件/);
+    }
+    for (const [key, value] of [
+        ['--refmod', 'dir/hero'], ['dial', 'folder/name'], ['prompt_neg', '@other.txt'],
+        ['gpu-limit', '101%'], ['qkv-chunk', 63], ['window-blend', 'pin:1:2'], ['future', '--reset'],
+    ]) assert.throws(() => parse([{ key, value }]), { statusCode: 400 });
+    const blend = { key: 'window-blend', value: 'pin' };
+    assert.throws(() => parse([blend], { mode: 'image' }), /不适用/);
+    assert.throws(() => parse([blend], { extraParams: [blend] }), /重复/);
+    assert.throws(() => parse([blend, { ...blend, key: '--window_blend' }]), /重复/);
+});
+
+test('Remake 自定义 RefMod 与画布校验一致，关闭后仍须提供角色图', () => {
+    const body = { prompt: '测试', mode: 'remake', refs: ['11111111-1111-1111-1111-111111111111.mp4'] };
+    const rows = (...values) => values.map(value => ({ key: '--refmod', value }));
+    for (const customParams of [rows('off'), rows('NONE'), rows('hero', 'none')]) {
+        assert.equal(hasTelaRefMod({ customParams: parseTelaCustomParams(customParams) }), false);
+        assert.throws(() => parseTelaRender({ ...body, customParams }), /角色图/);
+    }
+    const form = parseTelaRender({ ...body, customParams: [
+        ...rows('hero', 'scene'), { key: 'preset', value: 'viggle-remake' },
+    ] });
+    assert.equal(hasTelaRefMod(form), true);
+    const { args } = buildTelaRender(form, v05Config, v05Paths);
+    assert.equal(args.filter(arg => arg === '--preset').length, 1);
+    assert.equal(args.filter(arg => arg === '--refmod').length, 2);
+});
+
 test('Tela v0.5 请求里不再携带 models 选项，模型目录只走命令行和启动参数', () => {
     // v0.5 的 serve 会以 HTTP 400 拒绝 options 里的 models、device、reset。
     const render = buildTelaRender(parseTelaRender({ prompt: '测试' }), v05Config, v05Paths);
@@ -182,7 +264,8 @@ test('分镜 Tela 队列区分首帧和多参考图，复用已保存参数并�
     globalThis.location = new URL('http://127.0.0.1:3888/');
     store.auth = { ...original.auth, user: { userId: workspaceId } };
     const extraParams = [{ key: 'step-cache', value: 'tea' }, { key: 'pix-fmt', value: 'yuv444p' }];
-    store.config = { ...original.config, video: {}, telaRenderPresets: { fl2va: { width: 640, height: 384 }, ref2va: { checkpoint: 'ref2va.safetensors', attentionQuant: 'fp4', refCache: 'auto', extraParams } } };
+    const customParams = [{ key: 'preload-codecs', value: 'on' }, { key: 'window-blend', value: 'warmup:6:9' }];
+    store.config = { ...original.config, video: {}, telaRenderPresets: { fl2va: { width: 640, height: 384 }, ref2va: { checkpoint: 'ref2va.safetensors', attentionQuant: 'fp4', refCache: 'auto', extraParams, customParams } } };
     store.gallery = [];
 
     const submissions = [];
@@ -233,6 +316,7 @@ test('分镜 Tela 队列区分首帧和多参考图，复用已保存参数并�
     assert.equal(submissions[1].attentionQuant, 'fp4');
     assert.equal(submissions[1].refCache, 'auto');
     assert.deepEqual(submissions[1].extraParams, extraParams);
+    assert.deepEqual(submissions[1].customParams, customParams);
     assert.equal(submissions[1].firstFrame, '');
     assert.deepEqual(submissions[1].refs, uploadIds.slice(1, 3));
     assert.deepEqual(readPaths, [`${base}first.png`, `${base}first.png`, `${base}second.png`]);

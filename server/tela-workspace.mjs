@@ -445,6 +445,11 @@ export function createTelaWorkspace({ dataDir, storage, readJsonBody, sendJson, 
             durationMs: job.durationMs, durationSource: job.durationSource };
     }
 
+    // 两种参数入口都只通过临时文件把负面提示词交给 CLI，避免正文出现在命令和日志中。
+    function negativePromptFor(form) {
+        return [...form.extraParams, ...form.customParams].find(param => param.key === 'prompt-neg')?.value;
+    }
+
     async function executePrivateJob(uid, session, job, form, assets, limit) {
         const { runner, config } = session;
         const ids = assets.map(asset => asset.name);
@@ -457,7 +462,7 @@ export function createTelaWorkspace({ dataDir, storage, readJsonBody, sendJson, 
             const render = buildTelaRender(form, config, makePaths(config, runner, dir), session.models);
             job.command = render.command;
             const prompt = Buffer.from(form.prompt, 'utf8');
-            const negativePrompt = form.extraParams.find(param => param.key === 'prompt-neg')?.value;
+            const negativePrompt = negativePromptFor(form);
             const files = [...assets, { name: 'prompt.txt', size: prompt.length, buffer: prompt }];
             if (negativePrompt) {
                 const buffer = Buffer.from(negativePrompt, 'utf8');
@@ -511,7 +516,7 @@ export function createTelaWorkspace({ dataDir, storage, readJsonBody, sendJson, 
             await fs.mkdir(work, { recursive: true });
             localDir = work;
             await fs.writeFile(path.join(work, 'prompt.txt'), form.prompt, { mode: 0o600 });
-            const negativePrompt = form.extraParams.find(param => param.key === 'prompt-neg')?.value;
+            const negativePrompt = negativePromptFor(form);
             if (negativePrompt) await fs.writeFile(path.join(work, 'prompt-neg.txt'), negativePrompt, { mode: 0o600 });
             append(session, config.mode === 'ssh' ? '正在通过 SSH 上传素材到算力机…' : '正在准备本地任务素材…');
             computeDir = await runner.stage(work, assetRoot(uid), ids, Boolean(negativePrompt));

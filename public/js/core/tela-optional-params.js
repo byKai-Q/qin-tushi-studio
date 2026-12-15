@@ -280,11 +280,18 @@ export function parseTelaOptionalParamValue(key, rawValue) {
     if (!param) throw new Error('不受支持的可选参数');
     const { type, label } = param;
     if (type === 'select') {
+        // 下拉框只展示几个常用组合，手填参数还可以指定预热步数和衔接帧数。
+        if (key === 'window-blend' && typeof rawValue === 'string' &&
+            /^(?:pin:\d{1,10}|warmup:\d{1,10}(?::\d{1,10})?)$/.test(rawValue)) return rawValue;
         const value = LEGACY_SELECT_VALUES[key]?.[rawValue] ?? rawValue;
         if (!param.choices.some(([choice]) => choice === value)) throw new Error(`${label}不在支持范围内`);
         return value;
     }
     if (type === 'number') {
+        if (key === 'gpu-limit' && typeof rawValue === 'string') {
+            if (['off', 'auto'].includes(rawValue)) return rawValue;
+            rawValue = rawValue.replace(/%$/, '');
+        }
         const value = ['string', 'number'].includes(typeof rawValue) && String(rawValue).trim() ? Number(rawValue) : NaN;
         const precise = Math.fround(value);
         if (!Number.isFinite(precise) || (param.step === 1 && !Number.isInteger(value)) ||
@@ -364,21 +371,29 @@ export const TELA_CUSTOM_BLOCKED_KEYS = Object.freeze(new Set([
     'models', 'device', 'reset', 'listen', 'port', 'work-dir', 'spill-dir',
     'api-key', 'api-key-file', 'cors-origin', 'allow-local-paths', 'allow-legacy-render',
     'log-format', 'job-ttl-s', 'max-work-mb', 'max-body-mb', 'max-queue',
-    'o', 'out', 'output', 'name', 'prompt', 'from', 'request', 'shots', 'guides',
+    'o', 'out', 'output', 'name', 'input', 'prompt', 'from', 'request', 'shots', 'guides',
     'capture-hessians', 'hessians', 'act-scales', 'text-encoder', 'tokenizer',
     'vae', 'image-vae', 'dwd-adapter', 'ref-mask', 'controlnet', 'control',
-    'canvas', 'mask', 'first-frame', 'last-frame', 'ref', 'dub', 'extend',
+    'canvas', 'mask', 'first-frame', 'last-frame', 'ref', 'refs', 'dub', 'extend',
+    'checkpoint', 'lora', 'audio',
 ]));
+
+// 这些参数始终由对应的画布控件生成，重复发送会使 HTTP 字段与 CLI 指令相互矛盾。
+const TELA_RENDER_FIELDS = new Set([
+    'width', 'height', 'size', 'frames', 'seed', 'crf', 'cfg', 'steps', 'shift',
+    'window-frames', 'spark', 'pins', 'keyframe-until', 'denoise', 'diff-diffusion', 'facefix',
+]);
 
 export function parseTelaCustomParamKey(rawKey) {
     if (typeof rawKey !== 'string') throw new Error('自定义参数名无效');
     const normalized = rawKey.trim().replace(/^--+/, '').toLowerCase().replaceAll('_', '-');
     if (!/^[a-z][a-z0-9-]{0,63}$/.test(normalized)) {
-        throw new Error('自定义参数名须以英文字母开头，仅含字母、数字和连字符（例如 spark-tau 或 guidance）');
+        throw new Error('自定义参数名须以英文字母开头，可含数字、下划线和连字符（例如 preload-codecs）');
     }
     if (TELA_CUSTOM_BLOCKED_KEYS.has(normalized)) {
         throw new Error(`自定义参数 --${normalized} 属于受保护的系统、路径或媒体槽位参数，不能在这里覆盖`);
     }
+    if (TELA_RENDER_FIELDS.has(normalized)) throw new Error(`--${normalized} 已有独立控件，请直接在画布中设置`);
     return normalized;
 }
 
@@ -392,6 +407,7 @@ export function parseTelaCustomParamValue(rawValue, label = '自定义参数值'
     if (value.length > 1024 || /[\x00-\x1f\x7f]/.test(value)) {
         throw new Error(`${label}过长或包含非法控制字符`);
     }
+    if (/^-(?:-|[a-z])/i.test(value)) throw new Error(`${label}不能是另一个命令行参数`);
     if (value.startsWith('@') || value.startsWith('/') || value.startsWith('\\') || value.startsWith('~') ||
         /^[a-z]:[/\\]/i.test(value) || /(?:^|[/\\])\.\.(?:[/\\]|$)/.test(value)) {
         throw new Error(`${label}不能以 @、/、\\、~ 或盘符开头，也不能包含上级路径穿越`);
@@ -399,7 +415,36 @@ export function parseTelaCustomParamValue(rawValue, label = '自定义参数值'
     return value;
 }
 
-export function parseTelaCustomParams(raw) {
+// 自定义行与可选参数共用解析器。只对已知参数施加对应约束，未知参数保留顺序、重复项和无值开关。
+export function parseTelaCustomRowValue(key, rawValue, { mode, imageOutput, extraParams = [], customParams = [], refCache } = {}) {
+    const param = TELA_OPTIONAL_PARAMS.find(item => item.key === key);
+    if (!param && key !== 'ref-cache' && key !== 'sampler') return parseTelaCustomParamValue(rawValue, `自定义参数 --${key}`);
+    if (!['string', 'number', 'boolean'].includes(typeof rawValue)) throw new Error(`--${key} 参数值格式无效`);
+    const text = String(rawValue).trim();
+    if (!text) throw new Error(`--${key} 不能为空`);
+    const existing = [...extraParams, ...customParams].filter(item => item.key === key);
+    if (existing.length && !['refmod', 'dial'].includes(key)) throw new Error(`--${key} 已添加，请修改现有参数或移除重复项`);
+    if (key === 'sampler') {
+        if (!/^[a-z0-9][a-z0-9._+-]{0,63}$/i.test(text)) throw new Error('采样器请填写 Tela 支持的采样器名');
+        return text;
+    }
+    if (key === 'ref-cache') {
+        if (mode && mode !== 'ref2va') throw new Error('参考素材缓存仅用于 Ref2VA 模式');
+        if (refCache && refCache !== 'off') throw new Error('已在画布设置参考素材缓存，请先将其关闭再自定义');
+        if (!/^(?:off|auto|dna(?::\d{1,10})?)$/.test(text)) {
+            throw new Error('参考素材缓存请填 off、auto、dna 或 dna:步数');
+        }
+        return text;
+    }
+    if (mode && !telaParamAvailable(param, mode, imageOutput)) throw new Error(`${param.label}不适用于当前模式`);
+    const value = parseTelaOptionalParamValue(key, text);
+    if (existing.length && existing.reduce((n, item) => n + item.value.split(',').length, value.split(',').length) > 16) {
+        throw new Error(`${param.label}最多填写 16 项`);
+    }
+    return value;
+}
+
+export function parseTelaCustomParams(raw, options = {}) {
     if (raw == null) return [];
     if (!Array.isArray(raw) || raw.length > TELA_CUSTOM_PARAM_MAX) {
         throw new Error(`自定义参数最多添加 ${TELA_CUSTOM_PARAM_MAX} 项`);
@@ -408,8 +453,14 @@ export function parseTelaCustomParams(raw) {
     for (const entry of raw) {
         if (!entry || typeof entry !== 'object') throw new Error('自定义参数项格式无效');
         const key = parseTelaCustomParamKey(entry.key);
-        const value = parseTelaCustomParamValue(entry.value, `自定义参数 --${key}`);
+        const value = parseTelaCustomRowValue(key, entry.value, { ...options, customParams: items });
         items.push({ key, value });
     }
     return items;
+}
+
+/** 已校验的 RefMod 可以来自下拉框或自定义行，最后一次传入 none 会清空先前的模块。 */
+export function hasTelaRefMod({ extraParams = [], customParams = [] }) {
+    const refmod = [...extraParams, ...customParams].findLast(item => item.key === 'refmod');
+    return Boolean(refmod?.value && refmod.value !== 'none');
 }

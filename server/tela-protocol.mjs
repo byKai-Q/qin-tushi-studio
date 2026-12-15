@@ -1,6 +1,6 @@
 import path from 'node:path';
 import {
-    TELA_OPTIONAL_PARAMS, TELA_SAMPLERS, parseTelaCustomParams, parseTelaOptionalParamValue, telaParamAvailable,
+    TELA_OPTIONAL_PARAMS, TELA_SAMPLERS, hasTelaRefMod, parseTelaCustomParams, parseTelaOptionalParamValue, telaParamAvailable,
 } from '../public/js/core/tela-optional-params.js';
 
 export function parseTelaVersion(text) {
@@ -108,8 +108,8 @@ const MAX_REF_ASSETS = 5 + MAX_REF_VIDEOS + 1;
 // 这些选项由 Tela serve 在常驻进程层面管理，v0.5 / v0.5.21 起请求里携带会被拒绝（HTTP 400）。
 const SERVE_STARTUP_ONLY_OPTIONS = Object.freeze(['reset', 'device', 'models', 'spill_dir', 'ram_budget']);
 
-function parseCustomParams(raw) {
-    try { return parseTelaCustomParams(raw); }
+function parseCustomParams(raw, options) {
+    try { return parseTelaCustomParams(raw, options); }
     catch (error) { throw telaError(error.message); }
 }
 
@@ -203,9 +203,8 @@ export function parseTelaRender(body) {
     const frames = imageOutput ? 1 : number(body.frames, ['remake', 'inpaint'].includes(mode) ? 0 : 73, 0, 100000, '帧数');
     if (!imageOutput && frames > 0 && frames < 5) throw telaError('帧数须为 0（自动）或至少 5 帧');
     const extraParams = parseOptionalParams(body.extraParams, mode, imageOutput);
-    const customParams = parseCustomParams(body.customParams);
-    if (mode === 'remake' && !count('image') && !extraParams.some(param => param.key === 'refmod' && param.value !== 'none') &&
-        !customParams.some(param => param.key === 'refmod' && param.value && param.value !== 'none')) {
+    const customParams = parseCustomParams(body.customParams, { mode, imageOutput, extraParams, refCache });
+    if (mode === 'remake' && !count('image') && !hasTelaRefMod({ extraParams, customParams })) {
         throw telaError('Viggle Remake 需要至少一张角色图，或在进阶参数里填写 RefMod');
     }
     const pins = parsePins(body.pins);
@@ -297,11 +296,12 @@ export function buildTelaRender(form, config, paths, models = {}) {
     }
     // 模型目录只通过命令行 --models 和 serve 启动参数传递。Tela v0.5 起，请求里的 options 带 models 会被拒绝。
     const options = [`checkpoint=${checkpointPath}`, ...loras.map(lora => `lora=${lora}`)];
+    const params = [...(form.extraParams ?? []), ...(form.customParams ?? [])];
     const args = ['render'];
     if (paths.models) args.push('--models', paths.models);
     args.push('--checkpoint', checkpointPath);
     for (const lora of loras) args.push('--lora', lora);
-    if (form.mode === 'remake') args.push('--preset', 'viggle-remake');
+    if (form.mode === 'remake' && !params.some(item => item.key === 'preset')) args.push('--preset', 'viggle-remake');
     if (form.quant !== 'auto') {
         options.push(`quant=dit=${form.quant}`);
         args.push('--quant', `dit=${form.quant}`);
@@ -319,11 +319,16 @@ export function buildTelaRender(form, config, paths, models = {}) {
     args.push(...(form.width && form.height ? ['--width', form.width, '--height', form.height] : []),
         '--frames', isImage ? 1 : form.frames, '--seed', form.seed);
     if (!isImage) args.push('--audio', form.audio, '--crf', form.crf);
+    const sampler = params.find(item => item.key === 'sampler')?.value;
     if (form.samplingOverride) {
         data.cfg = form.cfg;
-        data.sampler = form.sampler;
-        args.push('--cfg', form.cfg, '--sampler', form.sampler);
+        args.push('--cfg', form.cfg);
         if (form.steps !== null) data.steps = form.steps, args.push('--steps', form.steps);
+    }
+    // 用户手填新版采样器时只发送一次，不连带覆盖 Remake 预设的 CFG 和步数。
+    if (form.samplingOverride || sampler) {
+        data.sampler = sampler || form.sampler;
+        args.push('--sampler', data.sampler);
     }
     if (!isImage && form.windowFrames) args.push('--window-frames', form.windowFrames);
     if (form.mode === 'ref2va' && ['auto', 'dna'].includes(form.refCache)) {
@@ -343,12 +348,13 @@ export function buildTelaRender(form, config, paths, models = {}) {
         if (form.facefix) extras.push(['facefix', 'on']);
         for (const [key, value] of extras) options.push(`${key}=${value}`), args.push(`--${key}`, value);
     }
-    // 可选项在固定参数之后传递，knots 覆盖 steps，细分注意力量化覆盖对应的整体量化设置。
-    for (const { key, value } of form.extraParams ?? []) {
+    // 自定义行和下拉框共享已知参数的协议映射，未收录的选项仍按填写顺序转发。
+    for (const { key, value } of params) {
+        if (key === 'sampler') continue;
         if (key === 'prompt-neg') {
             data.prompt_neg = value;
             args.push('--prompt-neg', '@' + paths.negativePrompt);
-        } else if (key.startsWith('quant-')) {
+        } else if (key.startsWith('quant-') && TELA_OPTIONAL_PARAMS.some(item => item.key === key)) {
             const quant = `${key.slice('quant-'.length)}=${value}`;
             options.push(`quant=${quant}`);
             args.push('--quant', quant);
@@ -361,22 +367,15 @@ export function buildTelaRender(form, config, paths, models = {}) {
         } else if (key === 'preset') {
             data.preset = value;
             args.push('--preset', value);
+        } else if (value === '') {
+            options.push(`${key}=on`);
+            args.push(`--${key}`);
         } else {
-            if (['vram-budget', 'window-overlap', 'window-rope', 'window-blend', 'pix-fmt', 'gpu-limit'].includes(key)) {
+            if (['vram-budget', 'window-overlap', 'window-rope', 'window-blend', 'pix-fmt', 'gpu-limit', 'ref-cache'].includes(key)) {
                 data[key.replaceAll('-', '_')] = value;
             } else {
                 options.push(`${key}=${value}`);
             }
-            args.push(`--${key}`, value);
-        }
-    }
-    // 自定义参数：透传给 CLI 与 HTTP options，方便直接使用 Tela 新增或未收录的参数。
-    for (const { key, value } of form.customParams ?? []) {
-        if (value === '') {
-            options.push(`${key}=on`);
-            args.push(`--${key}`);
-        } else {
-            options.push(`${key}=${value}`);
             args.push(`--${key}`, value);
         }
     }

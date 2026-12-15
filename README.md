@@ -178,6 +178,8 @@
 
 进阶参数覆盖 10 种 Flow-Matching 采样器、Blackwell FP4 注意力量化、Ref2VA 参考素材缓存、滑窗「预热 + 联合修整」融合、文本编码器 W4A8 / NVFP4 量化、视频 VAE `int8:bf16` 解码、`--gpu-limit` GPU 占用上限、`tela refmod` 预编码模块，以及 `v0.5.19`–`v0.5.21` 新增的可组合引导（`--guidance`）、跳层引导（`--slg`）、转向向量（`--dial`）、潜空间超分 / 后置超分器、SwiGLU 量化、文本精炼器驻留、Plato Key、输出元数据与背景像素锁定。同时提供「自定义参数」区域，可直接填写并透传 Tela 后续新增或未收录的参数（受保护的系统/路径/鉴权参数除外），随分镜参数预设一并保存。
 
+在「Tela 视频画布 → 模型与采样 → 进阶参数 → 添加自定义参数」中，每行填一个参数名和值，最多 32 行。比如用 `--preload-codecs` 配 `on`，或用 `window_blend` 配 `warmup:6:9`。无值开关留空。新版采样器可以用 `--sampler` 指定，覆盖上方的采样器选择。点击「保存为分镜参数」即可在同模式的分镜中复用。请以算力机的 `tela render --help` 为准，未收录的选项由所用版本和运行方式决定是否支持。
+
 从 `v0.4.x` / `v0.5.1` 升级时的变化：视频 VAE 解码不再支持 TileShare，已保存的 `int8:tile`、`int4:tile` 会自动改为同精度的普通解码；`v0.5.21` 的 serve 不接受请求里携带 `models`、`device`、`reset`、`spill_dir`、`ram_budget` 选项，工作室只在 CLI/启动参数中按需传递。 [Tela CLI 与服务文档](https://github.com/sfumato-ai/tela/blob/v0.5.21/docs/cli.md)
 
 ---

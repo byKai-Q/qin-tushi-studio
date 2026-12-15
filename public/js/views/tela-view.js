@@ -8,7 +8,7 @@ import { removeAfterExit } from '../motion.js';
 import { requestTela, telaWorkspaceMediaPath, uploadTelaAsset } from '../core/tela-client.js';
 import { computeTelaFrameSize, normalizeTelaFrameScale, telaStoryboardSizeSettings } from '../core/tela-frame-size.js';
 import {
-    TELA_CUSTOM_PARAM_MAX, TELA_OPTIONAL_PARAMS, parseTelaCustomParamKey, parseTelaCustomParamValue,
+    TELA_CUSTOM_PARAM_MAX, TELA_OPTIONAL_PARAMS, hasTelaRefMod, parseTelaCustomParamKey, parseTelaCustomRowValue,
     parseTelaOptionalParamValue, telaParamAvailable,
 } from '../core/tela-optional-params.js';
 
@@ -372,7 +372,7 @@ function viewMarkup() {
                                     <h3>${tr("自定义参数", "Custom parameters")}</h3>
                                     ${action('add-custom-param', tr('添加自定义参数', "Add custom parameter"), 'plus')}
                                 </div>
-                                <p class="qin-tela-note">${tr("可直接填写 Tela 新增或未收录的 CLI/Serve 参数（如 spark-tau、guidance、slg），同时支持 CLI 与 HTTP 透传；路径、端口、鉴权等受保护参数不可在此覆盖。", "Pass any new or unlisted Tela CLI/Serve flag (e.g. spark-tau, guidance, slg). Protected path, port, and auth flags cannot be overridden here.")}</p>
+                                <p class="qin-tela-note">${tr("例如参数名填 --preload-codecs，值填 on。无值开关留空。新采样器可填 --sampler，优先于上方选择。请使用当前 Tela 版本支持的参数，路径、端口和鉴权设置不可覆盖。", "Enter --preload-codecs and set its value to on, for example. Leave the value blank for switches. Use --sampler to override the selected sampler. Use flags supported by your Tela version. Path, port and authentication settings are protected.")}</p>
                                 <div class="qin-tela-settings" data-el="custom-params"></div>
                             </div>
                         </div>
@@ -1230,7 +1230,7 @@ export function createTelaView({ workspaceId = '', comfyUrl = '', renderPresets 
         const row = document.createElement('div');
         row.className = 'qin-tela-custom-row';
         row.innerHTML = `
-            ${field(tr('参数名', "Flag name"), textInput('customParamKey', tr('placeholder="如 spark-tau 或 --guidance" spellcheck="false"', 'placeholder="e.g. spark-tau or --guidance" spellcheck="false"')))}
+            ${field(tr('参数名', "Flag name"), textInput('customParamKey', tr('placeholder="如 --preload-codecs" spellcheck="false"', 'placeholder="e.g. --preload-codecs" spellcheck="false"')))}
             ${field(tr('参数值', "Value"), textInput('customParamValue', tr('placeholder="留空则按开关传递" spellcheck="false"', 'placeholder="Leave blank for switch flag" spellcheck="false"')))}
             ${action('remove-custom-param', '', 'x', 'qin-btn-xs', tr('aria-label="删除自定义参数"', 'aria-label="Remove custom parameter"'))}`;
         el('custom-params').append(row);
@@ -1341,7 +1341,10 @@ export function createTelaView({ workspaceId = '', comfyUrl = '', renderPresets 
                 continue;
             }
             try {
-                customParams.push({ key, value: parseTelaCustomParamValue(rawValue, `--${key}`) });
+                const value = parseTelaCustomRowValue(key, rawValue, {
+                    mode, imageOutput: outputKind() === 'image', extraParams, customParams, refCache: fieldFor('refCache').value,
+                });
+                customParams.push({ key, value });
             } catch (error) {
                 valueInput.setCustomValidity(error.message);
             }
@@ -1400,12 +1403,10 @@ export function createTelaView({ workspaceId = '', comfyUrl = '', renderPresets 
         if (!params) return null;
         const fail = message => { setStatus('asset-status', message, 'error'); return null; };
         const refs = mode === 'fl2va' ? [] : selectedFiles.refs;
-        const hasRefMod = [...el('extra-params').children].some(row => row.dataset.extraParamKey === 'refmod' &&
-            row.querySelector('[data-extra-param-value]').value.trim().toLowerCase() !== 'none');
         if (mode === 'ref2va' && !refs.length) return fail(tr('Ref2VA 需要至少一个参考素材。', "Ref2VA requires at least one reference asset."));
         if (mode === 'remake') {
             if (refs.filter(asset => asset.kind === 'video').length !== 1) return fail(tr('Remake 需要恰好 1 段动作引导视频。', "Remake requires exactly one motion reference video."));
-            if (!refs.some(asset => asset.kind === 'image') && !hasRefMod) return fail(tr('Remake 需要至少一张角色图，或在进阶参数里添加 RefMod。', "Remake requires at least one character image or a RefMod in advanced parameters."));
+            if (!refs.some(asset => asset.kind === 'image') && !hasTelaRefMod(params)) return fail(tr('Remake 需要至少一张角色图，或在进阶参数里添加 RefMod。', "Remake requires at least one character image or a RefMod in advanced parameters."));
         }
         if (mode === 'inpaint' && (!selectedFiles.canvas || !selectedFiles.mask)) return fail(tr('局部重绘需要先选择画布和蒙版。', "Inpainting requires a canvas and mask."));
         if (params.audio === 'forced' && !refs.some(asset => asset.kind === 'video' || asset.kind === 'audio')) {
@@ -1995,7 +1996,7 @@ export function createTelaView({ workspaceId = '', comfyUrl = '', renderPresets 
             const labels = row.querySelectorAll('label > span');
             const translated = [tr('参数名', "Flag name"), tr('参数值', "Value")];
             labels.forEach((label, index) => { label.textContent = translated[index]; });
-            row.querySelector('[name="customParamKey"]').placeholder = tr('如 spark-tau 或 --guidance', 'e.g. spark-tau or --guidance');
+            row.querySelector('[name="customParamKey"]').placeholder = tr('如 --preload-codecs', 'e.g. --preload-codecs');
             row.querySelector('[name="customParamValue"]').placeholder = tr('留空则按开关传递', 'Leave blank for switch flag');
             row.querySelector('[data-action="remove-custom-param"]').setAttribute('aria-label', tr('删除自定义参数', 'Remove custom parameter'));
         });

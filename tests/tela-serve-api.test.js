@@ -167,7 +167,10 @@ test('Tela v0.5 出片走 /v1/videos：提交、进度轮询、HTTP 下载并清
     const state = await call('/connect', 'POST', config);
     assert.match(state.version, /0\.5\.1/);
 
-    const { job } = await call('/jobs', 'POST', { prompt: '一个女孩在街上走', mode: 'fl2va', width: 736, height: 1024, frames: 73, seed: 7 });
+    const { job } = await call('/jobs', 'POST', {
+        prompt: '一个女孩在街上走', mode: 'fl2va', width: 736, height: 1024, frames: 73, seed: 7,
+        customParams: [{ key: '--prompt_neg', value: '不要镜头抖动' }, { key: '--preload_codecs', value: 'on' }],
+    });
     const done = await finish(job.id);
     assert.equal(done.status, 'completed', done.error);
     assert.equal(done.transport, 'serve');
@@ -176,6 +179,9 @@ test('Tela v0.5 出片走 /v1/videos：提交、进度轮询、HTTP 下载并清
     assert.equal(serve.log.submitted.length, 1);
     const body = serve.log.submitted[0];
     assert.equal(body.prompt, '一个女孩在街上走');
+    assert.equal(body.prompt_neg, '不要镜头抖动');
+    assert.ok(body.options.includes('preload-codecs=on'));
+    assert.ok(!done.command.includes('不要镜头抖动'));
     assert.equal(body.out, undefined);
     assert.equal(body.seed, 7);
     assert.ok(!body.options.some(option => /^(models|device|reset)=/i.test(option)));
@@ -417,6 +423,11 @@ test('隐私文生图和静帧重绘在远端 tmpfs 运行，并把 PNG 持久�
                 assert.ok(args.includes(`${dir}/output.png`));
                 assert.ok(args.includes(`@${dir}/prompt.txt`));
                 assert.ok(files.every(file => Buffer.isBuffer(file.buffer)));
+                if (files.find(file => file.name === 'prompt.txt').buffer.toString() === '文生图') {
+                    assert.ok(args.includes(`@${dir}/prompt-neg.txt`));
+                    assert.equal(files.find(file => file.name === 'prompt-neg.txt').buffer.toString(), '避免过曝');
+                    assert.ok(!args.includes('避免过曝'));
+                }
                 const valid = files.find(file => file.name === 'prompt.txt').buffer.toString() !== '损坏输出';
                 const buffer = valid ? png : Buffer.from('not a PNG');
                 seen.push(files.length);
@@ -433,9 +444,11 @@ test('隐私文生图和静帧重绘在远端 tmpfs 运行，并把 PNG 持久�
     const post = (route, method, body) => fetch(app + prefix + route, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
     assert.equal((await post('/privacy', 'PUT', { enabled: true, limit: 1 })).status, 200);
     assert.equal((await post('/connect', 'POST', config)).status, 200);
-    const image = { prompt: '文生图', mode: 'image', width: 512, height: 512 };
+    const image = { prompt: '文生图', mode: 'image', width: 512, height: 512,
+        customParams: [{ key: '--prompt-neg', value: '避免过曝' }] };
     const preview = await (await post('/preview', 'POST', image)).json();
     assert.equal(preview.transport, 'cli');
+    assert.ok(!preview.command.includes('避免过曝'));
     assert.match(preview.command, /\/dev\/shm\/qdc_tela_[^']+\/output\.png/);
     async function render(body) {
         const response = await post('/jobs', 'POST', body);
@@ -460,7 +473,7 @@ test('隐私文生图和静帧重绘在远端 tmpfs 运行，并把 PNG 持久�
     const canvas = await upload('canvas.png');
     const mask = await upload('mask.png');
     const retouch = await render({ mode: 'inpaint', prompt: '静帧重绘', canvas, mask });
-    assert.deepEqual(seen, [1, 3]);
+    assert.deepEqual(seen, [2, 3]);
     for (const job of [original, retouch]) {
         assert.equal(job.status, 'completed', job.error);
         assert.equal(job.result.mediaType, 'image');
