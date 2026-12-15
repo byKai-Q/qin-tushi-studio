@@ -19,6 +19,7 @@ import { atomicWriteFile, atomicWriteJson, mkdirPrivate, restrictExistingPermiss
 import { redactDiagnostic } from '../public/js/core/error-diagnostics.js';
 import { normalizeDurationSource, normalizeGenerationDurationMs } from '../public/js/core/generation-timing.js';
 import { MAX_RP_ENTRY_DEPTH, normalizeHistoryPromptLimit, normalizeRpHistoryWindow } from '../public/js/core/rp-engine.js';
+import { normalizeCharacterReferences } from '../public/js/core/storyboard-references.js';
 import { normalizeSamplingValue } from '../public/js/core/llm-sampling.js';
 import { normalizeMediaCapture, parseMediaAndPromptTags } from '../public/js/core/tag-parser.js';
 import { normalizeWorldBook } from '../public/js/core/world-info.js';
@@ -575,7 +576,10 @@ export function createStorageManager(baseDataDir) {
                         valid.add(path.basename(u.split('?')[0]));
                     }
                 };
-                for (const c of chars) protectUrl(c.avatarUrl);
+                for (const c of chars) {
+                    protectUrl(c.avatarUrl);
+                    for (const ref of Array.isArray(c.imageReferences) ? c.imageReferences : []) protectUrl(ref?.imageUrl);
+                }
                 for (const key of ['imageReferenceItems', 'videoReferenceItems']) {
                     for (const item of Array.isArray(cfg?.rp?.[key]) ? cfg.rp[key] : []) protectUrl(item?.url);
                 }
@@ -758,6 +762,13 @@ export function createStorageManager(baseDataDir) {
                 const p = await ensureUserInitialized(userId);
                 const id = safeId(character.id || '', 'char');
                 const cDir = assertInside(p.charactersDir, path.join(p.charactersDir, id));
+                const target = path.join(cDir, 'character.json');
+                // 兼容旧页面保存角色时未携带参考列表，只有显式传空数组才清空绑定。
+                const refs = character.id && character.imageReferences === undefined
+                    ? (await readJsonSafe(target, null))?.imageReferences : character.imageReferences;
+                let imageReferences;
+                try { imageReferences = normalizeCharacterReferences(refs, p.uid); }
+                catch (error) { throw Object.assign(error, { statusCode: 400 }); }
                 await mkdirPrivate(path.join(cDir, 'chats'));
                 const now = Date.now();
                 const normalized = {
@@ -771,6 +782,7 @@ export function createStorageManager(baseDataDir) {
                     personality: String(character.personality || ''),
                     scenario: String(character.scenario || ''),
                     visualPrompt: String(character.visualPrompt || ''),
+                    imageReferences,
                     firstMessage: String(character.firstMessage || ''),
                     customFields: Array.isArray(character.customFields)
                         ? character.customFields
@@ -784,7 +796,7 @@ export function createStorageManager(baseDataDir) {
                     createdAt: character.createdAt || now,
                     updatedAt: now,
                 };
-                await atomicWriteJson(path.join(cDir, 'character.json'), normalized);
+                await atomicWriteJson(target, normalized);
                 return normalized;
             });
         },

@@ -7,6 +7,7 @@ import { normalizeMediaCapture, parseMediaAndPromptTags } from './tag-parser.js'
 import { GEMINI_EMPTY_CONVERSATION, groupGeminiMessages, isTopLevelSystemMessage, mapOpenAiConversationMessage } from './llm-messages.js';
 import { normalizeSamplingValue } from './llm-sampling.js';
 import { activateWorldInfo } from './world-info.js';
+import { characterReferenceInstructions, normalizeCharacterReferences } from './storyboard-references.js';
 
 /**
  * 展开预设条例与角色设定中的模板宏变量
@@ -45,6 +46,8 @@ function characterContextSections(character, vars) {
     if (character.visualPrompt) {
         add('固定视觉外貌', `## 角色固定视觉外貌特征（生成画面标签时请保持一致）\n${character.visualPrompt}`);
     }
+    const referenceRules = characterReferenceInstructions(character.imageReferences);
+    if (referenceRules) sections.push({ label: '生图参考图', content: referenceRules });
     if (Array.isArray(character.customFields) && character.customFields.length > 0) {
         const cfLines = character.customFields
             .filter(f => f && (f.key || f.value))
@@ -598,7 +601,7 @@ export function normalizeImportedPresetJson(raw, fallbackName = '导入预设') 
 /**
  * 导入角色卡 JSON：同时兼容 Qin 原生角色卡与 SillyTavern V1/V2 角色卡 JSON
  */
-export function normalizeImportedCharacterJson(raw, fallbackName = '导入角色') {
+export function normalizeImportedCharacterJson(raw, fallbackName = '导入角色', workspaceId) {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
         throw new Error('无效的角色卡 JSON 格式');
     }
@@ -623,6 +626,7 @@ export function normalizeImportedCharacterJson(raw, fallbackName = '导入角色
         personality: String(d.personality || ''),
         scenario: String(d.scenario || ''),
         visualPrompt: String(d.visualPrompt || ''),
+        imageReferences: normalizeCharacterReferences(d.imageReferences, workspaceId, { importing: true }),
         firstMessage: String(d.firstMessage || d.first_mes || ''),
         customFields,
     };

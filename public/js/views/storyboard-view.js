@@ -11,6 +11,8 @@ import { getLanguage, t as tr } from '../i18n.js';
 
 import { TAG_PRESETS, buildTagRegExp, normalizeMediaCapture, streamingProsePrefix } from '../core/tag-parser.js';
 import { getStoryboardCards, resolveStoryboardFrames } from '../core/storyboard-frames.js';
+import { normalizeCharacterReferences, pictureNumbers, storyboardImageOptions, storyboardReferenceSettings } from '../core/storyboard-references.js';
+import { mountCharacterReferences } from './character-references.js';
 import { resolveComfyVideoMediaBindings } from '../core/comfy-video-media.js';
 import { MUPIXART_SD55_PROTOCOL } from '../core/cloud-presets.js';
 import { cloudReferenceSettings, cloudVideoReferenceSettings, mediaDimensionsLabel, mediaFileExtension, parseCloudMediaUrls } from '../core/cloud-media-inputs.js';
@@ -470,6 +472,7 @@ function buildEffectiveImagePrompt(rawPrompt, character) {
     const base = String(rawPrompt || '').trim();
     if (store.config.rp?.injectCharVisualPrompt && character?.visualPrompt) {
         const vp = character.visualPrompt.trim();
+        if (pictureNumbers(base).length || pictureNumbers(vp).length) return base;
         if (vp && !base.toLowerCase().includes(vp.slice(0, 20).toLowerCase())) {
             return `${vp}, ${base}`;
         }
@@ -741,6 +744,7 @@ function renderInlineMediaCard(msg, match, slotIdx, character, snap) {
                 </div>
             </div>
 
+            <div data-rp-card-part="reference">${isStreaming || pendingImage ? '' : referenceSummary(imgPrompt, character, isExpanded)}</div>
             <div data-rp-card-part="status">${
                 runningTask
                     ? `<div class="qin-live-progress is-compact" data-live-task="${escapeHtml(runningTask.id)}">
@@ -835,7 +839,7 @@ function patchStoryboardCard(card, next) {
     const holder = card.querySelector('[data-rp-vid-holder]');
     const selectedVideoId = next.querySelector('[data-rp-video-id]')?.dataset.rpVideoId;
     if (holder?.querySelector('video') && holder.dataset.rpVideoId !== selectedVideoId) releaseActiveInlineVideo();
-    for (const part of ['head', 'status', 'image', 'video-controls']) {
+    for (const part of ['head', 'reference', 'status', 'image', 'video-controls']) {
         const selector = `[data-rp-card-part="${part}"]`;
         const current = card.querySelector(selector);
         const replacement = next.querySelector(selector);
@@ -1421,8 +1425,35 @@ function rpReferenceUrlField(kind) {
     return `${kind}ReferenceUrlsText`;
 }
 
-function getRpImageQueueOptions() {
-    return getRpQueueReferenceOptions('image');
+function referenceSummary(raw, character, expanded) {
+    if (!raw?.trim()) return '';
+    const numbers = pictureNumbers(raw);
+    try {
+        const plan = storyboardImageOptions(buildEffectiveImagePrompt(raw, character), character, store.config,
+            getRpCloudProfile('image'), store.auth.user?.userId);
+        if (!numbers.length) return expanded && character?.imageReferences?.length
+            ? `<span class="qin-meta-dim">${tr('本镜未点名参考图，不会发送角色素材', 'No references named for this shot')}</span>` : '';
+        const kind = plan.cloudRefUrls.length ? 'URL' : tr('图片', 'Image');
+        const slots = numbers.map((id, index) => `#${id} → #${index + 1}`).join(' · ');
+        return `<span class="qin-meta-dim">${tr('本镜参考', 'References')} · ${kind} · ${slots}</span>`;
+    } catch (error) {
+        return `<div role="alert" class="qin-rp-pa-error">${escapeHtml(error.message)}
+            <button type="button" class="qin-btn-xs" data-edit-refs>${tr('角色设定', 'Character settings')}</button></div>`;
+    }
+}
+
+function refreshReferenceSummary(control) {
+    const target = control?.closest('[data-rp-card]')?.querySelector('[data-rp-card-part="reference"]');
+    if (target) target.innerHTML = referenceSummary(control.value, getActiveCharacter(), true);
+}
+
+function getRpImageQueueOptions(prompt, character) {
+    try {
+        return storyboardImageOptions(prompt, character, store.config, getRpCloudProfile('image'), store.auth.user?.userId);
+    } catch (err) {
+        showToast(err.message, 'warn');
+        return null;
+    }
 }
 
 function getRpQueueReferenceOptions(kind) {
@@ -1652,7 +1683,10 @@ function renderSettingsPopoverHtml(rp, activePreset) {
             </div>
 
             <div class="qin-two-col qin-rp-reference-settings">
-                ${renderRpReferencePicker(rp, 'image', tr('生图参考图', "Image references"), tr('沿用角色规则', "Use character rules"))}
+                <div class="qin-field">
+                    <span>${tr('生图参考图', 'Image references')}</span>
+                    <button type="button" class="qin-btn-xs" id="rp_edit_image_refs">${icon('images', 13)} ${tr('在角色设定中管理', 'Manage in character settings')} · ${getActiveCharacter()?.imageReferences?.length || 0}</button>
+                </div>
                 ${isTela ? '' : renderRpReferencePicker(rp, 'video', tr('视频参考图', "Video references"), tr('沿用工作流', "Use workflow"))}
             </div>
             ${isTela ? renderRpTelaVideoSettings(rp) : !videoMaterials || videoMaterials.firstFrame === 'data_url' ? `<label class="qin-check-mini" style="margin-bottom:8px;">
@@ -2111,6 +2145,7 @@ function bindRpEvents(root, ctx, activePreset, activeChar) {
 
     // 角色卡操作
     root.querySelector('#rp_new_char_btn')?.addEventListener('click', () => openCharacterEditorModal(null));
+    root.querySelector('#rp_edit_image_refs')?.addEventListener('click', () => openCharacterEditorModal(activeChar, true));
     root.querySelector('#rp_worldbook_btn')?.addEventListener('click', () => openWorldBookManager({ character: activeChar }));
     root.querySelector('#rp_export_char_btn')?.addEventListener('click', () => {
         if (activeChar) exportCharacterCard(activeChar);
@@ -2122,7 +2157,7 @@ function bindRpEvents(root, ctx, activePreset, activeChar) {
         const f = impCharFile.files?.[0];
         if (!f) return;
         try {
-            const norm = normalizeImportedCharacterJson(JSON.parse(await f.text()), f.name.replace(/\.json$/i, ''));
+            const norm = normalizeImportedCharacterJson(JSON.parse(await f.text()), f.name.replace(/\.json$/i, ''), store.auth.user?.userId);
             const res = await studioApi.saveRpCharacter(norm);
             await store.refreshRpCharacters();
             await createAndSelectNewChat(res.character, '导入初始剧场');
@@ -2522,6 +2557,7 @@ function bindRpEvents(root, ctx, activePreset, activeChar) {
             return;
         }
 
+        if (e.target.closest('[data-edit-refs]')) return openCharacterEditorModal(getActiveCharacter(), true);
         const toggleEdit = e.target.closest('[data-rp-toggle-edit]');
         if (toggleEdit) {
             const key = scopedStoryboardCardKey(toggleEdit.dataset.rpToggleEdit);
@@ -2604,8 +2640,8 @@ function bindRpEvents(root, ctx, activePreset, activeChar) {
         if (copyPos) {
             const key = copyPos.dataset.rpCopyPos;
             const raw = getCardPromptText(key, 'image');
-            const inputs = cloudReferenceSettings(getRpCloudProfile('image'));
-            const live = buildPreviewPrompts(buildEffectiveImagePrompt(raw, activeChar), { referenceImages: inputs?.images === 'url' ? [] : getRpReferenceUrls('image') });
+            // 复制和编辑保留本地编号，只有实际生成的请求才按上传槽位重排。
+            const live = buildPreviewPrompts(buildEffectiveImagePrompt(raw, activeChar), { referenceImages: [] });
             const ok = await copyTextToClipboard(live.finalPositive);
             showToast(ok ? tr('已复制该镜完整合并正面提示词', "Full merged positive prompt copied for this shot") : tr('复制失败', "Copy failed"), ok ? 'success' : 'warn');
             return;
@@ -2748,6 +2784,7 @@ function scheduleStoryboardPromptSave(control, { immediate = false } = {}) {
     const source = getStoryboardCardSource(cardKey, control.closest('article')?.dataset.msgId);
     if (!source) return;
     const isImage = control.hasAttribute('data-rp-edit-img');
+    if (isImage && !immediate) refreshReferenceSummary(control);
     const field = isImage ? 'imagePrompt' : 'videoPrompt';
     const scopedKey = scopedStoryboardCardKey(cardKey);
     const draftKey = `${scopedKey}/${field}`;
@@ -2880,6 +2917,7 @@ async function runPromptAssistant(root, cardKey) {
 
     const imageEngine = store.config.imageEngine || 'comfyui';
     const videoEngine = getRpVideoEngine();
+    const imageReferences = getActiveCharacter()?.imageReferences || [];
 
     const invokeOnce = async imageDataUrl => {
         const messages = buildPromptAssistantMessages({
@@ -2892,6 +2930,7 @@ async function runPromptAssistant(root, cardKey) {
             imageEngine,
             videoEngine,
             imageDataUrl,
+            imageReferences,
             history: state.history,
         });
         let rafPending = false;
@@ -3049,6 +3088,7 @@ async function applyPromptAssistantResult(root, cardKey, { undo = false, regener
                 continue;
             }
             if (control) control.value = prompts[key];
+            if (image) refreshReferenceSummary(control);
         }
         if (newerEdits || (undo && keys.length !== Object.keys(edit.after).length)) {
             state.notice = tr('已保留后续手动修改。', 'Later manual edits were kept.');
@@ -3184,7 +3224,7 @@ async function uploadRpReferences(kind, files) {
 
 const activeMediaTask = task => task.status === 'queued' || task.status === 'running';
 
-function triggerRpCardImage(msgId, slotIdx, cardKey, character, imageQueueOptions, match) {
+function triggerRpCardImage(msgId, slotIdx, cardKey, character, match) {
     const source = getStoryboardCardSource(cardKey, msgId);
     if (!source) return;
     const cardId = scopedStoryboardCardKey(cardKey);
@@ -3193,16 +3233,17 @@ function triggerRpCardImage(msgId, slotIdx, cardKey, character, imageQueueOption
     if (inProgress) return inProgress;
     const message = store.activeRpChat?.messages.find(msg => msg.id === msgId);
     const pending = getPendingMediaTask(message?.mediaHistory?.[cardKey], tasks, 'image');
-    const options = pending ? {
-        engine: 'cloud_api', remoteTaskId: pending.remoteTaskId, cloudImageProfileId: pending.cloudImageProfileId,
-    } : imageQueueOptions ?? getRpImageQueueOptions();
-    if (!options) return;
     const raw = getCardPromptText(cardKey, 'image', match);
     if (!pending && !String(raw || '').trim()) {
         showToast(tr('这一镜缺少画面提示词。可检查主预设的媒体捕捉规则，或点「微调词」手动填写。', "This shot has no image prompt. Check the preset media capture rules or enter a prompt in Edit Prompt."), 'warn', 6500);
         return;
     }
     const finalPrompt = buildEffectiveImagePrompt(raw, character);
+    // 续取只轮询已受理的远程任务，无须再次读取当前角色卡的参考图。
+    const options = pending ? {
+        engine: 'cloud_api', remoteTaskId: pending.remoteTaskId, cloudImageProfileId: pending.cloudImageProfileId,
+    } : getRpImageQueueOptions(finalPrompt, character);
+    if (!options) return;
     const number = match?.number ?? slotIdx + 1;
     return queueEngine.enqueueImage({
         title: tr(`分镜 #${number}${pending ? tr(' · 取回成图', " · Retrieve image") : ''}`, tr.format`Storyboard #${number}${pending ? tr(' · 取回成图', " · Retrieve image") : ''}`),
@@ -3316,7 +3357,7 @@ function triggerRpCardVideo(msgId, slotIdx, cardKey, { bySlot, quiet = false } =
                 task.cardId === frameId && task.workspaceId === source.workspaceId && task.kind === 'image');
             if (recent && activeMediaTask(recent)) return { task: recent };
             if (recent?.status === 'done' && recent.resultItem?.url) return { image: recent.resultItem };
-            const task = triggerRpCardImage(msgId, slot, frameKey, getActiveCharacter(), undefined, frameCard);
+            const task = triggerRpCardImage(msgId, slot, frameKey, getActiveCharacter(), frameCard);
             return task ? { task } : null;
         }, { useFirst: useTelaFirst });
         if (!frames) return;
@@ -3551,10 +3592,8 @@ async function runLlmIntoMessage(targetMsg, historyBeforeTarget) {
     if (!targetMsg.swipeErrors?.[index] && store.activeRpChat === chat && store.config.rp?.autoGenerateOnReply && targetMsg.content) {
         const matches = getStoryboardCards(targetMsg.content, tagConfig).filter(match => match.prompt);
         if (matches.length > 0) {
-            const imageQueueOptions = getRpImageQueueOptions();
-            if (!imageQueueOptions) return;
-            matches.forEach(match => triggerRpCardImage(targetMsg.id, match.index, storyboardCardKey(targetMsg, match.index), character, imageQueueOptions, match));
-            showToast(tr(`已自动捕捉到 ${matches.length} 个分镜标签并入队生图`, tr.format`Automatically captured ${matches.length} storyboard tags and queued images`), 'info');
+            const queued = matches.filter(match => triggerRpCardImage(targetMsg.id, match.index, storyboardCardKey(targetMsg, match.index), character, match)).length;
+            if (queued) showToast(tr(`已自动捕捉到 ${queued} 个分镜标签并入队生图`, tr.format`Automatically captured ${queued} storyboard tags and queued images`), 'info');
         }
     }
 }
@@ -3638,7 +3677,18 @@ function exportCharacterCard(character) {
     showToast(tr('已导出角色卡 JSON', "Character card JSON exported"), 'success');
 }
 
-function openCharacterEditorModal(existingChar) {
+// 旧版参考按位置存储。只有用户在当前角色卡点击导入时才复制，原设置保持不变。
+function legacyImageReferences() {
+    const rp = store.config.rp;
+    const items = rp.imageReferenceItems || [];
+    const urls = (rp[rpReferenceUrlField('image')] || rp.imageReferenceUrlsText || rp.mupixartImageReferenceUrlsText || '').trim().split(/\s+/).filter(Boolean);
+    return Array.from({ length: Math.max(items.length, urls.length) }, (_, index) => ({
+        number: index + 1, kind: 'character', description: '',
+        imageUrl: items[index]?.url || '', publicUrl: urls[index] || '',
+    }));
+}
+
+function openCharacterEditorModal(existingChar, focusReferences = false) {
     const old = document.getElementById('qin_char_modal');
     if (old) old.remove();
 
@@ -3656,6 +3706,7 @@ function openCharacterEditorModal(existingChar) {
               customFields: [{ key: '服装/特征补充', value: '' }],
           };
     if (!Array.isArray(draft.customFields)) draft.customFields = [];
+    const workspaceId = store.auth.user?.userId;
 
     const modal = document.createElement('div');
     modal.id = 'qin_char_modal';
@@ -3715,6 +3766,8 @@ function openCharacterEditorModal(existingChar) {
                     <input type="text" class="qin-input mono" id="ch_vis" value="${escapeHtml(draft.visualPrompt)}" placeholder="1girl, short dark-blue hair, amber eyes, off-white trench coat..." />
                 </label>
 
+                <div id="ch_image_refs" style="margin-top:10px;"></div>
+
                 <label class="qin-field" style="margin-top:10px;">
                     <span>${tr("角色开场白（First Message · 可直接带 &lt;image&gt; 或 &lt;media&gt; 标签）", "First message (may contain &lt;image&gt; or &lt;media&gt; tags)")}</span>
                     <textarea class="qin-textarea" id="ch_first" rows="4">${escapeHtml(draft.firstMessage)}</textarea>
@@ -3740,6 +3793,7 @@ function openCharacterEditorModal(existingChar) {
                     </div>
                 </div>
 
+                <div id="ch_error" role="alert" class="qin-rp-pa-error" hidden></div>
                 <div class="qin-inline-row" style="justify-content:space-between;flex-wrap:wrap;margin-top:14px;">
                     ${existingChar ? `<button type="button" class="qin-btn is-danger" id="ch_delete_btn">${icon('trash', 14)} ${tr("删除此角色及聊天", "Delete character and chats")}</button>` : '<span></span>'}
                     <div class="qin-btn-group">
@@ -3751,6 +3805,16 @@ function openCharacterEditorModal(existingChar) {
             </div>
         `;
 
+        const save = modal.querySelector('#ch_save_btn');
+        const exportButton = modal.querySelector('#ch_export_btn');
+        mountCharacterReferences(modal.querySelector('#ch_image_refs'), draft, {
+            workspaceId, legacy: legacyImageReferences(),
+            mode: storyboardReferenceSettings(store.config.imageEngine, getRpCloudProfile('image')).images,
+            onBusy(busy) {
+                save.disabled = exportButton.disabled = busy;
+                modal.querySelectorAll('#ch_add_cf, [data-cf-del], #ch_upload_avatar').forEach(button => { button.disabled = busy; });
+            },
+        });
         const syncDraftFromDom = () => {
             draft.name = modal.querySelector('#ch_name')?.value || '';
             draft.tagline = modal.querySelector('#ch_tagline')?.value || '';
@@ -3807,29 +3871,48 @@ function openCharacterEditorModal(existingChar) {
             showToast(tr('角色及历史记录已删除', "Character and history deleted"), 'success');
         });
 
-        modal.querySelector('#ch_export_btn')?.addEventListener('click', () => {
+        const reportCardError = err => {
+            const field = modal.querySelector('#ch_error');
+            field.textContent = err.message;
+            field.hidden = false;
+            field.scrollIntoView({ block: 'nearest' });
+        };
+        const validatedCard = () => {
             syncDraftFromDom();
-            exportCharacterCard(draft);
+            if (!workspaceId || workspaceId !== store.auth.user?.userId) throw new Error(tr('账号已切换，请重新打开角色卡。', 'Account changed. Reopen the character card.'));
+            if (!draft.name.trim()) throw new Error(tr('请填写角色名称', "Enter character name"));
+            return { ...draft, imageReferences: normalizeCharacterReferences(draft.imageReferences, workspaceId) };
+        };
+        exportButton.addEventListener('click', () => {
+            try { exportCharacterCard(validatedCard()); }
+            catch (err) { reportCardError(err); }
         });
 
-        modal.querySelector('#ch_save_btn')?.addEventListener('click', async () => {
-            syncDraftFromDom();
-            if (!draft.name.trim()) return showToast(tr('请填写角色名称', "Enter character name"), 'warn');
-            const res = await studioApi.saveRpCharacter(draft);
-            dismissElement(modal);
-            await store.refreshRpCharacters();
-            if (!existingChar) {
-                await createAndSelectNewChat(res.character, '初次相遇 · 默认剧场');
-            } else {
-                store.emit('rp');
+        save.addEventListener('click', async () => {
+            try {
+                const card = validatedCard();
+                save.disabled = true;
+                const res = await studioApi.saveRpCharacter(card);
+                dismissElement(modal);
+                if (workspaceId !== store.auth.user?.userId) return;
+                await store.refreshRpCharacters();
+                if (!existingChar) {
+                    await createAndSelectNewChat(res.character, '初次相遇 · 默认剧场');
+                } else {
+                    store.emit('rp');
+                }
+                showToast(tr(`角色卡「${res.character.name}」已保存`, tr.format`Character card “${res.character.name}” saved`), 'success');
+            } catch (err) {
+                save.disabled = false;
+                reportCardError(err);
             }
-            showToast(tr(`角色卡「${res.character.name}」已保存`, tr.format`Character card “${res.character.name}” saved`), 'success');
         });
     };
 
     modal.addEventListener('click', e => { if (e.target === modal || e.target.closest('[data-close]')) dismissElement(modal); });
     draw();
     document.body.appendChild(modal);
+    if (focusReferences) modal.querySelector('#ch_image_refs')?.scrollIntoView({ block: 'center' });
 }
 
 function renderFreeformTaskStatus(task) {
@@ -3856,7 +3939,8 @@ function renderFreeformPasteMode(root, ctx, rp, tagCfg, snap) {
     const imageMatches = parsed.filter(match => match.prompt);
     const useTela = getRpVideoEngine() === 'tela';
     const workspaceId = store.auth.user?.userId;
-    const captureKey = JSON.stringify(tagCfg);
+    const character = getActiveCharacter();
+    const captureKey = JSON.stringify([tagCfg, character?.id]);
     if (rpRuntime.freeformResults?.workspaceId !== workspaceId || rpRuntime.freeformResults?.text !== rawText || rpRuntime.freeformResults?.captureKey !== captureKey) {
         rpRuntime.freeformResults = { workspaceId, text: rawText, captureKey, id: `ff-${Date.now()}-${Math.random().toString(36).slice(2)}`, slots: new Map() };
     }
@@ -3904,6 +3988,7 @@ function renderFreeformPasteMode(root, ctx, rp, tagCfg, snap) {
                                             </div>
                                         </div>
                                         <div data-ff-status="${escapeHtml(taskCardId(idx))}">${renderFreeformTaskStatus(task)}</div>
+                                        ${referenceSummary(m.prompt, character, false)}
                                         <pre class="qin-prompt-pre">${escapeHtml(m.prompt || '')}</pre>
                                         ${useTela && m.videoPrompt ? `<pre class="qin-prompt-pre">${escapeHtml(m.videoPrompt)}</pre>` : ''}
                                         ${result?.image ? `<img class="qin-rp-img" src="${escapeHtml(result.image.url)}" alt="${tr("分镜成图", "Storyboard image")}" />${renderMediaTiming(result.image)}` : ''}
@@ -3929,6 +4014,7 @@ function renderFreeformPasteMode(root, ctx, rp, tagCfg, snap) {
     `;
 
     root.querySelector('[data-rpm="rp"]')?.addEventListener('click', () => store.updateConfig(c => (c.rp.mode = 'rp')));
+    root.querySelectorAll('[data-edit-refs]').forEach(button => button.addEventListener('click', () => openCharacterEditorModal(character, true)));
     const videoSettings = root.querySelector('#ff_video_settings');
     videoSettings?.addEventListener('toggle', () => { rpRuntime.freeformVideoSettingsOpen = videoSettings.open; });
     bindRpVideoEngineSettings(root, ctx);
@@ -3946,13 +4032,15 @@ function renderFreeformPasteMode(root, ctx, rp, tagCfg, snap) {
         if (kind === 'video' && item.ephemeral) checkPrivateVideoAvailability();
         if (store.activeView === 'storyboard' && store.config.rp.mode === 'freeform') store.emit('rp');
     };
-    const queueFreeformImage = (card, options = getRpImageQueueOptions()) => {
+    const queueFreeformImage = card => {
         const current = getFreeformTask(queueEngine.getSnapshot().tasks, card.index, 'image');
         if (current && activeMediaTask(current)) return current;
-        if (!options || !card.prompt) return;
+        if (!card.prompt) return;
+        const options = getRpImageQueueOptions(card.prompt, character);
+        if (!options) return;
         return queueEngine.enqueueImage({
             title: tr(`自由分镜 #${card.number}`, tr.format`Freeform shot #${card.number}`), prompt: card.prompt, ...options,
-            cardId: taskCardId(card.index),
+            sourceTag: 'storyboard', cardId: taskCardId(card.index),
             onComplete: item => setResult(card.index, 'image', item),
         })[0];
     };
@@ -4028,10 +4116,8 @@ function renderFreeformPasteMode(root, ctx, rp, tagCfg, snap) {
         t = setTimeout(() => store.emit('rp'), 260);
     });
     root.querySelector('#ff_batch_all')?.addEventListener('click', () => {
-        const imageQueueOptions = getRpImageQueueOptions();
-        if (!imageQueueOptions) return;
-        imageMatches.forEach(match => queueFreeformImage(match, imageQueueOptions));
-        showToast(tr(`已将 ${imageMatches.length} 张分镜入队生图`, tr.format`Queued ${imageMatches.length} shots for image generation`), 'info');
+        const queued = imageMatches.filter(queueFreeformImage).length;
+        if (queued) showToast(tr(`已将 ${queued} 张分镜入队生图`, tr.format`Queued ${queued} shots for image generation`), 'info');
     });
     root.querySelectorAll('[data-ff-gen]').forEach(btn => {
         btn.addEventListener('click', () => {

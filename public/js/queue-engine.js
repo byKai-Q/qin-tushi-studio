@@ -33,6 +33,7 @@ import { store } from './state.js';
 import { redactDiagnostic } from './core/error-diagnostics.js';
 import { MUPIXART_SD55_PROTOCOL } from './core/cloud-presets.js';
 import { CLOUD_VIDEO_INLINE_LIMIT, CUSTOM_MEDIA_PROTOCOL, cloudReferenceSettings, cloudVideoReferenceSettings, mediaRatioDimensions } from './core/cloud-media-inputs.js';
+import { storyboardReferenceSettings } from './core/storyboard-references.js';
 import { cloudEditProblem } from './core/director-cloud-edit.js';
 import { requestTela, telaPrivacyEnabled, telaWorkspaceMediaPath, uploadTelaAsset, waitForTelaPoll } from './core/tela-client.js';
 import { computeTelaFrameSize, normalizeTelaFrameScale, telaStoryboardSizeSettings } from './core/tela-frame-size.js';
@@ -261,6 +262,20 @@ export function buildVideoPrompt(rawPrompt = '', video = store.config.video || {
     return composePositivePrompt(text, video.positivePrefix, video.positiveSuffix);
 }
 
+// 分镜按入队时的编号与顺序发送，切换档案格式后不能静默丢图或混发两种素材。
+function checkStoryboardImageInputs(task, profile) {
+    if (task.storyboardPositive == null || task.remoteTaskId) return;
+    const files = task.storyboardReferences.length;
+    const urls = task.cloudRefUrls.length;
+    if (!files && !urls) return;
+    const { images, maxImages } = storyboardReferenceSettings(task.engine, profile);
+    if (images === 'none') throw new Error('当前生图引擎或档案不支持参考图，请更换后再生成。');
+    if ((files && images !== 'data_url') || (urls && images !== 'url')) {
+        throw new Error('当前生图档案与入队时的参考图格式不一致，请从分镜重新生成。');
+    }
+    if (files + urls > maxImages) throw new Error(`本镜点名了 ${files + urls} 张参考图，当前档案最多接受 ${maxImages} 张。`);
+}
+
 export class StudioQueueEngine {
     #frameDependencies = new WeakMap();
 
@@ -330,6 +345,8 @@ export class StudioQueueEngine {
         const width = params.width ?? (activeCloudProfile ? sized?.width || config.width : null);
         const height = params.height ?? (activeCloudProfile ? sized?.height || config.height : null);
         const cloudImageProfileId = params.cloudImageProfileId || activeCloudProfile?.id || '';
+        // 正面词和引用列表是同一份快照。空数组表示本镜未引用，禁止回退到默认参考图。
+        const storyboardPositive = typeof params.storyboardPositive === 'string' ? params.storyboardPositive : undefined;
         const created = [];
         for (let i = 0; i < count; i++) {
             const task = {
@@ -339,14 +356,15 @@ export class StudioQueueEngine {
                 engine,
                 title: count > 1 ? `生图 #${i + 1}/${count}` : params.title || '图像生成',
                 prompt: String(params.prompt || ''),
+                storyboardPositive,
                 pinnedRefImages: Array.isArray(params.pinnedRefImages) ? [...params.pinnedRefImages] : [],
                 cloudRefDataUrls: Array.isArray(params.cloudRefDataUrls) ? [...params.cloudRefDataUrls] : [],
-                cloudRefUrls: Array.isArray(params.cloudRefUrls) ? [...params.cloudRefUrls] : null,
+                cloudRefUrls: Array.isArray(params.cloudRefUrls) ? [...params.cloudRefUrls] : storyboardPositive != null ? [] : null,
                 cloudImageProfileId,
                 remoteTaskId: params.remoteTaskId || undefined,
                 remoteTaskPhase: params.remoteTaskPhase,
                 onRemoteTask: params.onRemoteTask || null,
-                storyboardReferences: Array.isArray(params.storyboardReferences) ? [...params.storyboardReferences] : null,
+                storyboardReferences: Array.isArray(params.storyboardReferences) ? [...params.storyboardReferences] : storyboardPositive != null ? [] : null,
                 lockSeed: Boolean(params.lockSeed),
                 fixedSeed: params.fixedSeed ?? null,
                 width,
@@ -669,6 +687,7 @@ export class StudioQueueEngine {
             title: `${old.title} (重试)`,
             engine: old.engine,
             prompt: old.prompt,
+            storyboardPositive: old.storyboardPositive,
             pinnedRefImages: old.pinnedRefImages,
             cloudRefDataUrls: old.cloudRefDataUrls,
             cloudRefUrls: old.cloudRefUrls,
@@ -1014,6 +1033,7 @@ export class StudioQueueEngine {
     }
 
     async _executeComfyImageTask(task, onProgress) {
+        checkStoryboardImageInputs(task);
         const cfg = store.config;
         if (!cfg.workflowApiPrompt) {
             throw new Error('尚未载入 ComfyUI 生图工作流！请先前往「工作流与参数」一键捕获或拖入 JSON/PNG。');
@@ -1025,7 +1045,18 @@ export class StudioQueueEngine {
         const storyboardReferences = task.storyboardReferences?.length
             ? await this._prepareStoryboardReferences(task, onProgress, imageComfyClient)
             : task.storyboardReferences;
-        const preview = buildPreviewPrompts(task.prompt, { pinnedRefImages: task.pinnedRefImages, referenceImages: storyboardReferences });
+        // 已编译的分镜不再运行替换词、默认匹配或按文件名去重。仅为图库合并工作流副提示词。
+        let preview;
+        if (task.storyboardPositive != null) {
+            const assembled = assembleFullImagePrompts({
+                engine: 'comfyui', corePrompt: task.storyboardPositive,
+                customTextValues: cfg.customTextValues, textSlotsMeta: cfg.textSlotsMeta,
+                positiveSlotId: cfg.positiveSlotId, workflowApiPrompt: cfg.workflowApiPrompt,
+            });
+            preview = { selectedImages: storyboardReferences, finalPositive: assembled.positive, finalNegative: assembled.negative };
+        } else {
+            preview = buildPreviewPrompts(task.prompt, { pinnedRefImages: task.pinnedRefImages, referenceImages: storyboardReferences });
+        }
         const useFixedSeed = task.lockSeed || !cfg.randomizeSeed;
         const seedVal = task.fixedSeed != null ? Number(task.fixedSeed) : Number(cfg.fixedSeed) || 42;
         const targetW = Number(task.width) || Number(cfg.width) || 832;
@@ -1042,7 +1073,7 @@ export class StudioQueueEngine {
             }
         }
 
-        const composedMain = composePositivePrompt(
+        const composedMain = task.storyboardPositive ?? composePositivePrompt(
             preview.effectivePrompt,
             cfg.positivePrefix || '',
             cfg.positiveSuffix || '',
@@ -1114,6 +1145,7 @@ export class StudioQueueEngine {
     }
 
     async _executeNovelAiTask(task, onProgress) {
+        checkStoryboardImageInputs(task);
         if (task.storyboardReferences?.length) {
             throw new Error('当前 NovelAI 生成接口未接入参考图。请在分镜设置选 0 张，或更换为支持参考图的生图引擎。');
         }
@@ -1123,7 +1155,7 @@ export class StudioQueueEngine {
             throw new Error('尚未配置 NovelAI API Key，请前往「引擎与连接」填写 Persistent Token。');
         }
 
-        const preview = buildPreviewPrompts(task.prompt, { referenceImages: task.storyboardReferences });
+        const positive = task.storyboardPositive ?? buildPreviewPrompts(task.prompt, { referenceImages: task.storyboardReferences }).finalPositive;
         const useFixedSeed = task.lockSeed || !cfg.randomizeSeed;
         const seedVal = useFixedSeed
             ? Number(task.fixedSeed ?? cfg.fixedSeed ?? 42)
@@ -1134,7 +1166,7 @@ export class StudioQueueEngine {
         const activeModel = String(nai.customModel || '').trim() || nai.model || 'nai-diffusion-5-full';
 
         const built = buildNovelAiGeneratePayload({
-            positivePrompt: preview.finalPositive,
+            positivePrompt: positive,
             negativePrompt: nai.negativePrompt || '',
             model: activeModel,
             width: targetW,
@@ -1173,7 +1205,7 @@ export class StudioQueueEngine {
             mediaType: 'image',
             format: image.format || 'png',
             prompt: task.prompt,
-            fullPositivePrompt: preview.finalPositive,
+            fullPositivePrompt: positive,
             fullNegativePrompt: nai.negativePrompt || '',
             engine: 'novelai',
             modelLabel: built.appliedModel || activeModel,
@@ -1201,6 +1233,7 @@ export class StudioQueueEngine {
         if (!profile || !String(profile.baseUrl || '').trim()) {
             throw new Error('尚未配置云端生图 API 档案！请前往「连接与引擎 → 云端图视中转」填写中转地址、API Key 与模型。');
         }
+        checkStoryboardImageInputs(task, profile);
         const mupixart = profile.protocol === MUPIXART_SD55_PROTOCOL;
         if (mupixart && !task.remoteTaskId && task.storyboardReferences?.length) {
             throw new Error('Mupixart 需要公网图片链接。请在分镜设置中填写公网参考图链接。');
@@ -1208,9 +1241,8 @@ export class StudioQueueEngine {
         const inputs = cloudReferenceSettings(profile);
         const storyboardReferences = task.storyboardReferences?.length && !task.remoteTaskId && (!inputs || inputs.images === 'data_url')
             ? await this._prepareStoryboardReferences(task, onProgress) : task.storyboardReferences?.length ? null : task.storyboardReferences;
-        const preview = buildPreviewPrompts(task.prompt, { referenceImages: storyboardReferences });
-        const finalPrompt = composePositivePrompt(
-            preview.replacedPrompt || task.prompt,
+        const finalPrompt = task.storyboardPositive ?? composePositivePrompt(
+            buildPreviewPrompts(task.prompt, { referenceImages: storyboardReferences }).replacedPrompt || task.prompt,
             cfg.positivePrefix || '',
             cfg.positiveSuffix || '',
         );
@@ -1221,6 +1253,12 @@ export class StudioQueueEngine {
         onProgress({ stage: 'cloud', percent: 8, detail: `正在调度云端中转生图 (${profile.model || '未填模型'})...` });
         try {
             if (store.hasUnsavedCloudProfile('image', profile)) await this._flushCloudProfile(task);
+            // 图片读取和配置落盘期间，用户仍可编辑这个档案。
+            if (task.storyboardPositive != null && !task.remoteTaskId) {
+                const current = store.config.cloud?.imageProfiles?.find(item => item.id === task.cloudImageProfileId);
+                if (!current) throw new Error('入队时的生图档案已移除，请从分镜重新生成。');
+                checkStoryboardImageInputs(task, current);
+            }
             return await studioApi.runCloudMediaTask(
                 'image',
                 {
@@ -1233,9 +1271,9 @@ export class StudioQueueEngine {
                     size: task.size || undefined,
                     aspectRatio: task.aspectRatio || undefined,
                     resolution: task.resolution || profile.protocolConfig?.sizing?.defaultResolution || undefined,
-                    referenceDataUrls: storyboardReferences ?? task.cloudRefDataUrls ?? [],
+                    referenceDataUrls: task.remoteTaskId ? [] : storyboardReferences ?? task.cloudRefDataUrls ?? [],
                     strictReferences: Boolean(storyboardReferences),
-                    referenceUrls: Array.isArray(task.cloudRefUrls) ? task.cloudRefUrls : undefined,
+                    referenceUrls: task.remoteTaskId ? [] : task.cloudRefUrls ?? undefined,
                     remoteTaskId: resumable ? task.remoteTaskId : undefined,
                     timeoutMs,
                 },

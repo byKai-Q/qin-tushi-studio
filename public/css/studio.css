@@ -3478,6 +3478,57 @@ html.qin-hide-avatars .qin-rp-msg-av {
     outline-offset: 2px;
 }
 
+/* 角色卡中的编号参考。图片和 URL 各自编辑，窄屏时描述与链接单独占行。 */
+.qin-char-refs { container-type: inline-size; min-width: 0; }
+.qin-char-refs .qin-field-bar { flex-wrap: wrap; }
+.qin-char-refs strong { display: inline-flex; align-items: center; gap: 6px; color: var(--text-primary); }
+.qin-char-refs [data-cr-count], .qin-char-refs b { color: var(--accent); font-weight: 500; }
+.qin-char-refs p { margin: 6px 0 0; line-height: 1.55; }
+.qin-char-refs[inert] { opacity: .65; }
+.qin-char-refs [hidden] { display: none; }
+.qin-char-ref-list { max-height: min(42dvh, 372px); overflow-y: auto; padding-inline: 3px; margin-inline: -3px; }
+.qin-char-ref-row {
+    display: grid;
+    grid-template-columns: 66px 75px 112px minmax(0, 1fr) 30px;
+    grid-template-areas: "image num kind description delete" "image marker marker url clear";
+    gap: 6px;
+    align-items: center;
+    border-top: 1px solid var(--border-subtle);
+    padding-block: 9px;
+}
+.qin-char-ref-row:first-child { margin-top: 8px; }
+.qin-char-ref-row > * { min-width: 0; }
+.qin-char-ref-row [data-cr-field="number"] { grid-area: num; padding-inline: 6px; }
+.qin-char-ref-row [data-cr-field="number"]:invalid { border-color: var(--danger); }
+.qin-char-ref-row [data-cr-field="kind"] { grid-area: kind; }
+.qin-char-ref-row [data-cr-field="description"] { grid-area: description; }
+.qin-char-ref-row [data-cr-field="publicUrl"] { grid-area: url; }
+.qin-char-ref-row [data-cr-remove] { grid-area: delete; }
+.qin-char-ref-row [data-cr-clear-url] { grid-area: clear; }
+.qin-char-ref-row [data-cr-copy] { grid-area: marker; color: var(--accent); font-size: 11px; padding-inline: 4px; }
+.qin-char-ref-row [data-cr-copy]:disabled { color: var(--danger); }
+.qin-char-ref-row [data-cr-copy] span { overflow: hidden; text-overflow: ellipsis; }
+.qin-char-ref-image { grid-area: image; position: relative; align-self: stretch; }
+.qin-char-ref-image .qin-rp-reference-add {
+    display: grid;
+    place-items: center;
+    height: 100%;
+    background: var(--control-bg);
+    border: 1px dashed var(--border-strong);
+    border-radius: var(--radius-sm);
+    overflow: hidden;
+}
+.qin-char-ref-image .qin-rp-reference-add:hover { color: var(--accent); border-color: var(--accent); }
+.qin-char-ref-image span { display: grid; justify-items: center; gap: 2px; font-size: 11px; }
+.qin-char-ref-image img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; pointer-events: none; }
+.qin-char-ref-image button { position: absolute; top: 2px; right: 2px; width: 22px; height: 22px; background: var(--bg-surface); }
+@container (max-width: 470px) {
+    .qin-char-ref-row {
+        grid-template-columns: 60px 62px minmax(0, 1fr) 30px;
+        grid-template-areas: "image num kind delete" "image marker marker marker" "description description description description" "url url url clear";
+    }
+}
+
 /* 只写起点帧，终点取元素自身样式；用独立的 translate / scale 属性，
    不会覆盖设置浮窗用来水平居中的 transform: translateX(-50%) */
 @keyframes qinFadeIn {
