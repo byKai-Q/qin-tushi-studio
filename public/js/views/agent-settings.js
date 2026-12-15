@@ -6,6 +6,8 @@
 import { t } from '../i18n.js';
 import { store } from '../state.js';
 import { studioApi } from '../api.js';
+import { bindTrustHints, invalidateOrigins } from './trust-dialog.js';
+import { normalizeNovelAiGenerateUrl, normalizeNovelAiSubscriptionUrl } from '../core/novelai-client.js';
 import { escapeHtml, formatTimeAgo } from '../canvas-utils.js';
 import { icon } from '../icons.js';
 import { showToast } from '../ui-kit.js';
@@ -45,6 +47,9 @@ function suggestedOrigins() {
         if (o && !allowed.has(o) && !out.has(o)) out.set(o, label);
     };
     for (const p of store.config.llm?.profiles || []) add(p.baseUrl, `LLM · ${p.name}`);
+    add(normalizeNovelAiGenerateUrl(store.config.novelai?.apiUrl), t('NovelAI 生图端', 'NovelAI generation'));
+    add(normalizeNovelAiSubscriptionUrl(store.config.novelai?.subscriptionUrl), t('NovelAI 订阅查询', 'NovelAI subscription'));
+    add(store.config.director?.visionBaseUrl, t('导演台视觉模型', 'Director vision model'));
     add(store.config.comfyUrl, t('ComfyUI 生图端', "ComfyUI image endpoint"));
     add(store.getEffectiveVideoComfyUrl(), t('ComfyUI 视频端', "ComfyUI video endpoint"));
     add(store.getEffectiveDirectorComfyUrl(), t('ComfyUI 精修端', "ComfyUI refinement endpoint"));
@@ -95,6 +100,11 @@ export function bindAgentSettings() {
     renderBody();
     if (!data.loaded) loadAll();
 }
+
+if (typeof window !== 'undefined') window.addEventListener('studio-origin-trusted', () => {
+    data.loaded = false;
+    if (document.getElementById('eng_agent_body')) loadAll();
+});
 
 function renderBody() {
     const el = document.getElementById('eng_agent_body');
@@ -267,9 +277,9 @@ function bindBody(el) {
         silent(c => (c.agent.comfyTarget = e.target.value));
         renderBody();
     });
+    bindTrustHints(el);
     el.querySelector('#agent_cfg_custom_url')?.addEventListener('change', e => {
         silent(c => (c.agent.customComfyUrl = e.target.value.trim()));
-        renderBody();
     });
     el.querySelector('#agent_cfg_steps')?.addEventListener('change', e => {
         const n = Math.max(4, Math.min(40, Math.round(Number(e.target.value) || 16)));
@@ -297,6 +307,7 @@ function bindBody(el) {
     const addTrusted = async origin => {
         try {
             const res = await studioApi.agentAddTrustedOrigin(origin);
+            invalidateOrigins();
             showToast(t(`已信任 ${res.origin}，立即生效`, t.format`Trusted ${res.origin}, effective immediately`), 'success');
             await loadAll();
         } catch (err) {
@@ -312,6 +323,7 @@ function bindBody(el) {
         b.addEventListener('click', async () => {
             if (!confirm(t(`从信任来源移除 ${b.dataset.trustDel}？使用此地址的 ComfyUI、语言模型等连接可能受影响。`, t.format`Remove ${b.dataset.trustDel} from trusted sources? ComfyUI and language model connections using this address may be affected.`))) return;
             await studioApi.agentRemoveTrustedOrigin(b.dataset.trustDel).catch(err => showToast(err.message, 'error'));
+            invalidateOrigins();
             loadAll();
         }),
     );

@@ -1,3 +1,4 @@
+import { checkStudioTrust } from './trust-notice.js';
 const API_PATH = '/api/studio/tela';
 const privacyByWorkspace = new Map();
 
@@ -19,7 +20,7 @@ export async function requestTela(path, { workspaceId, payload, body, headers, .
     });
     const data = await response.json().catch(() => null);
     options.signal?.throwIfAborted();
-    if (!response.ok) throw Object.assign(new Error(data?.error || `Tela 请求失败（${response.status}）`), { status: response.status });
+    if (!response.ok) throw checkStudioTrust(response, Object.assign(new Error(data?.error || `Tela 请求失败（${response.status}）`), { status: response.status }));
     if (!data || typeof data !== 'object') throw new Error('工作室未返回 Tela 接口数据，请检查后台是否已加载 Tela。');
     if (workspaceId && typeof data.privacy?.enabled === 'boolean') privacyByWorkspace.set(workspaceId, data.privacy.enabled);
     return data;

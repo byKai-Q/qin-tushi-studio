@@ -7,6 +7,7 @@
  * 4. Opus 免费出图保护（Anlas Guard）、Variety+（skip_cfg_above_sigma）、V3 SMEA 自动隔离
  */
 
+import { checkStudioTrust } from './trust-notice.js';
 const SERVER_PLUGIN_BASE = '/api/plugins/st-comfy-auto';
 
 export const DEFAULT_NOVELAI_IMAGE_URL = 'https://image.novelai.net';
@@ -594,7 +595,7 @@ export class NovelAiClient {
             });
             if (!resp.ok) {
                 const errText = await resp.text().catch(() => '');
-                throw formatNovelAiHttpError(resp.status, errText, true);
+                throw checkStudioTrust(resp, formatNovelAiHttpError(resp.status, errText, true));
             }
             data = await resp.json();
         } else {
@@ -697,7 +698,7 @@ export class NovelAiClient {
             }
         };
 
-        onProgress({ stage: 'sampling', percent: 25, detail: `已发送至 NovelAI (${payload.model})，云端渲染中...` });
+        onProgress({ stage: 'sampling', percent: 25, detail: `正在请求 NovelAI (${payload.model})，等待接口返回...` });
 
         try {
             if (proxy.novelaiProxy) {
@@ -729,7 +730,7 @@ export class NovelAiClient {
                 }
                 if (!resp.ok) {
                     const errText = await resp.text().catch(() => '');
-                    throw formatNovelAiHttpError(resp.status, errText, true);
+                    throw checkStudioTrust(resp, formatNovelAiHttpError(resp.status, errText, true));
                 }
                 onProgress({ stage: 'downloading', percent: 90, detail: '渲染完成，正在接收图片...' });
                 const data = await resp.json();

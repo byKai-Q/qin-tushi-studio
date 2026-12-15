@@ -12,6 +12,7 @@ import { queueEngine, buildPreviewPrompts, formatQueueStageText } from '../queue
 import { escapeHtml, copyTextToClipboard, formatGenerationDuration, readFileAsDataUrl } from '../canvas-utils.js';
 import { icon } from '../icons.js';
 import { showToast, openLightbox, openCompareModal, renderStageSkeleton, stageAspect } from '../ui-kit.js';
+import { bindGenerationStatus, generationState, trackGeneration } from './generation-status.js';
 
 const cloudRefUrlDrafts = new WeakMap();
 
@@ -48,7 +49,8 @@ export function renderStudioView(root, ctx) {
     const cfg = store.config;
     const draft = cfg.studioDraft || {};
     const snap = queueEngine.getSnapshot();
-    const activeJob = snap.runningTasks.find(task => task.kind === 'image');
+    const state = generationState(cfg, snap, store.auth.user?.userId || '');
+    const activeJob = state.running || snap.runningTasks.find(task => task.kind === 'image' && task.workspaceId === store.auth.user?.userId);
     const stageItem = store.activeStageItem;
     const sizeDiffers = stageItem?.width > 0 && stageItem?.height > 0 && /^\d+x\d+$/.test(stageItem.requestedSize || '') &&
         stageItem.requestedSize !== `${stageItem.width}x${stageItem.height}`;
@@ -288,6 +290,7 @@ export function renderStudioView(root, ctx) {
                         </div>
                     </div>
 
+                    <div id="st_generation_status" aria-live="polite" hidden></div>
                     <div class="qin-gen-actions">
                         <button type="button" class="qin-btn qin-btn-primary qin-btn-lg" id="st_generate_btn">
                             ${icon('play', 13)}
@@ -395,6 +398,7 @@ export function renderStudioView(root, ctx) {
         </div>
     `;
 
+    bindGenerationStatus(root, ctx, cfg, state, Boolean(stageItem));
     root.querySelector('#st_engine_seg')?.addEventListener('click', e => {
         const btn = e.target.closest('[data-eng]');
         if (!btn) return;
@@ -538,18 +542,17 @@ export function renderStudioView(root, ctx) {
         const preset = RESOLUTION_PRESETS[e.target.value];
         if (preset) store.updateConfig(c => { c.width = preset.width; c.height = preset.height; });
     });
-    root.querySelector('#st_width')?.addEventListener('change', e => {
-        store.updateConfig(c => {
-            const v = Number(e.target.value) || 832;
-            c.width = c.align64 !== false ? snapToMultipleOf64(v, 832) : Math.max(64, Math.min(4096, Math.round(v)));
+    // 点生成会先让数字框失焦。原地校正数值，避免整页重画吞掉随后触发的点击。
+    for (const [field, fallback] of [['width', 832], ['height', 1216]]) {
+        root.querySelector('#st_' + field)?.addEventListener('change', ({ target }) => {
+            const value = Number(target.value) || fallback;
+            cfg[field] = cfg.align64 !== false ? snapToMultipleOf64(value, fallback) : Math.max(64, Math.min(4096, Math.round(value)));
+            target.value = cfg[field];
+            const preset = root.querySelector('#st_size_preset');
+            preset.value = Object.keys(RESOLUTION_PRESETS).find(key => RESOLUTION_PRESETS[key].width === cfg.width && RESOLUTION_PRESETS[key].height === cfg.height) || '';
+            store.scheduleSave(false);
         });
-    });
-    root.querySelector('#st_height')?.addEventListener('change', e => {
-        store.updateConfig(c => {
-            const v = Number(e.target.value) || 1216;
-            c.height = c.align64 !== false ? snapToMultipleOf64(v, 1216) : Math.max(64, Math.min(4096, Math.round(v)));
-        });
-    });
+    }
     root.querySelector('#st_swap_dim')?.addEventListener('click', () => {
         store.updateConfig(c => { const t = c.width; c.width = c.height; c.height = t; });
     });
@@ -571,7 +574,11 @@ export function renderStudioView(root, ctx) {
         btn.addEventListener('click', () => store.updateConfig(c => (c.studioDraft.batchCount = Number(btn.dataset.batch) || 1)));
     });
     root.querySelector('#st_lock_seed')?.addEventListener('change', e => store.updateConfig(c => (c.studioDraft.lockSeed = e.target.checked)));
-    root.querySelector('#st_seed_val')?.addEventListener('change', e => store.updateConfig(c => (c.fixedSeed = Number(e.target.value) || 42)));
+    root.querySelector('#st_seed_val')?.addEventListener('change', ({ target }) => {
+        cfg.fixedSeed = Number(target.value) || 42;
+        target.value = cfg.fixedSeed;
+        store.scheduleSave(false);
+    });
 
     const triggerGenerate = () => {
         const p = promptEl?.value || '';
@@ -585,11 +592,12 @@ export function renderStudioView(root, ctx) {
             } catch (err) {
                 refUrlsInput?.setAttribute('aria-invalid', 'true');
                 refUrlsInput?.focus();
-                showToast(err.message, 'warn');
+                trackGeneration(c, [], err.message);
+                bindGenerationStatus(root, ctx, c, generationState(c, queueEngine.getSnapshot(), store.auth.user?.userId || ''), Boolean(stageItem));
                 return;
             }
         }
-        queueEngine.enqueueImage({
+        const tasks = queueEngine.enqueueImage({
             prompt: p,
             batchCount: Number(c.studioDraft?.batchCount) || 1,
             lockSeed: Boolean(c.studioDraft?.lockSeed),
@@ -600,7 +608,7 @@ export function renderStudioView(root, ctx) {
             ...(cloudRefUrls ? { cloudRefUrls } : {}),
             sourceTag: 'studio',
         });
-        showToast(queueEngine.paused ? t("已加入队列（当前已暂停）", "Added to queue (paused)") : t(`已提交 ${c.studioDraft?.batchCount || 1} 个生图任务`, t.format`Submitted ${c.studioDraft?.batchCount || 1} image tasks`), 'info');
+        trackGeneration(c, tasks);
     };
 
     root.querySelector('#st_generate_btn')?.addEventListener('click', triggerGenerate);

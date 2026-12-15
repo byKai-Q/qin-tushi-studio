@@ -37,6 +37,7 @@ function runningSessionsFor(ws) {
 }
 
 function sseStart(res) {
+    res.studioEventStream = true;
     res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-cache, no-transform', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
     return obj => {
         if (!res.destroyed && !res.writableEnded) res.write(`data: ${JSON.stringify(obj)}\n\n`);

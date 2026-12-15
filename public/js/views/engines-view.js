@@ -38,6 +38,7 @@ import { icon } from '../icons.js';
 import { showToast, bindDatalistDropdown, renderDatalistOptions } from '../ui-kit.js';
 import { removeAfterExit } from '../motion.js';
 import { renderAgentSettingsHtml, bindAgentSettings } from './agent-settings.js';
+import { bindTrustHints } from './trust-dialog.js';
 import { renderComfyPrivatePanel, bindComfyPrivatePanel } from './comfy-private-panel.js';
 import { bindModelPicker, llmProtocolLabel, loadLlmModelCatalog, renderModelPicker, saveLlmModelCatalog } from '../model-picker.js';
 
@@ -1353,6 +1354,7 @@ export function renderEnginesView(root, ctx) {
         renderEnginesView(root, ctx);
     });
     if (activeSubTab === 'agent') bindAgentSettings();
+    else bindTrustHints(root);
 
     // LLM 子页事件
     if (activeSubTab === 'llm') {
@@ -1392,7 +1394,7 @@ export function renderEnginesView(root, ctx) {
             store.updateConfig(c => {
                 const p = store.getLlmEditorProfile();
                 if (p) p[key] = read(e.target);
-            }, { immediate: true });
+            }, { immediate: true, topic: key === 'baseUrl' ? 'engines_silent' : 'config' });
         });
     };
     bindLlm('#llm_p_name', 'name');
@@ -1672,9 +1674,14 @@ export function renderEnginesView(root, ctx) {
         await store.refreshComfyStats();
         showToast(store.comfyStats.image.ok ? t('ComfyUI 算力节点连接正常', "ComfyUI compute endpoint connected") : t('部分节点未响应', "Some endpoints did not respond"), store.comfyStats.image.ok ? 'success' : 'warn');
     });
-    root.querySelector('#eng_img_url')?.addEventListener('change', e => { store.updateConfig(c => (c.comfyUrl = e.target.value.trim() || 'http://127.0.0.1:8188'), { immediate: true }); syncClientUrls(); });
-    root.querySelector('#eng_vid_url')?.addEventListener('change', e => { store.updateConfig(c => (c.video.comfyUrl = e.target.value.trim()), { immediate: true }); syncClientUrls(); });
-    root.querySelector('#eng_dir_url')?.addEventListener('change', e => { store.updateConfig(c => (c.director.comfyUrl = e.target.value.trim()), { immediate: true }); syncClientUrls(); });
+    // 地址输入框失焦时保留按钮，避免重绘打断紧接着的授信点击。
+    const saveUrl = update => {
+        store.updateConfig(update, { immediate: true, topic: 'engines_silent' });
+        syncClientUrls();
+    };
+    root.querySelector('#eng_img_url')?.addEventListener('change', e => saveUrl(c => (c.comfyUrl = e.target.value.trim() || 'http://127.0.0.1:8188')));
+    root.querySelector('#eng_vid_url')?.addEventListener('change', e => saveUrl(c => (c.video.comfyUrl = e.target.value.trim())));
+    root.querySelector('#eng_dir_url')?.addEventListener('change', e => saveUrl(c => (c.director.comfyUrl = e.target.value.trim())));
     root.querySelector('#eng_add_endpoint')?.addEventListener('click', () => {
         const name = prompt(t('节点名称：', "Endpoint name:"));
         if (!name?.trim()) return;
@@ -1701,7 +1708,7 @@ export function renderEnginesView(root, ctx) {
     const bindNai = (sel, key, transform = v => v) => {
         root.querySelector(sel)?.addEventListener('change', e => {
             const val = e.target.type === 'checkbox' ? e.target.checked : transform(e.target.value);
-            store.updateConfig(c => (c.novelai[key] = val), { immediate: true });
+            store.updateConfig(c => (c.novelai[key] = val), { immediate: true, topic: key === 'apiUrl' ? 'engines_silent' : 'config' });
         });
     };
     bindNai('#nai_api_key', 'apiKey', v => v.trim());

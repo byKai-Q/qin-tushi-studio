@@ -36,6 +36,8 @@ import { applyDocumentLanguage, t } from './i18n.js';
 import { renderLanguageView } from './views/language-view.js';
 
 import { renderStudioView } from './views/studio-view.js';
+import { installTrustDialogs } from './views/trust-dialog.js';
+import { trackGeneration } from './views/generation-status.js';
 import { renderDirectorView, loadImageIntoDirectorBase } from './views/director-view.js';
 import { renderVideoView } from './views/video-view.js';
 import { renderTelaView } from './views/tela-view.js';
@@ -930,7 +932,11 @@ function renderQueueDrawer() {
         const cancelBtn = e.target.closest('[data-q-cancel]');
         if (cancelBtn) return queueEngine.cancelTask(cancelBtn.dataset.qCancel);
         const retryBtn = e.target.closest('[data-q-retry]');
-        if (retryBtn) return queueEngine.retryTask(retryBtn.dataset.qRetry);
+        if (retryBtn) {
+            const retried = queueEngine.retryTask(retryBtn.dataset.qRetry);
+            if (Array.isArray(retried) && retried[0]?.sourceTag === 'studio') trackGeneration(store.config, retried);
+            return;
+        }
     };
 }
 
@@ -1015,6 +1021,13 @@ function scheduleRender(topic) {
 }
 
 async function bootstrap() {
+    installTrustDialogs();
+    window.addEventListener('studio-origin-trusted', ({ detail }) => {
+        for (const task of queueEngine.getSnapshot().tasks) {
+            if (task.blockedOrigin === detail) task.originTrusted = true;
+        }
+        if (store.activeView === 'studio') scheduleRender('queue');
+    });
     renderShellLanguage();
     // 统一动效层：弹窗入场定格、等待态循环动画跨重绘保持相位
     installMotion();
@@ -1143,7 +1156,7 @@ async function bootstrap() {
             renderApp();
             maybeShowOnboarding(ctx);
             maybeAnnounceSignatureThemes();
-            store.refreshComfyStats().catch(() => { });
+            store.refreshComfyStats({ background: true }).catch(() => { });
         });
         return;
     }
@@ -1152,7 +1165,7 @@ async function bootstrap() {
     maybeShowOnboarding(ctx);
     maybeAnnounceSignatureThemes();
 
-    store.refreshComfyStats().catch(() => { });
+    store.refreshComfyStats({ background: true }).catch(() => { });
 }
 
 bootstrap().catch(err => {

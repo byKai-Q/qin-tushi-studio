@@ -9,6 +9,7 @@ import {
 } from '../core/workflow-analyzer.js';
 import { t } from '../i18n.js';
 import { store } from '../state.js';
+import { bindTrustHints } from './trust-dialog.js';
 import { queueEngine, videoComfyClient, syncClientUrls, formatQueueStageText } from '../queue-engine.js';
 import {
     escapeHtml,
@@ -449,8 +450,9 @@ export function renderVideoView(root, ctx) {
     root.querySelector('#vid_frame_count')?.addEventListener('change', e => store.updateConfig(c => (c.video.frameCount = Math.max(1, Number(e.target.value) || 81))));
     root.querySelector('#vid_ovr_fps')?.addEventListener('change', e => store.updateConfig(c => (c.video.overrideFps = e.target.checked)));
     root.querySelector('#vid_fps')?.addEventListener('change', e => store.updateConfig(c => (c.video.fps = Math.max(1, Number(e.target.value) || 16))));
+    bindTrustHints(root);
     root.querySelector('#vid_comfy_url')?.addEventListener('change', e => {
-        store.updateConfig(c => (c.video.comfyUrl = e.target.value.trim()), { immediate: true });
+        store.updateConfig(c => (c.video.comfyUrl = e.target.value.trim()), { immediate: true, topic: 'engines_silent' });
         syncClientUrls();
     });
     root.querySelector('#vid_pos_prefix')?.addEventListener('change', e => store.updateConfig(c => (c.video.positivePrefix = e.target.value)));

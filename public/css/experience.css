@@ -1573,3 +1573,33 @@ html[data-material] .qin-nav-thumb {
     .qin-agent-input textarea { min-height: 0; height: 44px; }
     .qin-agent-transcript { min-height: 72px; }
 }
+
+/* 生成状态留在主操作区，失败和排队也能看到。 */
+#st_generation_status {
+    min-width: 0; padding: 10px 12px; border: 1px solid var(--border-subtle);
+    border-radius: 12px; background: var(--bg-surface); overflow-wrap: anywhere;
+    font-size: 13px; line-height: 1.5;
+}
+#st_generation_status.is-error { background: var(--danger-soft); border-color: var(--danger-border); }
+#st_generation_status.is-error .qin-gen-line strong { color: var(--danger); }
+#st_generation_status .qin-gen-line { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; justify-content: space-between; }
+#st_generation_status .qin-gen-line span { color: var(--text-secondary); }
+#st_generation_status .qin-gen-reason { max-height: min(17vh, 8em); overflow: auto; margin-top: 4px; white-space: pre-wrap; }
+#st_generation_status button, #st_generation_status .qin-progress-track { margin-top: 7px; }
+#qin_trust_dialog {
+    width: min(450px, calc(100vw - 32px)); max-height: 90dvh; padding: clamp(18px,4vw,26px); margin: auto;
+    color: var(--text-primary); background: var(--glass-solid, var(--bg-surface));
+    border: 1px solid var(--border-subtle); border-radius: 18px; box-shadow: var(--shadow-lg);
+    line-height: 1.6; font-size: 14px; overflow-wrap: anywhere;
+}
+#qin_trust_dialog::backdrop { background: rgb(12 14 18 / 48%); }
+#qin_trust_dialog h2 { font-size: 19px; margin: 0 0 12px; }
+#qin_trust_dialog p { margin: 10px 0; color: var(--text-secondary); }
+#qin_trust_dialog code, .qin-trust-hint {
+    display: block; color: var(--warn); border: 1px solid var(--warn-border); background: var(--warn-soft);
+    border-radius: 9px; padding: 9px 11px; font-weight: 600; overflow-wrap: anywhere;
+}
+.qin-trust-hint { font-size: 13px; text-align: left; cursor: pointer; margin-top: 6px; }
+.qin-trust-hint[hidden], #qin_trust_dialog [hidden] { display: none; }
+#qin_trust_dialog footer { margin-top: 16px; display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
+#qin_trust_dialog [role=status] { color: var(--danger); }

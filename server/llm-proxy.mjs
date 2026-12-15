@@ -21,6 +21,7 @@ function writeSse(res, obj) {
 }
 
 function startChatStream(res) {
+    res.studioEventStream = true;
     res.writeHead(200, {
         'Content-Type': 'text/event-stream; charset=utf-8',
         'Cache-Control': 'no-cache, no-transform',

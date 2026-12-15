@@ -4,6 +4,7 @@ import { icon } from '../icons.js';
 import { store } from '../state.js';
 import { studioApi } from '../api.js';
 import { showToast } from '../ui-kit.js';
+import { bindTrustHints } from './trust-dialog.js';
 import { removeAfterExit } from '../motion.js';
 import { requestTela, telaWorkspaceMediaPath, uploadTelaAsset } from '../core/tela-client.js';
 import { computeTelaFrameSize, normalizeTelaFrameScale, telaStoryboardSizeSettings } from '../core/tela-frame-size.js';
@@ -741,6 +742,7 @@ export function createTelaView({ workspaceId = '', comfyUrl = '', renderPresets 
 
     function renderGpuSharing(shareGpu) {
         setting('shareGpu').value = String(shareGpu);
+        refreshTrustHints();
         el('gpu-sharing-note').textContent = shareGpu
             ? tr('生成 Tela 视频前释放 ComfyUI 显存，提交 ComfyUI 任务前释放 Tela 显存。', "Free ComfyUI VRAM before generating Tela video and free Tela VRAM before submitting ComfyUI tasks.")
             : tr('两个方向的自动显存释放均关闭。连接后仍可手动释放 Tela 显存。', "Automatic VRAM release is disabled in both directions. You can still free Tela VRAM manually once connected.");
@@ -1886,6 +1888,7 @@ export function createTelaView({ workspaceId = '', comfyUrl = '', renderPresets 
         if (!target.disabled) void uploadFiles(target.dataset.dropSlot || target.dataset.slot, Array.from(event.dataTransfer?.files || []));
     });
 
+    const refreshTrustHints = bindTrustHints(connectionForm, () => setting('shareGpu').value === 'true');
     setting('comfyUrl').value = comfyUrl || DEFAULT_COMFY_URL;
     const frameSizing = telaStoryboardSizeSettings(store.config);
     fieldFor('frameSizeMode').value = frameSizing.mode;

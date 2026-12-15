@@ -19,7 +19,7 @@ import {
     computeAspectRatioString, MUPIXART_SD55_PROTOCOL, MUPIXART_SD55_BASE_URL, MUPIXART_SD55_ASPECT_RATIOS,
     MUPIXART_SD55_RESOLUTIONS, parseMupixartReferenceUrls,
 } from '../public/js/core/cloud-presets.js';
-import { assertOriginAllowed, createOutboundPolicy, fetchUpstream as fetch } from './outbound-policy.mjs';
+import { isOriginAllowed, createOutboundPolicy, fetchUpstream as fetch } from './outbound-policy.mjs';
 import { downloadPublicMedia } from './public-image-download.mjs';
 import { CUSTOM_CLOUD_MEDIA_PROTOCOL, referenceUrl, runCustomCloudMedia, videoReferenceDataSize } from './custom-cloud-media.mjs';
 import { CLOUD_VIDEO_INLINE_LIMIT, cloudVideoReferenceSettings, isCloudVideoAssetId } from '../public/js/core/cloud-media-inputs.js';
@@ -355,7 +355,7 @@ async function downloadMediaBuffer(mediaFound, { authHeaders = {}, baseUrl, kind
             if (publicOnly) return false;
             // 内置的其他服务地址不自动继承为该档案的可访问 CDN。
             if (origin !== authOrigin && defaultUpstreamOrigins.has(origin)) return false;
-            try { assertOriginAllowed(origin); return true; } catch { return false; }
+            return isOriginAllowed(origin);
         };
         const { buffer, contentType, url } = await downloadPublicMedia(mediaFound.url, { kind, signal, isTrustedOrigin, authOrigin, authHeaders, publicOnly });
         const ct = String(contentType || '').toLowerCase();

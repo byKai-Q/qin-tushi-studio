@@ -2,6 +2,8 @@
  * Qin图视工作室 —— 后端 REST & SSE 流式 API 客户端封装
  */
 
+import { checkStudioTrust, notifyBlockedOrigin } from './core/trust-notice.js';
+
 let workspaceUserId = '';
 
 export function bindWorkspaceUser(userId) {
@@ -12,7 +14,7 @@ function workspaceHeaders(userId = workspaceUserId) {
     return userId ? { 'X-Studio-Workspace': userId } : {};
 }
 
-async function requestJson(url, { workspaceId, headers, ...options } = {}) {
+async function requestJson(url, { workspaceId, headers, background, ...options } = {}) {
     const resp = await fetch(url, {
         credentials: 'same-origin',
         ...options,
@@ -33,8 +35,9 @@ async function requestJson(url, { workspaceId, headers, ...options } = {}) {
         const err = new Error(data?.error || `请求失败 (${resp.status})`);
         err.status = resp.status;
         err.needAuth = Boolean(data?.needAuth);
-        throw err;
+        throw background ? err : checkStudioTrust(resp, err);
     }
+    if (!background) checkStudioTrust(resp);
     return data;
 }
 
@@ -107,8 +110,8 @@ export const studioApi = {
     cleanupOrphans() {
         return requestJson('/api/studio/media/cleanup-orphans', { method: 'POST', body: '{}' });
     },
-    fetchComfyStats(baseUrl) {
-        return requestJson('/api/studio/comfy-stats', { method: 'POST', body: JSON.stringify({ baseUrl }) });
+    fetchComfyStats(baseUrl, background = false) {
+        return requestJson('/api/studio/comfy-stats', { method: 'POST', body: JSON.stringify({ baseUrl }), background });
     },
     visionCompileDirector(payload) {
         return requestJson('/api/studio/director/vision-compile', { method: 'POST', body: JSON.stringify(payload) });
@@ -242,12 +245,13 @@ export const studioApi = {
             } catch {
                 // ignore
             }
-            throw new Error(msg || `云端中转请求失败 (${resp.status})`);
+            throw checkStudioTrust(resp, new Error(msg || `云端中转请求失败 (${resp.status})`));
         }
         const reader = resp.body.getReader();
         const dec = new TextDecoder('utf-8');
         let buffer = '';
         let finalItem = null;
+        let blockedOrigin;
         while (true) {
             const { done, value } = await reader.read();
             if (done) break;
@@ -265,11 +269,14 @@ export const studioApi = {
                 } catch {
                     continue;
                 }
-                if (obj.type === 'progress') {
+                if (obj.type === 'studio_origin_blocked') {
+                    blockedOrigin = notifyBlockedOrigin(obj.origin);
+                } else if (obj.type === 'progress') {
                     onProgress?.({ stage: 'cloud', percent: obj.percent, detail: obj.detail, remoteTaskId: obj.remoteTaskId,
                         remoteTaskPhase: obj.remoteTaskPhase });
                 } else if (obj.type === 'error') {
                     const error = new Error(obj.error || '云端中转生成失败');
+                    if (blockedOrigin) error.blockedOrigin = blockedOrigin;
                     if (obj.remoteTaskTerminal) error.remoteTaskTerminal = true;
                     if (obj.remoteTaskId) error.remoteTaskId = obj.remoteTaskId;
                     if (obj.remoteTaskPhase) error.remoteTaskPhase = obj.remoteTaskPhase;
@@ -419,7 +426,7 @@ export const studioApi = {
             } catch {
                 // ignore
             }
-            throw Object.assign(new Error(msg || `请求失败 (${resp.status})`), { status: resp.status });
+            throw checkStudioTrust(resp, Object.assign(new Error(msg || `请求失败 (${resp.status})`), { status: resp.status }));
         }
         const reader = resp.body.getReader();
         const dec = new TextDecoder('utf-8');
@@ -438,6 +445,10 @@ export const studioApi = {
                     const line = block.split(/\r?\n/).find(l => l.startsWith('data:'));
                     if (!line) continue;
                     const event = JSON.parse(line.slice(5).trim());
+                    if (event?.type === 'studio_origin_blocked') {
+                        notifyBlockedOrigin(event.origin);
+                        continue;
+                    }
                     onEvent?.(event);
                     if (terminalTypes?.includes(event?.type)) terminal = event;
                 }
@@ -474,7 +485,7 @@ export const studioApi = {
                 // 网络代理可能直接返回文本。
             }
             const message = data?.error || `对话 API 请求失败（HTTP ${resp.status}）`;
-            throw Object.assign(new Error(message), { detail: data?.detail || [`工作室 HTTP ${resp.status}`, data?.error || errTxt].filter(Boolean).join('\n') });
+            throw checkStudioTrust(resp, Object.assign(new Error(message), { detail: data?.detail || [`工作室 HTTP ${resp.status}`, data?.error || errTxt].filter(Boolean).join('\n') }));
         }
         const reader = resp.body.getReader();
         const dec = new TextDecoder('utf-8');
@@ -493,6 +504,10 @@ export const studioApi = {
                 const dataStr = line.slice(5).trim();
                 if (!dataStr) continue;
                 const obj = JSON.parse(dataStr);
+                if (obj.type === 'studio_origin_blocked') {
+                    notifyBlockedOrigin(obj.origin);
+                    continue;
+                }
                 if (obj.error) throw Object.assign(new Error(obj.error), { detail: obj.detail });
                 if (obj.done) completed = true;
                 if (Object.hasOwn(obj, 'usage')) onUsage?.(obj.usage);

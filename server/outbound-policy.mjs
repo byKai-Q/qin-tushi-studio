@@ -42,7 +42,7 @@ export function createOutboundPolicy(origins = process.env.STUDIO_UPSTREAM_ORIGI
         }
         allowed.add(url.origin);
     }
-    const runner = callback => policies.run(allowed, callback);
+    const runner = (callback, onBlocked) => policies.run({ allowed, onBlocked }, callback);
     // 暴露内置来源与可变集合，供管理员在运行时追加持久化授权来源
     runner.allowed = allowed;
     runner.defaultOrigins = new Set(allowed);
@@ -105,19 +105,28 @@ async function fetchPublicProfile(url, options, signal) {
     });
 }
 
+function blockedOrigin(url) {
+    // 由工作室策略层发出可信信号，不能根据第三方的 403 文本引导用户授信。
+    policies.getStore()?.onBlocked?.(url.origin);
+    return Object.assign(new Error(`未授权的上游来源：${url.origin}；请在「连接 → AI 伙伴 → 信任来源」中添加`),
+        { statusCode: 403, blockedOrigin: url.origin });
+}
+
+// 下载公网媒体时只查询信任状态，普通公网 HTTPS 地址不需要额外授信。
+export function isOriginAllowed(origin) {
+    const allowed = policies.getStore()?.allowed || new Set(defaultOrigins);
+    return allowed.has(origin);
+}
+
 /** 校验目标是否在当前请求上下文的授权来源内（用于 WebSocket 等不走 fetchUpstream 的连接） */
 export function assertOriginAllowed(input) {
     const url = parseHttpUrl(input);
-    const allowed = policies.getStore() || new Set(defaultOrigins);
-    if (!allowed.has(url.origin)) {
-        throw Object.assign(new Error(`未授权的上游来源：${url.origin}；请在「AI 伙伴设置 → 信任来源」中添加`), { statusCode: 403 });
-    }
+    if (!isOriginAllowed(url.origin)) throw blockedOrigin(url);
     return url;
 }
 
 export async function fetchUpstream(input, options = {}, { timeoutMs = 120_000, maxBytes = 16 * MiB, followDownloadRedirects = false } = {}) {
     let url = parseHttpUrl(input);
-    const allowed = policies.getStore() || new Set(defaultOrigins);
     const timeout = timeoutMs === 0 ? null : AbortSignal.timeout(timeoutMs);
     const signal = options.signal && timeout ? AbortSignal.any([options.signal, timeout]) : options.signal || timeout;
     const plainDownload = followDownloadRedirects && (options.method || 'GET') === 'GET' &&
@@ -125,10 +134,11 @@ export async function fetchUpstream(input, options = {}, { timeoutMs = 120_000, 
     let response;
     for (let hop = 0; ; hop++) {
         const cloud = cloudProfiles.getStore();
-        const authorized = !cloud?.publicOnly && allowed.has(url.origin);
+        const authorized = !cloud?.publicOnly && isOriginAllowed(url.origin);
         const savedCloudOrigin = cloud?.origins.has(url.origin);
         if (!authorized && !savedCloudOrigin) {
-            throw Object.assign(new Error(`未授权的上游来源：${url.origin}；可在「AI 伙伴设置 → 信任来源」中添加，或由部署管理员配置 STUDIO_UPSTREAM_ORIGINS`), { statusCode: 403 });
+            if (cloud?.publicOnly) throw Object.assign(new Error('云端请求超出已保存档案的来源范围，请检查档案地址。'), { statusCode: 403 });
+            throw blockedOrigin(url);
         }
         try {
             response = authorized ? await fetch(url, { ...options, redirect: 'manual', signal })

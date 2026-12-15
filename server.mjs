@@ -1084,6 +1084,7 @@ export function createStudioServer(options = {}) {
                     if (!res.writableEnded) ac.abort();
                 });
 
+                res.studioEventStream = true;
                 res.writeHead(200, {
                     'Content-Type': 'text/event-stream; charset=utf-8',
                     'Cache-Control': 'no-cache, no-transform',
@@ -1412,7 +1413,11 @@ export function createStudioServer(options = {}) {
                 res.end();
             }
         }
-    })));
+    }), origin => {
+        if (res.destroyed || res.writableEnded) return;
+        if (!res.headersSent) res.setHeader('X-Studio-Blocked-Origin', origin);
+        else if (res.studioEventStream) res.write(`data: ${JSON.stringify({ type: 'studio_origin_blocked', origin })}\n\n`);
+    }));
 
     server.studioReady = bootReady;
     server.startTelaFrontend = () => tela.startFrontend(server);

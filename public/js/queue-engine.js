@@ -102,7 +102,7 @@ const QUEUE_STAGE_PATTERNS_EN = [
     [/^正在提交云端视频 \((.*)\)\.\.\.$/, 'Submitting cloud video ($1)...'],
     [/^上传首帧至视频 ComfyUI \((.*)\)\.\.\.$/, 'Uploading first frame to ComfyUI ($1)...'],
     [/^正在调度云端改图 \((.*)\)\.\.\.$/, 'Dispatching cloud edit ($1)...'],
-    [/^已发送至 NovelAI \((.*)\)，云端渲染中\.\.\.$/, 'Submitted to NovelAI ($1). Rendering...'],
+    [/^正在请求 NovelAI \((.*)\)，等待接口返回\.\.\.$/, 'Requesting NovelAI ($1). Waiting for a response...'],
     [/^正在执行：(.*)$/, 'Executing: $1'],
     [/^采样进度 (.*)$/, 'Sampling progress $1'],
     [/^ComfyUI 队列排队中（前方还有 (\d+) 个任务，开始执行后才计时）\.\.\.$/, 'Waiting in ComfyUI queue ($1 ahead; timer starts when execution begins)...'],
@@ -852,6 +852,7 @@ export class StudioQueueEngine {
                 task.failureStage = redactDiagnostic(task.stageText, secrets);
                 task.error = redactDiagnostic(err?.message || err || '未知执行失败', secrets);
                 task.errorDetails = redactDiagnostic(err?.details || '', secrets);
+                task.blockedOrigin = err?.blockedOrigin || '';
                 task.stageText = task.remoteTaskId
                     ? (task.remoteTaskPhase === 'result_ready' ? '已生成，成品待取回' : '已受理，成品待取回')
                     : task.error;

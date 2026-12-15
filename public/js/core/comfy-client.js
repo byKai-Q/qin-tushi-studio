@@ -9,6 +9,7 @@
 
 import { ensureApiWorkflow, detectWorkflowFormat } from './workflow-converter.js';
 import { createComfyExecutionTiming } from './comfy-timing.js';
+import { checkStudioTrust } from './trust-notice.js';
 export { extractExecutionDurationMs } from './comfy-timing.js';
 
 const SERVER_PLUGIN_BASE = '/api/plugins/st-comfy-auto';
@@ -102,7 +103,7 @@ async function comfyResponseError(response, isProxy, path, method = 'GET') {
     const text = await response.text().catch(() => '');
     const error = formatComfyHttpError(response.status, text, response.statusText, isProxy);
     error.details = `${method} ${path.split('?')[0]} · HTTP ${response.status}\n${error.details || '响应正文为空。'}`;
-    return error;
+    return isProxy ? checkStudioTrust(response, error) : error;
 }
 
 /**

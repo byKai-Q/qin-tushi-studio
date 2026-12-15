@@ -719,17 +719,17 @@ class StudioStore {
         this.emit('gallery', item);
     }
 
-    async refreshComfyStats() {
+    async refreshComfyStats({ background = false } = {}) {
         const imgUrl = this.config.comfyUrl || 'http://127.0.0.1:8188';
         const vidUrl = this.getEffectiveVideoComfyUrl();
         const same = imgUrl.replace(/\/+$/, '') === vidUrl.replace(/\/+$/, '');
 
-        const imgRes = await studioApi.fetchComfyStats(imgUrl).catch(e => ({ ok: false, error: e.message }));
+        const imgRes = await studioApi.fetchComfyStats(imgUrl, background).catch(e => ({ ok: false, error: e.message }));
         this.comfyStats.image = { ...imgRes, url: imgUrl, checkedAt: Date.now() };
         if (same) {
             this.comfyStats.video = { ...imgRes, url: vidUrl, checkedAt: Date.now(), shared: true };
         } else {
-            const vidRes = await studioApi.fetchComfyStats(vidUrl).catch(e => ({ ok: false, error: e.message }));
+            const vidRes = await studioApi.fetchComfyStats(vidUrl, background).catch(e => ({ ok: false, error: e.message }));
             this.comfyStats.video = { ...vidRes, url: vidUrl, checkedAt: Date.now(), shared: false };
         }
         this.emit('stats');
